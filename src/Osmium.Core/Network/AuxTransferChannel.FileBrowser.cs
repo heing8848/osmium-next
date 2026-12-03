@@ -222,10 +222,13 @@ public sealed partial class AuxTransferChannel
                         maxBytes = 0;
                     }
 
+                    // Cap incoming pull concurrency to RecommendedThreadCount so older peers requesting
+                    // 8-12 threads cannot spawn competing lanes over one shared KCP/Relay transport.
+                    int cappedThreads = Math.Clamp(env.Threads, 1, Math.Max(1, RecommendedThreadCount));
                     string? gid = await StartDirectTransferAsync(
                         env.Paths,
                         maxTotalBytes: maxBytes,
-                        threadCount: Math.Clamp(env.Threads, 1, MaxTransferThreads),
+                        threadCount: cappedThreads,
                         targetDirectory: env.DestDir);
 
                     opRes = string.IsNullOrEmpty(gid)

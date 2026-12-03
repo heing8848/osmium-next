@@ -505,6 +505,20 @@ namespace osmium::proto
             return 0;
 
         case AppPacketType::AuxData:
+            // Route small/control AuxData messages (TransferAck, Start, StartAck, Cancel,
+            // KeepAlive, FeatureConfig, BandwidthProfile, HostContext) over kKcpConvControl
+            // so ACKs, directory-browsing handshakes, and pause/cancel commands never HoL-block
+            // behind bulk KindTransferChunk (kind=12) segments in kKcpConvAux.
+            // 100% backward-compatible: both conv=1 and conv=2 deliver into m_KcpDeliveredQueue
+            // on all existing Windows and Android peers.
+            if (payload && len > sizeof(AppPacketHeader))
+            {
+                const uint8_t auxKind = reinterpret_cast<const uint8_t*>(payload)[sizeof(AppPacketHeader)];
+                if (auxKind != 12U)
+                {
+                    return kKcpConvControl;
+                }
+            }
             return kKcpConvAux;
 
         default:

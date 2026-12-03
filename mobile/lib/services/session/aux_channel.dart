@@ -830,7 +830,7 @@ class AuxTransferChannel {
     bool reliableUnderlyingTransport = false,
   }) : _reliableUnderlyingTransport = reliableUnderlyingTransport,
        _startRetransmitMs = reliableUnderlyingTransport ? 1500 : 250,
-       _chunkRetransmitMs = reliableUnderlyingTransport ? 4500 : 120,
+       _chunkRetransmitMs = reliableUnderlyingTransport ? 30000 : 120,
        _maxBurst = reliableUnderlyingTransport ? 48 : 32 {
     _sendRaw = sendRaw;
     _pumpTimer = Timer.periodic(
@@ -882,12 +882,16 @@ class AuxTransferChannel {
       .min(_localAdvertisedChunkSize, _peerMaxChunkSize)
       .clamp(512, _reliableBulkChunkSize);
 
+  static bool _isPriorityControlType(AuxTransferType type) =>
+      type == AuxTransferType.fileControl ||
+      type == AuxTransferType.clipboardText;
+
   int _effectiveWindowSize(int chunkSize, int activeLanes) {
     final lanes = math.max(1, activeLanes);
     if (chunkSize >= 8192) {
       return _standaloneFullSpeed
-          ? (96 ~/ lanes).clamp(12, 64)
-          : (24 ~/ lanes).clamp(8, 24);
+          ? (128 ~/ lanes).clamp(16, 96)
+          : (32 ~/ lanes).clamp(8, 32);
     }
     return _standaloneFullSpeed
         ? (512 ~/ lanes).clamp(64, 256)
@@ -898,7 +902,7 @@ class AuxTransferChannel {
     final lanes = math.max(1, activeLanes);
     if (chunkSize >= 8192) {
       return _standaloneFullSpeed
-          ? (32 ~/ lanes).clamp(4, 24)
+          ? (32 ~/ lanes).clamp(6, 24)
           : (12 ~/ lanes).clamp(3, 10);
     }
     return _standaloneFullSpeed
@@ -1240,7 +1244,7 @@ class AuxTransferChannel {
   Future<RemoteFsOpResult> requestRemotePull(
     List<String> remotePaths, {
     String? destDir,
-    int threads = 4,
+    int threads = _defaultThreads,
   }) async {
     if (remotePaths.isEmpty) {
       return const RemoteFsOpResult(ok: false, error: '未选择文件或文件夹');
@@ -2138,7 +2142,9 @@ class AuxTransferChannel {
         sackCount++;
       }
     }
-    if (sackCount >= 3 && !tr.acked.contains(tr.baseSeq)) {
+    if (!_reliableUnderlyingTransport &&
+        sackCount >= 3 &&
+        !tr.acked.contains(tr.baseSeq)) {
       final lastSent = tr.inFlightLastSentMs[tr.baseSeq] ?? 0;
       if (tr.lastActivityMs - lastSent >= 20) {
         tr.inFlightLastSentMs[tr.baseSeq] = 0;
@@ -2315,74 +2321,89 @@ class AuxTransferChannel {
     final expiredOut = <int>[];
     final outgoingList = _outgoing.values.toList(growable: false);
     final activeLanes = outgoingList.length;
+    var activeBulkLanes = 0;
+    for (final tr in outgoingList) {
+      if (!_isPriorityControlType(tr.type)) activeBulkLanes++;
+    }
     if (activeLanes > 0) {
       final startIdx = _outgoingPumpCursor % activeLanes;
       _outgoingPumpCursor = (startIdx + 1) % activeLanes;
-      for (var i = 0; i < activeLanes; i++) {
-        final tr = outgoingList[(startIdx + i) % activeLanes];
-        if (tr.isCancelled) {
-          expiredOut.add(tr.id);
-          continue;
-        }
-
-        if (!tr.startAccepted) {
-          if (now - tr.createdMs >= 15000) {
+      var bulkBackpressured = false;
+      for (var pass = 0; pass < 2; pass++) {
+        final controlPass = pass == 0;
+        for (var i = 0; i < activeLanes; i++) {
+          final tr = outgoingList[(startIdx + i) % activeLanes];
+          if (_isPriorityControlType(tr.type) != controlPass) continue;
+          if (tr.isCancelled) {
             expiredOut.add(tr.id);
-          } else if (now - tr.lastStartSendMs >= _startRetransmitMs) {
-            tr.lastStartSendMs = now;
-            _sendTransferStart(tr);
+            continue;
           }
-          continue;
-        }
 
-        if (tr.isPaused) {
-          if (now - tr.lastKeepAliveMs >= 5000) {
-            tr.lastKeepAliveMs = now;
-            tr.lastActivityMs = now;
-            _sendTransferKeepAlive(tr.id);
+          if (!tr.startAccepted) {
+            if (now - tr.createdMs >= 15000) {
+              expiredOut.add(tr.id);
+            } else if (now - tr.lastStartSendMs >= _startRetransmitMs) {
+              tr.lastStartSendMs = now;
+              _sendTransferStart(tr);
+            }
+            continue;
           }
-          continue;
-        }
 
-        if (now - tr.lastActivityMs >= 60000) {
-          expiredOut.add(tr.id);
-          continue;
-        }
+          if (tr.isPaused) {
+            if (now - tr.lastKeepAliveMs >= 5000) {
+              tr.lastKeepAliveMs = now;
+              tr.lastActivityMs = now;
+              _sendTransferKeepAlive(tr.id);
+            }
+            continue;
+          }
 
-        var burst = 0;
-        var backpressured = false;
-        final winSize = _effectiveWindowSize(tr.chunkSize, activeLanes);
-        final maxBurst = _effectiveMaxBurst(tr.chunkSize, activeLanes);
-        final winEnd = (tr.baseSeq + winSize).clamp(0, tr.totalChunks);
+          if (now - tr.lastActivityMs >= 60000) {
+            expiredOut.add(tr.id);
+            continue;
+          }
 
-        for (
-          var seq = tr.baseSeq;
-          seq < tr.nextSendSeq && burst < maxBurst;
-          seq++
-        ) {
-          if (tr.acked.contains(seq)) continue;
-          final last = tr.inFlightLastSentMs[seq] ?? 0;
-          if (now - last >= _chunkRetransmitMs) {
+          if (!controlPass && bulkBackpressured) continue;
+
+          var burst = 0;
+          var backpressured = false;
+          final lanesForBudget = controlPass ? 1 : math.max(1, activeBulkLanes);
+          final winSize = _effectiveWindowSize(tr.chunkSize, lanesForBudget);
+          final maxBurst = _effectiveMaxBurst(tr.chunkSize, lanesForBudget);
+          final winEnd = (tr.baseSeq + winSize).clamp(0, tr.totalChunks);
+
+          for (
+            var seq = tr.baseSeq;
+            seq < tr.nextSendSeq && burst < maxBurst;
+            seq++
+          ) {
+            if (tr.acked.contains(seq)) continue;
+            final last = tr.inFlightLastSentMs[seq] ?? 0;
+            if (now - last >= _chunkRetransmitMs) {
+              if (!_sendTransferChunk(tr, seq)) {
+                backpressured = true;
+                break;
+              }
+              tr.inFlightLastSentMs[seq] = now;
+              burst++;
+            }
+          }
+
+          while (!backpressured && tr.nextSendSeq < winEnd && burst < maxBurst) {
+            final seq = tr.nextSendSeq;
             if (!_sendTransferChunk(tr, seq)) {
               backpressured = true;
               break;
             }
+            tr.nextSendSeq = seq + 1;
             tr.inFlightLastSentMs[seq] = now;
             burst++;
           }
-        }
-
-        while (!backpressured && tr.nextSendSeq < winEnd && burst < maxBurst) {
-          final seq = tr.nextSendSeq;
-          if (!_sendTransferChunk(tr, seq)) {
-            backpressured = true;
+          if (backpressured) {
+            if (!controlPass) bulkBackpressured = true;
             break;
           }
-          tr.nextSendSeq = seq + 1;
-          tr.inFlightLastSentMs[seq] = now;
-          burst++;
         }
-        if (backpressured) break;
       }
     }
 

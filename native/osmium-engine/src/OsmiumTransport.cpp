@@ -2,6 +2,7 @@
 
 #include <mswsock.h>
 #include <iphlpapi.h>
+#include <mmsystem.h>
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -12,11 +13,31 @@
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "winmm.lib")
 
 namespace osmium
 {
     namespace
     {
+        class ScopedTransportHighResTimer
+        {
+        public:
+            ScopedTransportHighResTimer()
+            {
+                m_Active = (timeBeginPeriod(1) == TIMERR_NOERROR);
+            }
+            ~ScopedTransportHighResTimer()
+            {
+                if (m_Active)
+                {
+                    timeEndPeriod(1);
+                }
+            }
+            ScopedTransportHighResTimer(const ScopedTransportHighResTimer&) = delete;
+            ScopedTransportHighResTimer& operator=(const ScopedTransportHighResTimer&) = delete;
+        private:
+            bool m_Active = false;
+        };
         bool IsSameAddr(const sockaddr_storage& a, const sockaddr_storage& b)
         {
             if (a.ss_family != b.ss_family) return false;
@@ -2079,23 +2100,28 @@ namespace osmium
         bool needLaunch = false;
         {
             std::lock_guard<std::mutex> kl(m_KcpMutex);
+            const bool isTailscale =
+                (m_Route.load(std::memory_order_relaxed) == static_cast<int32_t>(TransportRoute::Tailscale));
+            // Keep Tailscale inner UDP payloads comfortably below 1280B TUN / outer WireGuard IPv6 MTU.
+            const uint32_t kcpMtu = isTailscale ? 1080U : proto::kKcpMtu;
             if (!m_KcpCtrl)
             {
                 m_KcpCtrl = std::make_unique<kcp::KcpSession>(proto::kKcpConvControl);
-                m_KcpCtrl->SetMtu(proto::kKcpMtu);
+                m_KcpCtrl->SetMtu(kcpMtu);
                 m_KcpCtrl->SetNoDelay(1, 10, 2, 1);
                 m_KcpCtrl->SetMinRto(20);
-                m_KcpCtrl->SetWndSize(128, 128);
+                m_KcpCtrl->SetWndSize(256, 256);
             }
             if (!m_KcpAux)
             {
                 m_KcpAux = std::make_unique<kcp::KcpSession>(proto::kKcpConvAux);
-                m_KcpAux->SetMtu(proto::kKcpMtu);
-                // Enable real congestion control (nocwnd=0) with balanced 512-seg window so
-                // bulk file transfers never overflow Wi-Fi/NAT buffers and deadlock.
-                m_KcpAux->SetNoDelay(1, 5, 2, 0);
-                m_KcpAux->SetMinRto(25);
-                m_KcpAux->SetWndSize(512, 512);
+                m_KcpAux->SetMtu(kcpMtu);
+                // BBR + RACK congestion control (nocwnd=0) with 1024-seg window & bounded queue
+                // saturates LAN & 50ms+ Tailscale/WAN links while preventing bufferbloat deadlocks.
+                m_KcpAux->SetNoDelay(1, 5, 3, 0);
+                m_KcpAux->SetMinRto(40);
+                m_KcpAux->SetWndSize(1024, 1024);
+                m_KcpAux->SetMaxQueued(1024U);
             }
             m_KcpStop = false;
             m_KcpActive.store(true, std::memory_order_release);
@@ -2172,6 +2198,9 @@ namespace osmium
 
     void OsmiumTransport::KcpPumpLoop()
     {
+        // Hold 1ms Windows multimedia timer resolution so standalone file transfers
+        // without an active video session never suffer 15.6ms timer quantization stalls.
+        ScopedTransportHighResTimer highResTimer;
         while (!m_Closed.load(std::memory_order_acquire))
         {
             std::vector<std::vector<uint8_t>> ctrlSegs;
@@ -2189,7 +2218,7 @@ namespace osmium
                 }
                 if (m_KcpAux)
                 {
-                    m_KcpAux->Update(nowMs, auxSegs, 48U);
+                    m_KcpAux->Update(nowMs, auxSegs, 96U);
                 }
                 if (ctrlSegs.empty() && auxSegs.empty())
                 {
@@ -2264,9 +2293,9 @@ namespace osmium
                 {
                     sess->Flush(nowMs, ackSegs, 0U);
                 }
-                else if (sess->AckCount() >= 24U || sess->WaitSnd() > 0)
+                else if (sess->AckCount() >= 8U || sess->WaitSnd() > 0)
                 {
-                    sess->Flush(nowMs, ackSegs, 48U);
+                    sess->Flush(nowMs, ackSegs, 96U);
                 }
             }
             if (!m_KcpDeliveredQueue.empty())
@@ -2323,14 +2352,14 @@ namespace osmium
                         }
                         if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
                         {
-                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 48U : 0U);
+                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 96U : 0U);
                             sent = true;
                         }
                         else if (conv == proto::kKcpConvAux)
                         {
                             // NEVER fall back to unreliable raw UDP when KCP aux queue is full:
                             // flush pending segments and return false so AuxTransferChannel applies backpressure.
-                            sess->Flush(nowMs, outSegs, 48U);
+                            sess->Flush(nowMs, outSegs, 96U);
                             auxBackpressure = true;
                         }
                     }
@@ -2702,6 +2731,23 @@ namespace osmium
                                      cnt, wsaErr, m_Closed.load() ? 1 : 0);
                     }
                     return m_Closed.load() ? -1 : 0;
+                }
+                // Kernel socket buffer is momentarily drained (end of incoming UDP burst):
+                // flush any trailing batched KCP Aux ACKs immediately with 0ms timer delay!
+                if (m_KcpActive.load(std::memory_order_acquire))
+                {
+                    std::vector<std::vector<uint8_t>> tailAcks;
+                    {
+                        std::lock_guard<std::mutex> kl(m_KcpMutex);
+                        if (m_KcpAux && m_KcpAux->AckCount() > 0)
+                        {
+                            m_KcpAux->Flush(static_cast<uint32_t>(NowMillis()), tailAcks, 96U);
+                        }
+                    }
+                    if (!tailAcks.empty())
+                    {
+                        SendKcpSegments(tailAcks);
+                    }
                 }
                 if (nonBlocking) return 0;
 

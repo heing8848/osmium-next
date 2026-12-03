@@ -1400,23 +1400,27 @@ namespace osmium::mobile
         bool needLaunch = false;
         {
             std::lock_guard<std::mutex> kl(m_KcpMutex);
+            const bool isTailscale =
+                (m_Route.load(std::memory_order_relaxed) == static_cast<int32_t>(TransportRoute::Tailscale));
+            const uint32_t kcpMtu = isTailscale ? 1080U : proto::kKcpMtu;
             if (!m_KcpCtrl)
             {
                 m_KcpCtrl = std::make_unique<kcp::KcpSession>(proto::kKcpConvControl);
-                m_KcpCtrl->SetMtu(proto::kKcpMtu);
+                m_KcpCtrl->SetMtu(kcpMtu);
                 m_KcpCtrl->SetNoDelay(1, 10, 2, 1);
                 m_KcpCtrl->SetMinRto(20);
-                m_KcpCtrl->SetWndSize(128, 128);
+                m_KcpCtrl->SetWndSize(256, 256);
             }
             if (!m_KcpAux)
             {
                 m_KcpAux = std::make_unique<kcp::KcpSession>(proto::kKcpConvAux);
-                m_KcpAux->SetMtu(proto::kKcpMtu);
-                // Enable real congestion control (nocwnd=0) with balanced 512-seg window so
-                // bulk file transfers never overflow Wi-Fi/NAT buffers and deadlock.
-                m_KcpAux->SetNoDelay(1, 5, 2, 0);
-                m_KcpAux->SetMinRto(25);
-                m_KcpAux->SetWndSize(512, 512);
+                m_KcpAux->SetMtu(kcpMtu);
+                // BBR + RACK congestion control (nocwnd=0) with 1024-seg window & bounded queue
+                // saturates LAN & 50ms+ Tailscale/WAN links without bufferbloat stalls.
+                m_KcpAux->SetNoDelay(1, 5, 3, 0);
+                m_KcpAux->SetMinRto(40);
+                m_KcpAux->SetWndSize(1024, 1024);
+                m_KcpAux->SetMaxQueued(1024U);
             }
             m_KcpStop = false;
             m_KcpActive.store(true, std::memory_order_release);
@@ -1509,7 +1513,7 @@ namespace osmium::mobile
                 }
                 if (m_KcpAux)
                 {
-                    m_KcpAux->Update(nowMs, auxSegs, 48U);
+                    m_KcpAux->Update(nowMs, auxSegs, 96U);
                 }
                 if (ctrlSegs.empty() && auxSegs.empty())
                 {
@@ -1583,9 +1587,9 @@ namespace osmium::mobile
                 {
                     sess->Flush(nowMs, ackSegs, 0U);
                 }
-                else if (sess->AckCount() >= 24U || sess->WaitSnd() > 0)
+                else if (sess->AckCount() >= 8U || sess->WaitSnd() > 0)
                 {
-                    sess->Flush(nowMs, ackSegs, 48U);
+                    sess->Flush(nowMs, ackSegs, 96U);
                 }
             }
             if (!m_KcpDeliveredQueue.empty())
@@ -1639,14 +1643,14 @@ namespace osmium::mobile
                         }
                         if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
                         {
-                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 48U : 0U);
+                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 96U : 0U);
                             sent = true;
                         }
                         else if (conv == proto::kKcpConvAux)
                         {
                             // NEVER fall back to unreliable raw UDP when KCP aux queue is full:
                             // flush pending segments and return false for clean backpressure.
-                            sess->Flush(nowMs, outSegs, 48U);
+                            sess->Flush(nowMs, outSegs, 96U);
                             auxBackpressure = true;
                         }
                     }
@@ -1875,6 +1879,22 @@ namespace osmium::mobile
                 if (errno != EAGAIN && errno != EWOULDBLOCK)
                 {
                     return m_Closed.load(std::memory_order_acquire) ? -1 : 0;
+                }
+                // Socket buffer drained (end of UDP burst): flush trailing KCP Aux ACKs immediately.
+                if (m_KcpActive.load(std::memory_order_acquire))
+                {
+                    std::vector<std::vector<uint8_t>> tailAcks;
+                    {
+                        std::lock_guard<std::mutex> kl(m_KcpMutex);
+                        if (m_KcpAux && m_KcpAux->AckCount() > 0)
+                        {
+                            m_KcpAux->Flush(static_cast<uint32_t>(NowMillis()), tailAcks, 96U);
+                        }
+                    }
+                    if (!tailAcks.empty())
+                    {
+                        SendKcpSegments(tailAcks);
+                    }
                 }
                 if (nonBlocking) return 0;
                 const uint64_t now = NowMillis();

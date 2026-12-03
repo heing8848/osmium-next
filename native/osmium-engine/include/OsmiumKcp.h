@@ -24,8 +24,8 @@ namespace osmium::kcp
     constexpr uint32_t kRtoMax = 2000;
     constexpr uint32_t kProbeInit = 500;
     constexpr uint32_t kProbeLimit = 3000;
-    constexpr uint32_t kThreshInit = 32;
-    constexpr uint32_t kThreshMin = 2;
+    constexpr uint32_t kThreshInit = 128;
+    constexpr uint32_t kThreshMin = 16;
 
     inline uint32_t ReadConvLE(const uint8_t* data, size_t len)
     {
@@ -87,7 +87,18 @@ namespace osmium::kcp
             if (rcvWnd > 0) m_RcvWnd = std::max<uint32_t>(rcvWnd, 128U);
         }
 
+        void SetMaxQueued(size_t maxQueued)
+        {
+            m_MaxQueued = maxQueued;
+        }
+
         uint32_t Conv() const { return m_Conv; }
+
+        uint32_t Cwnd() const { return m_Cwnd; }
+
+        uint32_t Rto() const { return m_RxRto; }
+
+        int32_t Srtt() const { return m_RxSrtt; }
 
         size_t WaitSnd() const { return m_SndBuf.size() + m_SndQueue.size(); }
 
@@ -109,7 +120,14 @@ namespace osmium::kcp
         {
             if (!data || len == 0) return false;
             if (m_Mss == 0) return false;
-            const size_t maxQueued = std::max<size_t>(static_cast<size_t>(m_SndWnd) * 2U, 4096U);
+            size_t maxQueued = (m_MaxQueued > 0)
+                ? m_MaxQueued
+                : std::max<size_t>(static_cast<size_t>(m_SndWnd) * 2U, 4096U);
+            if (m_MaxQueued > 0 && m_NoCwnd == 0)
+            {
+                const uint32_t effWnd = std::min<uint32_t>(m_SndWnd, std::min<uint32_t>(m_RmtWnd, m_Cwnd));
+                maxQueued = std::clamp<size_t>(static_cast<size_t>(effWnd) * 2U, 128U, m_MaxQueued);
+            }
             if (WaitSnd() >= maxQueued) return false;
 
             const size_t count = (len <= m_Mss) ? 1U : ((len + m_Mss - 1U) / m_Mss);
@@ -139,7 +157,7 @@ namespace osmium::kcp
         {
             if (!data || size < kOverhead) return -1;
 
-            const uint32_t prevUna = m_SndUna;
+            uint32_t newlyAcked = 0;
             uint32_t maxAck = 0;
             uint32_t latestTs = 0;
             int flag = 0;
@@ -167,7 +185,7 @@ namespace osmium::kcp
                 }
 
                 m_RmtWnd = wnd;
-                ParseUna(una);
+                newlyAcked += ParseUna(una);
                 ShrinkBuf();
 
                 if (cmd == kCmdAck)
@@ -178,7 +196,7 @@ namespace osmium::kcp
                     {
                         UpdateAck(rtt);
                     }
-                    ParseAck(sn);
+                    newlyAcked += ParseAck(sn);
                     ShrinkBuf();
                     if (flag == 0)
                     {
@@ -225,34 +243,20 @@ namespace osmium::kcp
 
             if (flag != 0)
             {
+                if (!m_HasMaxAck || TimeDiff(maxAck, m_MaxAckSn) >= 0)
+                {
+                    m_HasMaxAck = true;
+                    m_MaxAckSn = maxAck;
+                    m_MaxAckTs = latestTs;
+                }
                 ParseFastAck(maxAck, latestTs);
             }
 
-            if (TimeDiff(m_SndUna, prevUna) > 0)
+            if (newlyAcked > 0)
             {
-                if (m_Cwnd < m_RmtWnd)
-                {
-                    const uint32_t mss = m_Mss;
-                    if (m_Cwnd < m_Ssthresh)
-                    {
-                        m_Cwnd++;
-                        m_Incr += mss;
-                    }
-                    else
-                    {
-                        if (m_Incr < mss) m_Incr = mss;
-                        m_Incr += (mss * mss) / m_Incr + (mss / 16U);
-                        if ((m_Cwnd + 1U) * mss <= m_Incr)
-                        {
-                            m_Cwnd = (m_Incr + mss - 1U) / (mss > 0 ? mss : 1U);
-                        }
-                    }
-                    if (m_Cwnd > m_RmtWnd)
-                    {
-                        m_Cwnd = m_RmtWnd;
-                        m_Incr = m_RmtWnd * mss;
-                    }
-                }
+                m_ConsecutiveTimeouts = 0;
+                const uint32_t maxCwnd = std::min<uint32_t>(m_SndWnd, m_RmtWnd);
+                UpdateBbrDelivery(newlyAcked, nowMs, maxCwnd);
             }
 
             return 0;
@@ -429,7 +433,19 @@ namespace osmium::kcp
                 cwnd = std::min<uint32_t>(m_Cwnd, cwnd);
             }
 
-            while (!m_SndQueue.empty() && TimeDiff(m_SndNxt, m_SndUna + cwnd) < 0)
+            uint32_t unsentBudget = (maxDataSegments > 0) ? maxDataSegments : 0xFFFFFFFFU;
+            if (maxDataSegments > 0)
+            {
+                for (const auto& seg : m_SndBuf)
+                {
+                    if (seg.xmit == 0 && unsentBudget > 0)
+                    {
+                        unsentBudget--;
+                    }
+                }
+            }
+
+            while (!m_SndQueue.empty() && unsentBudget > 0 && TimeDiff(m_SndNxt, m_SndUna + cwnd) < 0)
             {
                 Segment seg = std::move(m_SndQueue.front());
                 m_SndQueue.pop_front();
@@ -444,10 +460,14 @@ namespace osmium::kcp
                 seg.fastack = 0;
                 seg.xmit = 0;
                 m_SndBuf.push_back(std::move(seg));
+                if (maxDataSegments > 0) unsentBudget--;
             }
 
             const uint32_t resent = (m_FastResend > 0) ? m_FastResend : 0xFFFFFFFFU;
             const uint32_t rtoMin = (m_NoDelay == 0) ? (m_RxRto >> 3) : 0U;
+            const int32_t reorderWindowMs = std::clamp<int32_t>(m_RxRttVal * 3 + 8, 10, 45);
+            const int32_t fastMinAgeMs =
+                std::max<int32_t>(m_RxSrtt, static_cast<int32_t>(m_Interval)) + reorderWindowMs;
 
             bool change = false;
             bool lost = false;
@@ -482,14 +502,20 @@ namespace osmium::kcp
                     }
                     if (seg.rto > kRtoMax) seg.rto = kRtoMax;
                     seg.resendts = m_Current + seg.rto;
+                    seg.fastack = 0;
+                    m_WindowRetrans++;
                     lost = true;
                 }
-                else if (seg.fastack >= resent)
+                else if (seg.fastack >= resent &&
+                         (m_NoCwnd != 0 ||
+                          TimeDiff(m_Current, seg.ts) >= fastMinAgeMs ||
+                          (m_HasMaxAck && TimeDiff(m_MaxAckTs, seg.ts) >= reorderWindowMs)))
                 {
                     needSend = true;
                     seg.xmit++;
                     seg.fastack = 0;
                     seg.resendts = m_Current + seg.rto;
+                    m_WindowRetrans++;
                     change = true;
                 }
 
@@ -511,18 +537,47 @@ namespace osmium::kcp
 
             emitBuf();
 
-            if (change)
-            {
-                const uint32_t inflight = m_SndNxt - m_SndUna;
-                m_Ssthresh = std::max<uint32_t>(inflight / 2U, kThreshMin);
-                m_Cwnd = m_Ssthresh + resent;
-                m_Incr = m_Cwnd * m_Mss;
-            }
+            // BBR-style congestion reaction:
+            // Random wireless/WAN packet loss WITHOUT queue buildup must NEVER collapse cwnd
+            // (which mathematically caps AIMD to ~0.4 MB/s at 0.5% loss on a 50ms link).
+            // Only reduce cwnd on sustained RTO timeouts or high loss + RTT inflation!
+            const int32_t recoveryEpochMs = std::max<int32_t>(m_RxSrtt, 40);
+            const bool canReduce = (m_LastCongestionMs == 0) ||
+                (TimeDiff(m_Current, m_LastCongestionMs) >= recoveryEpochMs);
             if (lost)
             {
-                m_Ssthresh = std::max<uint32_t>(cwnd / 2U, kThreshMin);
-                m_Cwnd = 1;
-                m_Incr = m_Mss;
+                if (canReduce)
+                {
+                    m_LastCongestionMs = m_Current;
+                    m_ConsecutiveTimeouts++;
+                    if (m_ConsecutiveTimeouts >= 3U)
+                    {
+                        // Persistent outage/severe congestion: back off cleanly
+                        m_Cwnd = std::max<uint32_t>(cwnd / 2U, 24U);
+                    }
+                    else
+                    {
+                        // Isolated tail timeout: mild trim, preserve BDP throughput
+                        m_Cwnd = std::max<uint32_t>(cwnd * 85U / 100U, 48U);
+                    }
+                    m_Ssthresh = m_Cwnd;
+                    m_Incr = m_Cwnd * m_Mss;
+                }
+            }
+            else if (change && m_NoCwnd == 0)
+            {
+                // Only trim cwnd on fast-retransmit if queue inflation AND heavy loss (>10%) occur together
+                const bool rttInflated = (m_MinRttMs > 0) &&
+                    (m_RxSrtt > m_MinRttMs + std::max<int32_t>(25, m_MinRttMs / 2));
+                const bool heavyLoss = (m_WindowDelivered > 32U) &&
+                    (m_WindowRetrans * 10U > m_WindowDelivered);
+                if (canReduce && rttInflated && heavyLoss)
+                {
+                    m_LastCongestionMs = m_Current;
+                    m_Cwnd = std::max<uint32_t>(cwnd * 80U / 100U, 48U);
+                    m_Ssthresh = m_Cwnd;
+                    m_Incr = m_Cwnd * m_Mss;
+                }
             }
             if (m_Cwnd < 1)
             {
@@ -612,6 +667,14 @@ namespace osmium::kcp
 
         void UpdateAck(int32_t rtt)
         {
+            const int32_t clampedRtt = std::max<int32_t>(rtt, 1);
+            if (m_MinRttMs <= 0 || clampedRtt <= m_MinRttMs ||
+                TimeDiff(m_Current, m_MinRttStampMs) >= 10000)
+            {
+                m_MinRttMs = clampedRtt;
+                m_MinRttStampMs = m_Current;
+            }
+
             if (m_RxSrtt == 0)
             {
                 m_RxSrtt = rtt;
@@ -625,9 +688,107 @@ namespace osmium::kcp
                 m_RxSrtt = (7 * m_RxSrtt + rtt) / 8;
                 if (m_RxSrtt < 1) m_RxSrtt = 1;
             }
+            const uint32_t rtoMargin = (m_NoCwnd == 0) ? (m_Interval + 15U) : m_Interval;
             const uint32_t rto = static_cast<uint32_t>(m_RxSrtt) +
-                std::max<uint32_t>(m_Interval, static_cast<uint32_t>(4 * m_RxRttVal));
+                std::max<uint32_t>(rtoMargin, static_cast<uint32_t>(4 * m_RxRttVal));
             m_RxRto = std::clamp<uint32_t>(rto, m_RxMinRto, kRtoMax);
+        }
+
+        void UpdateBbrDelivery(uint32_t newlyAcked, uint32_t nowMs, uint32_t maxCwnd)
+        {
+            if (m_NoCwnd != 0 || maxCwnd == 0) return;
+
+            if (m_RateWinStartMs == 0)
+            {
+                m_RateWinStartMs = nowMs;
+            }
+            m_WindowDelivered += newlyAcked;
+
+            const int32_t minRtt = std::max<int32_t>(m_MinRttMs > 0 ? m_MinRttMs : m_RxSrtt, 2);
+            const int32_t winLenMs = std::max<int32_t>(minRtt, 30);
+            const int32_t elapsedMs = TimeDiff(nowMs, m_RateWinStartMs);
+
+            // Fast startup ramp until first full bandwidth window completes or pipe saturates
+            if (m_InStartup)
+            {
+                const uint32_t nextCwnd = std::min<uint32_t>(m_Cwnd + newlyAcked, maxCwnd);
+                m_Cwnd = nextCwnd;
+                m_Incr = m_Cwnd * m_Mss;
+            }
+
+            if (elapsedMs >= winLenMs)
+            {
+                // Delivery rate in segments per second
+                const uint32_t rateSegPerSec = static_cast<uint32_t>(
+                    (static_cast<uint64_t>(m_WindowDelivered) * 1000ULL) / static_cast<uint64_t>(elapsedMs));
+                const uint32_t lossPermille = (m_WindowDelivered > 0)
+                    ? static_cast<uint32_t>((static_cast<uint64_t>(m_WindowRetrans) * 1000ULL) /
+                                            static_cast<uint64_t>(m_WindowDelivered + m_WindowRetrans))
+                    : 0U;
+
+                m_RateHistory[m_RateHistoryIdx] = rateSegPerSec;
+                m_RateHistoryIdx = (m_RateHistoryIdx + 1U) % kRateHistoryLen;
+                if (m_RateHistoryCount < kRateHistoryLen) m_RateHistoryCount++;
+
+                uint32_t btlBwSegPerSec = 0;
+                for (uint32_t i = 0; i < m_RateHistoryCount; ++i)
+                {
+                    if (m_RateHistory[i] > btlBwSegPerSec) btlBwSegPerSec = m_RateHistory[i];
+                }
+
+                if (m_InStartup)
+                {
+                    if (lossPermille >= 80U && m_WindowDelivered >= 32U)
+                    {
+                        // BBRv2-style startup exit on real router tail-drop
+                        m_InStartup = false;
+                    }
+                    else if (btlBwSegPerSec > m_StartupPeakBw + m_StartupPeakBw / 5U)
+                    {
+                        m_StartupPeakBw = btlBwSegPerSec;
+                        m_StartupFlatRounds = 0;
+                    }
+                    else if (m_WindowDelivered >= 32U)
+                    {
+                        m_StartupFlatRounds++;
+                        if (m_StartupFlatRounds >= 3U || m_Cwnd >= maxCwnd)
+                        {
+                            m_InStartup = false;
+                        }
+                    }
+                }
+
+                if (!m_InStartup && btlBwSegPerSec > 0)
+                {
+                    // BDP = bottleneck_bw * min_rtt
+                    const uint32_t bdp = static_cast<uint32_t>(
+                        (static_cast<uint64_t>(btlBwSegPerSec) * static_cast<uint64_t>(minRtt)) / 1000ULL);
+                    // Periodic ProbeBW cycle: drain cleanly on router drops, cruise at ~1.85x BDP,
+                    // and gently probe up to ~2.25x BDP every 6th RTT when loss is low.
+                    m_BbrCycle = (m_BbrCycle + 1U) % 6U;
+                    const bool rttInflated = m_RxSrtt > minRtt + std::max<int32_t>(30, minRtt / 2);
+                    uint32_t targetCwnd = 0;
+                    if (lossPermille > 70U || (rttInflated && lossPermille > 35U))
+                    {
+                        targetCwnd = std::max<uint32_t>((bdp * 13U) / 10U + 8U, 48U);
+                    }
+                    else if (m_BbrCycle == 0U && lossPermille <= 30U)
+                    {
+                        targetCwnd = std::max<uint32_t>((bdp * 23U) / 10U + 24U, 96U);
+                    }
+                    else
+                    {
+                        targetCwnd = std::max<uint32_t>((bdp * 19U) / 10U + 16U, 80U);
+                    }
+                    m_Cwnd = std::clamp<uint32_t>(targetCwnd, 48U, maxCwnd);
+                    m_Ssthresh = m_Cwnd;
+                    m_Incr = m_Cwnd * m_Mss;
+                }
+
+                m_WindowDelivered = 0;
+                m_WindowRetrans = 0;
+                m_RateWinStartMs = nowMs;
+            }
         }
 
         void ShrinkBuf()
@@ -642,26 +803,30 @@ namespace osmium::kcp
             }
         }
 
-        void ParseAck(uint32_t sn)
+        uint32_t ParseAck(uint32_t sn)
         {
-            if (TimeDiff(sn, m_SndUna) < 0 || TimeDiff(sn, m_SndNxt) >= 0) return;
+            if (TimeDiff(sn, m_SndUna) < 0 || TimeDiff(sn, m_SndNxt) >= 0) return 0;
             for (auto it = m_SndBuf.begin(); it != m_SndBuf.end(); ++it)
             {
                 if (it->sn == sn)
                 {
                     m_SndBuf.erase(it);
-                    break;
+                    return 1;
                 }
                 if (TimeDiff(sn, it->sn) < 0) break;
             }
+            return 0;
         }
 
-        void ParseUna(uint32_t una)
+        uint32_t ParseUna(uint32_t una)
         {
+            uint32_t removed = 0;
             while (!m_SndBuf.empty() && TimeDiff(una, m_SndBuf.front().sn) > 0)
             {
                 m_SndBuf.pop_front();
+                removed++;
             }
+            return removed;
         }
 
         void ParseFastAck(uint32_t sn, uint32_t ts)
@@ -670,7 +835,7 @@ namespace osmium::kcp
             for (auto& seg : m_SndBuf)
             {
                 if (TimeDiff(sn, seg.sn) < 0) break;
-                if (sn != seg.sn && TimeDiff(ts, seg.ts) >= 0)
+                if (seg.xmit > 0 && sn != seg.sn && TimeDiff(ts, seg.ts) >= 0)
                 {
                     seg.fastack++;
                 }
@@ -743,8 +908,9 @@ namespace osmium::kcp
         uint32_t m_SndWnd = 128;
         uint32_t m_RcvWnd = 128;
         uint32_t m_RmtWnd = 128;
-        uint32_t m_Cwnd = 16;
+        uint32_t m_Cwnd = 64;
         uint32_t m_Probe = 0;
+        size_t m_MaxQueued = 0;
 
         uint32_t m_Current = 0;
         uint32_t m_Interval = 10;
@@ -760,6 +926,26 @@ namespace osmium::kcp
 
         uint32_t m_FirstSendMs = 0;
         uint32_t m_LastAckMs = 0;
+        uint32_t m_LastCongestionMs = 0;
+        uint32_t m_ConsecutiveTimeouts = 0;
+        uint32_t m_MaxAckSn = 0;
+        uint32_t m_MaxAckTs = 0;
+        bool m_HasMaxAck = false;
+
+        // BBR-style delivery-rate & min-RTT estimator (100% KCP wire-compatible)
+        static constexpr uint32_t kRateHistoryLen = 8;
+        int32_t m_MinRttMs = 0;
+        uint32_t m_MinRttStampMs = 0;
+        uint32_t m_RateWinStartMs = 0;
+        uint32_t m_WindowDelivered = 0;
+        uint32_t m_WindowRetrans = 0;
+        uint32_t m_RateHistory[kRateHistoryLen]{};
+        uint32_t m_RateHistoryIdx = 0;
+        uint32_t m_RateHistoryCount = 0;
+        bool m_InStartup = true;
+        uint32_t m_StartupPeakBw = 0;
+        uint32_t m_StartupFlatRounds = 0;
+        uint32_t m_BbrCycle = 0;
 
         std::deque<Segment> m_SndQueue;
         std::deque<Segment> m_RcvQueue;

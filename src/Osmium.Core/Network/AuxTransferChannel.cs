@@ -200,17 +200,23 @@ public sealed partial class AuxTransferChannel : IDisposable
 
     private int _outgoingPumpCursor;
 
+    private static bool IsPriorityControlTransfer(AuxTransferType type) =>
+        type is AuxTransferType.FileControl
+            or AuxTransferType.ClipboardText
+            or AuxTransferType.UsbDriveRpc
+            or AuxTransferType.UsbIpTunnel;
+
     private int EffectiveWindowSizeForChunk(int chunkSize, int activeLanes = 1)
     {
         bool full = BandwidthProfile == FileTransferBandwidthProfile.StandaloneFullSpeed;
         int lanes = Math.Max(1, activeLanes);
         if (chunkSize >= 8192)
         {
-            // Cap total aggregate in-flight across all lanes (~1.5 MB full / ~384 KB yield)
-            // so reliable KCP / Relay / WebRTC queues never saturate into bufferbloat deadlocks.
+            // Allow up to ~1.9 MB aggregate app-layer window in standalone mode so 50ms+ WAN/Tailscale
+            // pipes stay 100% full; KCP's own BBR/bounded-queue backpressure prevents bufferbloat.
             return full
-                ? Math.Clamp(96 / lanes, 12, 64)
-                : Math.Clamp(24 / lanes, 8, 24);
+                ? Math.Clamp(128 / lanes, 16, 96)
+                : Math.Clamp(32 / lanes, 8, 32);
         }
 
         return full
@@ -225,8 +231,8 @@ public sealed partial class AuxTransferChannel : IDisposable
         if (chunkSize >= 8192)
         {
             return full
-                ? Math.Clamp(24 / lanes, 4, 16)
-                : Math.Clamp(6 / lanes, 2, 4);
+                ? Math.Clamp(32 / lanes, 6, 24)
+                : Math.Clamp(8 / lanes, 2, 6);
         }
 
         return full
@@ -251,10 +257,11 @@ public sealed partial class AuxTransferChannel : IDisposable
         _sendRaw = sendRaw;
         _log = log;
         _reliableUnderlyingTransport = reliableUnderlyingTransport;
-        // Over reliable ordered transports (KCP / CloudRelay / WebRTC), avoid short 600ms
-        // double-ARQ retransmission storms when queueing delay rises under load.
+        // Over reliable ordered transports (KCP / CloudRelay / WebRTC), underlying transport ARQ
+        // handles all packet loss cleanly; keep app-level chunk retransmit at 30s safety fallback
+        // only so we never inject duplicate chunks into an active pipe (double-ARQ collapse).
         _startRetransmitMs = reliableUnderlyingTransport ? 1500 : StartRetransmitMs;
-        _chunkRetransmitMs = reliableUnderlyingTransport ? 4500 : ChunkRetransmitMs;
+        _chunkRetransmitMs = reliableUnderlyingTransport ? 30000 : ChunkRetransmitMs;
         _maxBurst = reliableUnderlyingTransport ? 32 : 32;
         _nextTransferSeq = isController ? 1 : 2;
 
@@ -710,120 +717,133 @@ public sealed partial class AuxTransferChannel : IDisposable
             }
 
             var outgoingSnapshot = _outgoing.Values.ToArray();
-            int activeLaneCount = 0;
+            int activeBulkLanes = 0;
             for (int i = 0; i < outgoingSnapshot.Length; i++)
             {
-                if (!outgoingSnapshot[i].IsDone) activeLaneCount++;
+                if (!outgoingSnapshot[i].IsDone && !IsPriorityControlTransfer(outgoingSnapshot[i].TransferType))
+                {
+                    activeBulkLanes++;
+                }
             }
             int laneStart = outgoingSnapshot.Length > 0
                 ? (int)((uint)Interlocked.Increment(ref _outgoingPumpCursor) % (uint)outgoingSnapshot.Length)
                 : 0;
 
-            for (int idx = 0; idx < outgoingSnapshot.Length; idx++)
+            // Pass 0: priority control / directory RPC / clipboard transfers ALWAYS pump first so
+            // remote file browsing ("读取远程目录超时") never starves behind bulk uploads.
+            // Pass 1: round-robin bulk transfers (FileSegment / FileBatch / ClipboardImage).
+            for (int pass = 0; pass < 2; pass++)
             {
-                var tr = outgoingSnapshot[(laneStart + idx) % outgoingSnapshot.Length];
-                if (tr.IsDone) continue;
-
-                lock (tr.Sync)
+                bool controlPass = pass == 0;
+                for (int idx = 0; idx < outgoingSnapshot.Length; idx++)
                 {
+                    var tr = outgoingSnapshot[(laneStart + idx) % outgoingSnapshot.Length];
                     if (tr.IsDone) continue;
+                    bool isCtrl = IsPriorityControlTransfer(tr.TransferType);
+                    if (isCtrl != controlPass) continue;
 
-                    if (!tr.StartAccepted)
+                    lock (tr.Sync)
                     {
-                        if (now - tr.CreatedMs >= StartTimeoutMs)
+                        if (tr.IsDone) continue;
+
+                        if (!tr.StartAccepted)
                         {
-                            FailOutgoingLocked(tr, AuxTransferRejectReason.IoError, "Start ACK timed out");
+                            if (now - tr.CreatedMs >= StartTimeoutMs)
+                            {
+                                FailOutgoingLocked(tr, AuxTransferRejectReason.IoError, "Start ACK timed out");
+                                continue;
+                            }
+
+                            if (now - tr.LastStartSendMs >= _startRetransmitMs)
+                            {
+                                tr.LastStartSendMs = now;
+                                TransmitTransferStartPacket(tr);
+                                didWork = true;
+                            }
+
                             continue;
                         }
 
-                        if (now - tr.LastStartSendMs >= _startRetransmitMs)
+                        if (tr.IsPaused)
                         {
-                            tr.LastStartSendMs = now;
-                            TransmitTransferStartPacket(tr);
-                            didWork = true;
-                        }
-
-                        continue;
-                    }
-
-                    if (tr.IsPaused)
-                    {
-                        tr.LastActivityMs = now;
-                        if (now - tr.LastKeepAliveMs >= 4000)
-                        {
-                            tr.LastKeepAliveMs = now;
-                            TransmitTransferKeepAlivePacket(tr.TransferId);
-                        }
-
-                        continue;
-                    }
-
-                    if (now - tr.LastActivityMs >= IdleTimeoutMs)
-                    {
-                        FailOutgoingLocked(tr, AuxTransferRejectReason.IoError, "Transfer timed out");
-                        continue;
-                    }
-
-                    if (hitBackpressure)
-                    {
-                        continue;
-                    }
-
-                    int sentInTick = 0;
-                    int activeWindowSize = EffectiveWindowSizeForChunk(tr.ChunkSize, activeLaneCount);
-                    int maxBurst = EffectiveMaxBurstForChunk(tr.ChunkSize, activeLaneCount);
-
-                    uint windowEnd = (uint)Math.Min((long)tr.TotalChunks, (long)tr.BaseSeq + activeWindowSize);
-
-
-                    for (uint seq = tr.BaseSeq; seq < tr.NextReadSeq && sentInTick < maxBurst; seq++)
-                    {
-                        if (tr.InFlight.TryGetValue(seq, out var entry) && !entry.Acked &&
-                            now - entry.LastSentMs >= _chunkRetransmitMs)
-                        {
-                            if (!TransmitTransferChunkPacket(tr.TransferId, seq, entry.Crc32, entry.Payload))
+                            tr.LastActivityMs = now;
+                            if (now - tr.LastKeepAliveMs >= 4000)
                             {
+                                tr.LastKeepAliveMs = now;
+                                TransmitTransferKeepAlivePacket(tr.TransferId);
+                            }
+
+                            continue;
+                        }
+
+                        if (now - tr.LastActivityMs >= IdleTimeoutMs)
+                        {
+                            FailOutgoingLocked(tr, AuxTransferRejectReason.IoError, "Transfer timed out");
+                            continue;
+                        }
+
+                        if (!controlPass && hitBackpressure)
+                        {
+                            continue;
+                        }
+
+                        int sentInTick = 0;
+                        int lanesForBudget = controlPass ? 1 : Math.Max(1, activeBulkLanes);
+                        int activeWindowSize = EffectiveWindowSizeForChunk(tr.ChunkSize, lanesForBudget);
+                        int maxBurst = EffectiveMaxBurstForChunk(tr.ChunkSize, lanesForBudget);
+
+                        uint windowEnd = (uint)Math.Min((long)tr.TotalChunks, (long)tr.BaseSeq + activeWindowSize);
+
+
+                        for (uint seq = tr.BaseSeq; seq < tr.NextReadSeq && sentInTick < maxBurst; seq++)
+                        {
+                            if (tr.InFlight.TryGetValue(seq, out var entry) && !entry.Acked &&
+                                now - entry.LastSentMs >= _chunkRetransmitMs)
+                            {
+                                if (!TransmitTransferChunkPacket(tr.TransferId, seq, entry.Crc32, entry.Payload))
+                                {
+                                    hitBackpressure = true;
+                                    break;
+                                }
+
+                                entry.LastSentMs = now;
+                                sentInTick++;
+                                didWork = true;
+                            }
+                        }
+
+
+                        while (!hitBackpressure && tr.NextReadSeq < windowEnd && sentInTick < maxBurst)
+                        {
+                            uint seq = tr.NextReadSeq;
+                            byte[]? chunk = tr.PendingChunk;
+                            uint crc = tr.PendingChunkCrc;
+                            if (chunk == null)
+                            {
+                                chunk = ReadNextChunkFromStream(tr.SourceStream, tr.ChunkSize);
+                                if (chunk == null || chunk.Length == 0)
+                                {
+                                    FailOutgoingLocked(tr, AuxTransferRejectReason.IoError, "Unexpected end of stream");
+                                    break;
+                                }
+
+                                crc = ComputeCrc32(chunk);
+                            }
+
+                            if (!TransmitTransferChunkPacket(tr.TransferId, seq, crc, chunk))
+                            {
+                                tr.PendingChunk = chunk;
+                                tr.PendingChunkCrc = crc;
                                 hitBackpressure = true;
                                 break;
                             }
 
-                            entry.LastSentMs = now;
+                            tr.PendingChunk = null;
+                            tr.InFlight[seq] = new SentChunkEntry(chunk, crc, now);
+                            tr.NextReadSeq++;
                             sentInTick++;
                             didWork = true;
                         }
-                    }
-
-
-                    while (!hitBackpressure && tr.NextReadSeq < windowEnd && sentInTick < maxBurst)
-                    {
-                        uint seq = tr.NextReadSeq;
-                        byte[]? chunk = tr.PendingChunk;
-                        uint crc = tr.PendingChunkCrc;
-                        if (chunk == null)
-                        {
-                            chunk = ReadNextChunkFromStream(tr.SourceStream, tr.ChunkSize);
-                            if (chunk == null || chunk.Length == 0)
-                            {
-                                FailOutgoingLocked(tr, AuxTransferRejectReason.IoError, "Unexpected end of stream");
-                                break;
-                            }
-
-                            crc = ComputeCrc32(chunk);
-                        }
-
-                        if (!TransmitTransferChunkPacket(tr.TransferId, seq, crc, chunk))
-                        {
-                            tr.PendingChunk = chunk;
-                            tr.PendingChunkCrc = crc;
-                            hitBackpressure = true;
-                            break;
-                        }
-
-                        tr.PendingChunk = null;
-                        tr.InFlight[seq] = new SentChunkEntry(chunk, crc, now);
-                        tr.NextReadSeq++;
-                        sentInTick++;
-                        didWork = true;
                     }
                 }
             }
@@ -1273,9 +1293,10 @@ public sealed partial class AuxTransferChannel : IDisposable
                     }
                 }
 
-                // Fast-retransmit baseSeq immediately when >= 3 subsequent chunks have been SACKed
-                // instead of stalling for _chunkRetransmitMs (130ms / 600ms).
-                if (BitOperations.PopCount(sackMask) >= 3 &&
+                // Fast-retransmit baseSeq over unreliable raw UDP only; over reliable transports
+                // (KCP / CloudRelay / WebRTC) underlying ARQ already recovers loss cleanly.
+                if (!_reliableUnderlyingTransport &&
+                    BitOperations.PopCount(sackMask) >= 3 &&
                     tr.InFlight.TryGetValue(tr.BaseSeq, out var missingHead) &&
                     !missingHead.Acked &&
                     now - missingHead.LastSentMs >= 20)
