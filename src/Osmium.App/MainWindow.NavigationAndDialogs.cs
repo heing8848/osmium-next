@@ -261,6 +261,20 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    public void NavigateToPeerDevice(string deviceId)
+    {
+        string norm = DeviceIdentity.NormalizeDeviceId(deviceId);
+        if (string.IsNullOrEmpty(norm)) return;
+        if (_peerDeviceNavItems.TryGetValue(norm, out var item))
+        {
+            NavView.SelectedItem = item;
+        }
+        else
+        {
+            ContentFrame.Navigate(typeof(PeerDevicePage), norm, new SuppressNavigationTransitionInfo());
+        }
+    }
+
     public void NavigateToHostControl()
     {
         if (App.Engine.Coordinator.IsHostStreaming) return;

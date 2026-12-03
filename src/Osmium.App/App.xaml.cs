@@ -132,6 +132,17 @@ public partial class App : Application
         return true;
     }
 
+    public bool TrySendFilesToActiveFileTransferWindow(string targetDeviceId, IReadOnlyList<string> paths)
+    {
+        var ft = _activeFileTransferWindow;
+        if (ft == null || paths == null || paths.Count == 0) return false;
+        string norm = DeviceIdentity.NormalizeDeviceId(targetDeviceId);
+        if (!string.Equals(ft.TargetDeviceId, norm, StringComparison.Ordinal)) return false;
+        ft.Activate();
+        ft.QueueAutoSendPaths(paths);
+        return true;
+    }
+
     public App()
     {
         CurrentApp = this;

@@ -51,6 +51,21 @@ namespace osmium::mobile
             return (ipHost & 0xFFC00000U) == 0x64400000U; // 100.64.0.0/10
         }
 
+        bool IsDirectMeshInterface(const ifaddrs* ifa)
+        {
+            if (!ifa || !ifa->ifa_name || !*ifa->ifa_name) return false;
+            std::string name(ifa->ifa_name);
+            for (char& ch : name)
+            {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            return name.rfind("zt", 0) == 0 ||
+                   name.rfind("wg", 0) == 0 ||
+                   name.rfind("easytier", 0) == 0 ||
+                   name.rfind("nebula", 0) == 0 ||
+                   name.rfind("wt", 0) == 0;
+        }
+
         bool IsTailscaleInterface(const ifaddrs* ifa)
         {
             if (!ifa || !ifa->ifa_name || !*ifa->ifa_name) return false;
@@ -73,7 +88,7 @@ namespace osmium::mobile
             return name.rfind("tailscale", 0) == 0 ||
                    name.rfind("tun", 0) == 0 ||
                    name.rfind("utun", 0) == 0 ||
-                   name.rfind("wg", 0) == 0;
+                   IsDirectMeshInterface(ifa);
         }
 
         IPv4Class ClassifyIPv4(uint32_t ipHost, bool allowTailscale = false)
@@ -581,11 +596,13 @@ namespace osmium::mobile
             if (ifa->ifa_addr->sa_family == AF_INET)
             {
                 auto* sa4 = reinterpret_cast<sockaddr_in*>(ifa->ifa_addr);
+                const bool isMesh = IsDirectMeshInterface(ifa);
                 const bool isTunLike = IsTailscaleInterface(ifa);
                 const bool allowTs = m_PreferTailscale.load(std::memory_order_relaxed) && isTunLike;
                 const IPv4Class cls = ClassifyIPv4(ntohl(sa4->sin_addr.s_addr), allowTs);
                 if (cls == IPv4Class::Invalid || cls == IPv4Class::Loopback) continue;
-                if (isTunLike && cls != IPv4Class::Tailscale) continue;
+                // Keep Clash/Mihomo generic tun0 RFC1918 out, while allowing explicit mesh (zt/wg/easytier/nebula)
+                if (isTunLike && !isMesh && cls != IPv4Class::Tailscale) continue;
 
                 CandidateEndpoint ep;
                 std::memcpy(&ep.addr, sa4, sizeof(sockaddr_in));
@@ -775,19 +792,51 @@ namespace osmium::mobile
             LOGW("No valid peer candidates for direct P2P");
             return false;
         }
+        const size_t primaryCandCount = peerCandidates.size();
 
-        if (attempt >= 2)
+        struct BirthdayTarget
         {
-            std::vector<CandidateEndpoint> expanded;
-            for (const auto& c : peerCandidates)
+            in_addr addr{};
+            uint16_t basePort = 0;
+        };
+        std::vector<BirthdayTarget> birthdayTargets;
+        for (const auto& c : peerCandidates)
+        {
+            if (c.tier != 3 || c.addr.ss_family != AF_INET) continue;
+            const auto* sa4 = reinterpret_cast<const sockaddr_in*>(&c.addr);
+            bool seenIp = false;
+            for (const auto& bt : birthdayTargets)
             {
+                if (bt.addr.s_addr == sa4->sin_addr.s_addr)
+                {
+                    seenIp = true;
+                    break;
+                }
+            }
+            if (!seenIp && birthdayTargets.size() < 2)
+            {
+                birthdayTargets.push_back({sa4->sin_addr, ntohs(sa4->sin_port)});
+            }
+        }
+
+        // Immediate attempt-1 neighbor port prediction (+1, +2, +3, -1), wider strided offsets on attempt >= 2
+        {
+            static constexpr int kAttempt1Offsets[] = {1, 2, 3, -1};
+            static constexpr int kAttempt2Offsets[] = {-1, 1, 2, -2, 3, -3, 4, -4, 5, 6, 8, -8, 12, -12, 16, -16};
+            const int* offsets = (attempt == 1) ? kAttempt1Offsets : kAttempt2Offsets;
+            const size_t offsetCount = (attempt == 1)
+                                           ? (sizeof(kAttempt1Offsets) / sizeof(kAttempt1Offsets[0]))
+                                           : (sizeof(kAttempt2Offsets) / sizeof(kAttempt2Offsets[0]));
+            std::vector<CandidateEndpoint> expanded;
+            for (size_t i = 0; i < primaryCandCount; ++i)
+            {
+                const auto& c = peerCandidates[i];
                 if (c.tier != 3 || c.addr.ss_family != AF_INET) continue;
                 const auto* baseSa = reinterpret_cast<const sockaddr_in*>(&c.addr);
                 const int basePort = ntohs(baseSa->sin_port);
-                static constexpr int kOffsets[] = {-1, 1, 2, -2, 3, -3, 4, -4, 5, 6, 8, -8};
-                for (int off : kOffsets)
+                for (size_t oi = 0; oi < offsetCount; ++oi)
                 {
-                    int p = basePort + off;
+                    int p = basePort + offsets[oi];
                     if (p <= 0 || p > 65535) continue;
                     CandidateEndpoint extra = c;
                     reinterpret_cast<sockaddr_in*>(&extra.addr)->sin_port = htons(static_cast<uint16_t>(p));
@@ -820,12 +869,13 @@ namespace osmium::mobile
             }
         }
 
-        bool hasTier0 = false, hasTier1 = false, hasTier2 = false;
+        bool hasTier0 = false, hasTier1 = false, hasTier2 = false, hasTier3 = false;
         for (const auto& c : peerCandidates)
         {
             if (c.tier == 0) hasTier0 = true;
             else if (c.tier == 1) hasTier1 = true;
             else if (c.tier == 2 && m_Sock6 >= 0) hasTier2 = true;
+            else if (c.tier == 3) hasTier3 = true;
         }
 
         uint8_t punchPkt[24]{};
@@ -858,6 +908,106 @@ namespace osmium::mobile
         socklen_t bestPeerLen = 0;
         int bestSock = -1;
 
+        static constexpr int kLowTtlSteps[5] = {2, 3, 4, 6, 9};
+        int wanBlastCount = 0;
+
+        std::vector<int> birthdaySocks;
+        std::vector<uint16_t> birthdaySprayPorts;
+        size_t birthdaySprayCursor = 0;
+        size_t birthdaySockCursor = 0;
+        bool birthdayActivated = false;
+
+        struct BirthdayPoolGuard
+        {
+            std::vector<int>& socks;
+            int& winner;
+            ~BirthdayPoolGuard()
+            {
+                for (int s : socks)
+                {
+                    if (s >= 0 && s != winner) ::close(s);
+                }
+            }
+        } birthdayGuard{birthdaySocks, bestSock};
+
+        auto activateBirthdayPool = [&]()
+        {
+            if (birthdayActivated || birthdayTargets.empty()) return;
+            birthdayActivated = true;
+
+            static constexpr size_t kBirthdaySockCount = 32;
+            birthdaySocks.reserve(kBirthdaySockCount);
+            for (size_t i = 0; i < kBirthdaySockCount; ++i)
+            {
+                int bs = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                if (bs < 0) break;
+                int bufSz = 128 * 1024;
+                setsockopt(bs, SOL_SOCKET, SO_RCVBUF, &bufSz, sizeof(bufSz));
+                setsockopt(bs, SOL_SOCKET, SO_SNDBUF, &bufSz, sizeof(bufSz));
+                sockaddr_in bAddr{};
+                bAddr.sin_family = AF_INET;
+                bAddr.sin_addr.s_addr = INADDR_ANY;
+                bAddr.sin_port = 0;
+                if (::bind(bs, reinterpret_cast<const sockaddr*>(&bAddr), sizeof(bAddr)) != 0)
+                {
+                    ::close(bs);
+                    continue;
+                }
+                setNonBlock(bs);
+                birthdaySocks.push_back(bs);
+            }
+
+            std::vector<uint8_t> usedPort(65536, 0);
+            for (const auto& c : peerCandidates)
+            {
+                if (c.tier == 3 && c.addr.ss_family == AF_INET)
+                {
+                    usedPort[ntohs(reinterpret_cast<const sockaddr_in*>(&c.addr)->sin_port)] = 1;
+                }
+            }
+            auto pushSprayPort = [&](int p)
+            {
+                if (p < 1024 || p > 65535) return;
+                if (!usedPort[p])
+                {
+                    usedPort[p] = 1;
+                    birthdaySprayPorts.push_back(static_cast<uint16_t>(p));
+                }
+            };
+            for (const auto& bt : birthdayTargets)
+            {
+                for (int d = 1; d <= 48; ++d)
+                {
+                    pushSprayPort(static_cast<int>(bt.basePort) + d);
+                    pushSprayPort(static_cast<int>(bt.basePort) - d);
+                }
+                for (int d = 50; d <= 160; d += 2)
+                {
+                    pushSprayPort(static_cast<int>(bt.basePort) + d);
+                    pushSprayPort(static_cast<int>(bt.basePort) - d);
+                }
+            }
+            uint16_t randPorts[256]{};
+            if (!RandomBytes(reinterpret_cast<uint8_t*>(randPorts), sizeof(randPorts)))
+            {
+                uint64_t seed = NowMicros();
+                for (auto& rp : randPorts)
+                {
+                    seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+                    rp = static_cast<uint16_t>(1024 + ((seed >> 33) % (65535 - 1024)));
+                }
+            }
+            for (uint16_t raw : randPorts)
+            {
+                pushSprayPort(1024 + (static_cast<int>(raw) % (65535 - 1024)));
+            }
+            LOGI("Symmetric NAT birthday punch activated (pool=%zu sockets, sprayPorts=%zu)",
+                 birthdaySocks.size(), birthdaySprayPorts.size());
+        };
+
+        std::vector<pollfd> pollFds;
+        pollFds.reserve(40);
+
         while (!m_Closed.load(std::memory_order_acquire))
         {
             uint64_t now = NowMillis();
@@ -865,18 +1015,82 @@ namespace osmium::mobile
             if (ackGraceDeadline > 0 && now >= ackGraceDeadline) break;
 
             uint64_t elapsed = now - tStart;
+            if (!birthdayActivated && hasTier3 && !receivedPunch && (attempt >= 2 || elapsed >= 450ULL))
+            {
+                activateBirthdayPool();
+            }
+
             const uint64_t blastInterval = elapsed < 300ULL ? 20ULL : (elapsed < 1000ULL ? 40ULL : 80ULL);
             if (lastBlastMs == 0 || now - lastBlastMs >= blastInterval)
             {
                 lastBlastMs = now;
-                for (const auto& cand : peerCandidates)
+                bool sentWanThisBlast = false;
+                for (size_t idx = 0; idx < peerCandidates.size(); ++idx)
                 {
+                    const auto& cand = peerCandidates[idx];
                     if (cand.tier == 1 && elapsed < tStartTier1) continue;
                     if (cand.tier == 2 && (elapsed < tStartTier2 || m_Sock6 < 0)) continue;
                     if (cand.tier == 3 && elapsed < tStartTier3) continue;
                     int txSock = (cand.addr.ss_family == AF_INET6) ? m_Sock6 : m_Sock4;
-                    if (txSock >= 0) RawSendTo(txSock, cand.addr, cand.addrLen, punchPkt, sizeof(punchPkt));
+                    if (txSock < 0) continue;
+
+                    if (cand.tier >= 2)
+                    {
+                        sentWanThisBlast = true;
+                        if (wanBlastCount < 5 && idx < primaryCandCount)
+                        {
+                            RawSendToWithTtl(txSock, cand.addr, cand.addrLen,
+                                             punchPkt, sizeof(punchPkt), kLowTtlSteps[wanBlastCount]);
+                        }
+                        if (wanBlastCount == 0) continue;
+                    }
+                    RawSendTo(txSock, cand.addr, cand.addrLen, punchPkt, sizeof(punchPkt));
                 }
+                if (sentWanThisBlast) ++wanBlastCount;
+
+                if (birthdayActivated && !receivedPunch && !birthdaySocks.empty() && !birthdayTargets.empty())
+                {
+                    const size_t batchSocks = std::min(birthdaySocks.size(), static_cast<size_t>(8));
+                    for (size_t k = 0; k < batchSocks; ++k)
+                    {
+                        int bs = birthdaySocks[(birthdaySockCursor + k) % birthdaySocks.size()];
+                        for (const auto& bt : birthdayTargets)
+                        {
+                            static constexpr int kBaseOffs[3] = {0, 1, 2};
+                            for (int off : kBaseOffs)
+                            {
+                                int p = static_cast<int>(bt.basePort) + off;
+                                if (p <= 0 || p > 65535) continue;
+                                sockaddr_storage dst{};
+                                auto* dst4 = reinterpret_cast<sockaddr_in*>(&dst);
+                                dst4->sin_family = AF_INET;
+                                dst4->sin_addr = bt.addr;
+                                dst4->sin_port = htons(static_cast<uint16_t>(p));
+                                RawSendTo(bs, dst, sizeof(sockaddr_in), punchPkt, sizeof(punchPkt));
+                            }
+                        }
+                    }
+                    birthdaySockCursor = (birthdaySockCursor + batchSocks) % birthdaySocks.size();
+
+                    if (!birthdaySprayPorts.empty())
+                    {
+                        const size_t sprayBatch = std::min(birthdaySprayPorts.size(), static_cast<size_t>(12));
+                        const auto& bt0 = birthdayTargets[0];
+                        for (size_t k = 0; k < sprayBatch; ++k)
+                        {
+                            uint16_t sp = birthdaySprayPorts[(birthdaySprayCursor + k) % birthdaySprayPorts.size()];
+                            sockaddr_storage dst{};
+                            auto* dst4 = reinterpret_cast<sockaddr_in*>(&dst);
+                            dst4->sin_family = AF_INET;
+                            dst4->sin_addr = bt0.addr;
+                            dst4->sin_port = htons(sp);
+                            int tx = (k < 8) ? m_Sock4 : birthdaySocks[(birthdaySockCursor + k) % birthdaySocks.size()];
+                            RawSendTo(tx, dst, sizeof(sockaddr_in), punchPkt, sizeof(punchPkt));
+                        }
+                        birthdaySprayCursor = (birthdaySprayCursor + sprayBatch) % birthdaySprayPorts.size();
+                    }
+                }
+
                 if (m_HasStunKeepaliveAddr && (attempt >= 2 || elapsed >= 450ULL) &&
                     (lastStunKeepaliveMs == 0 || now - lastStunKeepaliveMs >= 350ULL))
                 {
@@ -901,18 +1115,21 @@ namespace osmium::mobile
                 }
             }
 
-            pollfd pfds[2]{};
-            nfds_t nfds = 0;
-            pfds[nfds++] = {m_Sock4, POLLIN, 0};
-            if (m_Sock6 >= 0) pfds[nfds++] = {m_Sock6, POLLIN, 0};
+            pollFds.clear();
+            pollFds.push_back({m_Sock4, POLLIN, 0});
+            if (m_Sock6 >= 0) pollFds.push_back({m_Sock6, POLLIN, 0});
+            for (int bs : birthdaySocks)
+            {
+                if (bs >= 0) pollFds.push_back({bs, POLLIN, 0});
+            }
 
-            int sel = ::poll(pfds, nfds, 12);
+            int sel = ::poll(pollFds.data(), static_cast<nfds_t>(pollFds.size()), 12);
             if (sel > 0)
             {
-                for (nfds_t i = 0; i < nfds; ++i)
+                for (size_t i = 0; i < pollFds.size(); ++i)
                 {
-                    if ((pfds[i].revents & POLLIN) == 0) continue;
-                    int rs = pfds[i].fd;
+                    if ((pollFds[i].revents & POLLIN) == 0) continue;
+                    int rs = pollFds[i].fd;
                     for (int drain = 0; drain < 32; ++drain)
                     {
                         uint8_t buf[2048];
@@ -982,6 +1199,22 @@ namespace osmium::mobile
         {
             if (i > 0) usleep(2000);
             RawSendTo(bestSock, bestPeer, bestPeerLen, punchAckPkt, sizeof(punchAckPkt));
+        }
+
+        const bool wonOnBirthdaySock = (bestSock != m_Sock4 && bestSock != m_Sock6);
+        if (wonOnBirthdaySock)
+        {
+            ConfigureUdpBuffers(bestSock);
+            sockaddr_in winSa{};
+            socklen_t winSaLen = sizeof(winSa);
+            if (::getsockname(bestSock, reinterpret_cast<sockaddr*>(&winSa), &winSaLen) == 0)
+            {
+                m_LocalPort4 = ntohs(winSa.sin_port);
+            }
+            if (m_Sock4 >= 0) ::close(m_Sock4);
+            m_Sock4 = bestSock;
+            LOGI("Birthday attack socket won P2P punch (localPort=%u -> peer=%s)",
+                 m_LocalPort4, SockAddrToString(bestPeer).c_str());
         }
 
         m_ActiveSock.store(bestSock, std::memory_order_release);
@@ -1143,6 +1376,48 @@ namespace osmium::mobile
                       : (m_EncCtx.SetKey(c2hKey) && m_DecCtx.SetKey(h2cKey));
         std::memset(c2hKey, 0, sizeof(c2hKey));
         std::memset(h2cKey, 0, sizeof(h2cKey));
+        return ok;
+    }
+
+    bool MobileTransport::RawSendToWithTtl(int sock, const sockaddr_storage& target, socklen_t addrLen,
+                                           const void* data, size_t len, int ttl)
+    {
+        if (sock < 0 || m_Closed.load(std::memory_order_acquire) || addrLen <= 0) return false;
+        if (ttl <= 0 || ttl >= 64)
+        {
+            return RawSendTo(sock, target, addrLen, data, len);
+        }
+
+        int prevTtl = 64;
+        socklen_t optLen = sizeof(prevTtl);
+        bool isV6 = (target.ss_family == AF_INET6);
+        if (isV6)
+        {
+            if (::getsockopt(sock, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &prevTtl, &optLen) != 0 || prevTtl <= 0)
+            {
+                prevTtl = 64;
+            }
+            ::setsockopt(sock, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &ttl, sizeof(ttl));
+        }
+        else
+        {
+            if (::getsockopt(sock, IPPROTO_IP, IP_TTL, &prevTtl, &optLen) != 0 || prevTtl <= 0)
+            {
+                prevTtl = 64;
+            }
+            ::setsockopt(sock, IPPROTO_IP, IP_TTL, &ttl, sizeof(ttl));
+        }
+
+        bool ok = RawSendTo(sock, target, addrLen, data, len);
+
+        if (isV6)
+        {
+            ::setsockopt(sock, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &prevTtl, sizeof(prevTtl));
+        }
+        else
+        {
+            ::setsockopt(sock, IPPROTO_IP, IP_TTL, &prevTtl, sizeof(prevTtl));
+        }
         return ok;
     }
 

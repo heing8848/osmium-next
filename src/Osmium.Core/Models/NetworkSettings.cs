@@ -16,6 +16,22 @@ public sealed class NetworkSettings
 
     public bool EnableConnectionDiagnostics { get; set; } = true;
 
+    /// <summary>
+    /// Persistent local UDP port (51200-59999) reused across launches for UPnP IGD and firewall stability.
+    /// 0 means auto-assign once and save.
+    /// </summary>
+    public int PersistentDirectUdpPort { get; set; } = 0;
+
+    /// <summary>
+    /// Automatically discover the home router via UPnP IGD and map the persistent UDP port.
+    /// </summary>
+    public bool AutoUpnpPortMapping { get; set; } = true;
+
+    /// <summary>
+    /// Automatically ensure Windows Firewall inbound allow rules exist when elevated or during one-click setup.
+    /// </summary>
+    public bool AutoConfigureFirewall { get; set; } = true;
+
     public List<string> StunServerUrls { get; set; } = [];
 
     public List<string> TurnServerUrls { get; set; } = [];

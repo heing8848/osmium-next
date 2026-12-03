@@ -89,6 +89,50 @@
                 </InfoBar.ActionButton>
             </InfoBar>
 
+            <Border x:Name="HomeReadinessBar"
+                    Style="{StaticResource OsmiumCardContainerStyle}"
+                    Padding="16,11">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Ellipse x:Name="HomeReadinessDot"
+                             Grid.Column="0"
+                             Width="9" Height="9"
+                             Fill="#22C55E"
+                             VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                        <TextBlock x:Name="HomeReadinessTitle"
+                                   Text="网络打洞与远程就绪"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold" />
+                        <TextBlock x:Name="HomeReadinessSummaryText"
+                                   Text="正在自动检测防火墙、UPnP 与直连通道..."
+                                   FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   TextTrimming="CharacterEllipsis"
+                                   TextWrapping="NoWrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button x:Name="HomeOneClickOptimizeBtn"
+                                Content="一键配好"
+                                Style="{StaticResource AccentButtonStyle}"
+                                CornerRadius="6"
+                                Padding="12,5"
+                                FontSize="12.5"
+                                Click="HomeOneClickOptimize_Click" />
+                        <Button x:Name="HomeNetworkDiagBtn"
+                                Content="网络体检"
+                                CornerRadius="6"
+                                Padding="10,5"
+                                FontSize="12.5"
+                                Click="HomeOpenNetworkSettings_Click" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
 
             <Expander
                 x:Name="ActiveHostBanner"
@@ -263,6 +307,52 @@
                         IsHitTestVisible="False" />
             </Grid>
 
+
+            <StackPanel x:Name="DeviceWallSection" Spacing="10" Margin="0,4,0,0" Visibility="Collapsed">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <TextBlock Text="我的设备墙"
+                                   FontSize="16"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center" />
+                        <Border Background="{ThemeResource OsmiumSubtlePillBrush}"
+                                CornerRadius="10"
+                                Padding="9,2"
+                                VerticalAlignment="Center">
+                            <TextBlock x:Name="DeviceWallCountText"
+                                       Text="0 台在线"
+                                       FontSize="11.5"
+                                       FontWeight="Medium"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Border>
+                        <TextBlock Text="拖拽文件到任意设备卡片即可秒传"
+                                   FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button x:Name="WallColAutoBtn" Content="自动" FontSize="12" Padding="9,4" CornerRadius="6" Tag="0" Click="WallColumnMode_Click" />
+                        <Button x:Name="WallCol2Btn" Content="2列" FontSize="12" Padding="9,4" CornerRadius="6" Tag="2" Click="WallColumnMode_Click" />
+                        <Button x:Name="WallCol3Btn" Content="3列" FontSize="12" Padding="9,4" CornerRadius="6" Tag="3" Click="WallColumnMode_Click" />
+                        <Button x:Name="WallRefreshBtn"
+                                ToolTipService.ToolTip="立即刷新设备与实时画面"
+                                Padding="8,4"
+                                CornerRadius="6"
+                                Click="WallRefresh_Click">
+                            <FontIcon Glyph="&#xE72C;" FontSize="13" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+
+                <Grid x:Name="DeviceWallGrid"
+                      ColumnSpacing="12"
+                      RowSpacing="12"
+                      SizeChanged="DeviceWallGrid_SizeChanged" />
+            </StackPanel>
 
             <StackPanel Spacing="10" Margin="0,2,0,0">
                 <TextBlock x:Name="QuickLaunchTitleText"

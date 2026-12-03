@@ -1,15 +1,15 @@
 {
-  "version": "next-1.12",
-  "buildNumber": 22,
+  "version": "next-1.13",
+  "buildNumber": 23,
   "releasedAt": "2026-12-04",
-  "notes": "Osmium next-1.12 更新内容：\n1. 彻底修复 Tailscale 直连 / 广域网 / Wi-Fi 环境下文件传输掉速至几 KB/s 的拥塞雪崩问题：重写 KCP 底层拥塞控制为 BBR 交付速率 + RACK 抗乱序快重传（Windows & Android 共享核心），移除批量 ACK 慢启动失灵、15.6ms 定时器延迟 ACK 与单次超时 cwnd 塌陷为 1 的致命缺陷；50ms Tailscale 实测模拟吞吐从 0.05–0.10 MB/s 提升至 6–17+ MB/s（百倍提升），局域网达 117 MB/s。\n2. 彻底修复文件传输期间「读取远程目录超时」：在协议层将 AuxData 控制报文（TransferAck / Start / StartAck / Cancel / KeepAlive / BandwidthProfile）分流至独立的 KCP 控制通道（完全兼容旧版本），并在应用层队列对目录浏览 RPC 与剪贴板实行最高优先级调度，告别队头阻塞。\n3. 消除双层 ARQ 重传风暴与缓冲膨胀：KCP 辅助通道引入动态队列上限（按 cwnd 自适应反压）与 Tailscale 安全 MTU（1080B，杜绝外层 WireGuard 分片），可靠传输上关闭应用层激进重复发包，同时限制旧版客户端 8–12 并发请求自动收敛至最优并发车道。",
+  "notes": "Osmium next-1.13 更新内容：\n1. 全新 P0+P1 级 NAT 穿透打洞引擎（Windows & Android 双端升级，100% 协议向后兼容）：\n   - 首轮立即并发邻居端口预测 (+1/+2/+3/-1)，不再苦等第二轮重连，大幅缩短 CGNAT / 对称 NAT 建连耗时；\n   - 新增渐进低 TTL 预打洞 (TTL = 2→3→4→6→9)，先安全打开本地 NAT 映射再穿透对端严格防火墙；\n   - 新增 NAT4 ↔ NAT4 32-Socket 生日攻击 + 步进/加密随机端口喷射与获胜 Socket 自动晋升；\n   - 原生识别 ZeroTier / EasyTier / WireGuard / Nebula / NetBird 虚拟组网直连通道，同时保持过滤代理 TUN 与 Fake-IP。\n2. 零配置自动网络与远程就绪服务（Windows）：\n   - 自动持久化固定直连 UDP 端口 (51200–59999) + 后台纯原生 UPnP IGD 路由器自动映射与定时续租；\n   - 设置页「网络」与主页新增「网络打洞与远程就绪体检」卡片，实时展示防火墙、UPnP 映射、多网卡组网通道与有线网卡 WoL 状态，并支持「一键自动配好」（单次授权同时放行防火墙、无断网配置有线网卡魔术包唤醒与关闭快速启动）。\n3. 全新多机电视墙 & 卡片拖拽秒传文件：\n   - 主页新增「我的设备墙（多机实时总览）」，支持 自动 / 2列 / 3列 切换、低帧实时画面预览、直连通道徽章以及控屏/传文件/AI Agent 快捷入口；\n   - 支持直接将资源管理器中的单个或多个文件/文件夹拖到主页设备墙卡片或设备详情大卡片上松手秒传至对方默认接收目录。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.12/Osmium-next-1.12-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.12/Osmium-next-1.12-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.13/Osmium-next-1.13-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.13/Osmium-next-1.13-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 22,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.12/Osmium-next-1.12-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.12/Osmium-next-1.12-Android.apk"
+    "versionCode": 23,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.13/Osmium-next-1.13-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.13/Osmium-next-1.13-Android.apk"
   }
 }

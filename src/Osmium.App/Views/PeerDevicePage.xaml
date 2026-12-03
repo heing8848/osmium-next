@@ -106,7 +106,11 @@
                         <RowDefinition Height="52" />
                     </Grid.RowDefinitions>
 
-                    <Grid Grid.Row="0" x:Name="HeroWallpaperArea" Background="#121418">
+                    <Grid Grid.Row="0" x:Name="HeroWallpaperArea" Background="#121418"
+                          AllowDrop="True"
+                          DragOver="HeroWallpaperArea_DragOver"
+                          DragLeave="HeroWallpaperArea_DragLeave"
+                          Drop="HeroWallpaperArea_Drop">
                         <Image x:Name="HeroWallpaperBackImage"
                                Opacity="0"
                                Stretch="UniformToFill"
@@ -219,6 +223,34 @@
                                 </StackPanel>
                             </Button>
                         </StackPanel>
+
+                        <Border x:Name="HeroFileDropOverlay"
+                                Visibility="Collapsed"
+                                Background="#D40B1220"
+                                BorderBrush="#FF38BDF8"
+                                BorderThickness="2"
+                                CornerRadius="8"
+                                Margin="8"
+                                IsHitTestVisible="False">
+                            <StackPanel HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Spacing="8">
+                                <FontIcon Glyph="&#xE898;"
+                                          FontSize="32"
+                                          Foreground="#FF38BDF8"
+                                          HorizontalAlignment="Center" />
+                                <TextBlock x:Name="HeroFileDropTitleText"
+                                           Text="松开即可直接发送文件到此设备"
+                                           FontSize="17"
+                                           FontWeight="SemiBold"
+                                           Foreground="#FFFFFFFF"
+                                           HorizontalAlignment="Center" />
+                                <TextBlock Text="支持多文件与文件夹，将自动保存至对方默认接收目录"
+                                           FontSize="12.5"
+                                           Foreground="#CCFFFFFF"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
 
                         <Border x:Name="PeerControllingOverlay"
                                 Visibility="Collapsed"

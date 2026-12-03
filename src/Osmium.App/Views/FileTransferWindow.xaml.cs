@@ -418,6 +418,37 @@ public sealed partial class FileTransferWindow : Window
         }
     }
 
+    public string TargetDeviceId => DeviceIdentity.NormalizeDeviceId(_targetDeviceId);
+
+    public void QueueAutoSendPaths(IReadOnlyList<string> paths)
+    {
+        if (_closed || paths == null || paths.Count == 0) return;
+        var toSend = paths.Where(p => !string.IsNullOrWhiteSpace(p) && (File.Exists(p) || Directory.Exists(p))).ToList();
+        if (toSend.Count == 0) return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var ch = _auxChannel;
+                if (ch == null || _closed) return;
+                string? destDir = !string.IsNullOrWhiteSpace(_remoteCurrentPath)
+                    ? _remoteCurrentPath
+                    : await ch.RequestRemoteDefaultDirAsync();
+                if (_closed || _auxChannel == null) return;
+                await ch.StartDirectTransferAsync(
+                    toSend,
+                    maxTotalBytes: 0,
+                    threadCount: ch.RecommendedThreadCount,
+                    targetDirectory: destDir);
+            }
+            catch (Exception ex)
+            {
+                App.Engine.Logging.Warn($"QueueAutoSendPaths failed: {ex.Message}");
+            }
+        });
+    }
+
     private void AttachChannel(AuxTransferChannel channel)
     {
         _auxChannel = channel;

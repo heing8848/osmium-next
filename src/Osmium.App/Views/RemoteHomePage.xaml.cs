@@ -41,6 +41,7 @@ public sealed partial class RemoteHomePage : Page
         {
             UpdateHeroWallpaper();
             UpdateHeroRoundedClip();
+            RenderDeviceWall();
         };
         LocalizationService.LanguageChanged += () => DispatcherQueue.TryEnqueue(ApplyLocalization);
 
@@ -104,10 +105,14 @@ public sealed partial class RemoteHomePage : Page
         {
             UpdateDeviceHeader();
             UpdateHostControllingHeadline();
+            RenderDeviceWall();
         });
 
     private void OnAccountDevicesChanged(IReadOnlyList<AccountDeviceDto> _)
         => OnAccountStateChanged();
+
+    private void OnNetworkReadinessChanged(NetworkReadinessSnapshot snap)
+        => DispatcherQueue.TryEnqueue(() => UpdateHomeReadinessBar(snap));
 
     private void OnSystemServiceStatusChanged()
         => DispatcherQueue.TryEnqueue(UpdateSystemServiceBar);
@@ -126,6 +131,8 @@ public sealed partial class RemoteHomePage : Page
         App.Engine.AccountService.SessionChanged += OnAccountStateChanged;
         App.Engine.AccountService.SameAccountDevicesChanged -= OnAccountDevicesChanged;
         App.Engine.AccountService.SameAccountDevicesChanged += OnAccountDevicesChanged;
+        App.Engine.NetworkAutoConfig.ReadinessChanged -= OnNetworkReadinessChanged;
+        App.Engine.NetworkAutoConfig.ReadinessChanged += OnNetworkReadinessChanged;
         SystemServiceHelper.StatusChanged -= OnSystemServiceStatusChanged;
         SystemServiceHelper.StatusChanged += OnSystemServiceStatusChanged;
         if (App.MainWindowInstance != null)
@@ -140,18 +147,23 @@ public sealed partial class RemoteHomePage : Page
         UpdateHostStatusPill();
         UpdateDockActionLabels();
         UpdateSystemServiceBar();
+        UpdateHomeReadinessBar(App.Engine.NetworkAutoConfig.CurrentSnapshot);
+        RenderDeviceWall();
+        StartDeviceWallPreviewLoop();
     }
 
     private void RemoteHomePage_Unloaded(object sender, RoutedEventArgs e)
     {
         App.Engine.AccountService.SessionChanged -= OnAccountStateChanged;
         App.Engine.AccountService.SameAccountDevicesChanged -= OnAccountDevicesChanged;
+        App.Engine.NetworkAutoConfig.ReadinessChanged -= OnNetworkReadinessChanged;
         SystemServiceHelper.StatusChanged -= OnSystemServiceStatusChanged;
         if (App.MainWindowInstance != null)
         {
             App.MainWindowInstance.Activated -= OnMainWindowActivated;
         }
 
+        StopDeviceWallPreviewLoop();
         _hostDurationTimer.Stop();
     }
 

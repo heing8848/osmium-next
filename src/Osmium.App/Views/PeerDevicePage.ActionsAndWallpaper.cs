@@ -407,6 +407,78 @@ public sealed partial class PeerDevicePage : Page
         _ = StartSameAccountConnectAsync(viewOnly: false, fileTransferOnly: true);
     }
 
+    private void HeroWallpaperArea_DragOver(object sender, DragEventArgs e)
+    {
+        var dev = App.Engine.AccountService.FindPeerDevice(_targetDeviceId);
+        if (dev == null || !dev.IsOnline || !e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
+            if (HeroFileDropOverlay != null) HeroFileDropOverlay.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        e.AcceptedOperation = DataPackageOperation.Copy;
+        string devName = string.IsNullOrWhiteSpace(dev.DeviceName)
+            ? DeviceIdentity.FormatDeviceId(_targetDeviceId)
+            : dev.DeviceName;
+        e.DragUIOverride.Caption = $"直接发送到 {devName}";
+        e.DragUIOverride.IsCaptionVisible = true;
+        e.DragUIOverride.IsGlyphVisible = true;
+        if (HeroFileDropTitleText != null)
+        {
+            HeroFileDropTitleText.Text = $"松开立即发送文件到 {devName}";
+        }
+        if (HeroFileDropOverlay != null)
+        {
+            HeroFileDropOverlay.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void HeroWallpaperArea_DragLeave(object sender, DragEventArgs e)
+    {
+        if (HeroFileDropOverlay != null)
+        {
+            HeroFileDropOverlay.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private async void HeroWallpaperArea_Drop(object sender, DragEventArgs e)
+    {
+        if (HeroFileDropOverlay != null)
+        {
+            HeroFileDropOverlay.Visibility = Visibility.Collapsed;
+        }
+
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        try
+        {
+            var items = await e.DataView.GetStorageItemsAsync();
+            var paths = new List<string>();
+            foreach (var item in items)
+            {
+                if (!string.IsNullOrWhiteSpace(item.Path) &&
+                    (File.Exists(item.Path) || Directory.Exists(item.Path)))
+                {
+                    paths.Add(item.Path);
+                }
+            }
+
+            if (paths.Count == 0) return;
+
+            if (App.CurrentApp?.TrySendFilesToActiveFileTransferWindow(_targetDeviceId, paths) == true)
+            {
+                return;
+            }
+
+            App.CurrentApp?.SetPendingAutoSendPaths(paths);
+            await StartSameAccountConnectAsync(viewOnly: false, fileTransferOnly: true);
+        }
+        catch (Exception ex)
+        {
+            App.Engine.Logging.Warn($"PeerDevicePage card drop failed: {ex.Message}");
+        }
+    }
+
     private async void ConfigureAutoPassword_Click(object sender, RoutedEventArgs e)
     {
         if (XamlRoot == null || string.IsNullOrWhiteSpace(_targetDeviceId)) return;

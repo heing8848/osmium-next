@@ -125,6 +125,7 @@ namespace osmium::mobile
     private:
         bool ResolveIPv4(const char* host, uint16_t port, sockaddr_in& outAddr);
         bool RawSendTo(int sock, const sockaddr_storage& target, socklen_t addrLen, const void* data, size_t len);
+        bool RawSendToWithTtl(int sock, const sockaddr_storage& target, socklen_t addrLen, const void* data, size_t len, int ttl);
         // Path migration: after a silent spell the socket is disassociated so a Wi-Fi <-> cellular
         // switch picks a new source address, and the peer is re-adopted from its next packet.
         void OpenPathForMigrationIfSilent(int sock, uint64_t nowMs);

@@ -1,7 +1,7 @@
 name: osmium_mobile
 description: "Osmium Mobile - Ultra-low-latency remote desktop client."
 publish_to: 'none'
-version: 1.1.2+22
+version: 1.1.2+23
 
 environment:
   sdk: ^3.13.7

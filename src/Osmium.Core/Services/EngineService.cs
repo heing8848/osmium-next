@@ -125,6 +125,11 @@ public sealed class EngineService : IDisposable
         get;
     }
 
+    public NetworkAutoConfigService NetworkAutoConfig
+    {
+        get;
+    }
+
     public OsmiumCapabilities Capabilities
     {
         get;
@@ -157,6 +162,7 @@ public sealed class EngineService : IDisposable
         QuickLaunch = new QuickLaunchHostService(SettingsService, AccountService, Signaling, Coordinator, Logging);
         AgentHarness = new AgentHarnessService(SettingsService.DataDirectory, Logging);
         NotificationMirror = new NotificationMirrorService(SettingsService, AccountService, Signaling, Logging);
+        NetworkAutoConfig = new NetworkAutoConfigService(SettingsService, Logging);
         QuickLaunch.AgentHarness = AgentHarness;
         QuickLaunch.NotificationMirror = NotificationMirror;
 
@@ -264,6 +270,7 @@ public sealed class EngineService : IDisposable
             RefreshDisplays();
             RefreshGpus();
             _ = Task.Run(ProbeCapabilitiesSafe);
+            NetworkAutoConfig.StartBackgroundAutoConfig();
 
             ConnectSignaling();
 
@@ -513,6 +520,7 @@ public sealed class EngineService : IDisposable
         QuickLaunch.Dispose();
         AgentHarness.Dispose();
         NotificationMirror.Dispose();
+        NetworkAutoConfig.Dispose();
         Coordinator.Dispose();
         Signaling.Dispose();
         AccountService.Dispose();

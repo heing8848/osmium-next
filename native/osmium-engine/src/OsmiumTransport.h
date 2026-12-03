@@ -136,6 +136,7 @@ namespace osmium
         std::vector<CandidateEndpoint> ParseCandidatesJson(const char* jsonStr);
         std::string BuildCandidatesJson(const std::vector<CandidateEndpoint>& list);
         bool RawSendTo(SOCKET sock, const sockaddr_storage& target, int addrLen, const void* data, size_t len);
+        bool RawSendToWithTtl(SOCKET sock, const sockaddr_storage& target, int addrLen, const void* data, size_t len, int ttl);
         // Path migration (QUIC-style): after a silent spell the direct socket is disassociated, so a
         // peer whose NAT mapping or network changed is re-adopted from the address its next
         // authenticated (AEAD-verified, replay-checked) packet arrives from.

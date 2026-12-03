@@ -86,20 +86,60 @@ namespace osmium
             return false;
         }
 
+        // Exclude proxy TUNs & commercial privacy VPNs from being misclassified as direct mesh adapters.
+        bool IsProxyOrPrivacyVpnAdapter(const IP_ADAPTER_ADDRESSES* adapter)
+        {
+            if (!adapter) return false;
+            static constexpr const wchar_t* kProxyTokens[] = {
+                L"clash", L"mihomo", L"sing-box", L"singbox",
+                L"v2ray", L"v2rayn", L"nekobox", L"nekoray", L"flclash",
+                L"stelliberty", L"hiddify", L"verge", L"clash_meta", L"mihomo-tun",
+                L"shadowsocks", L"xray", L"nordlynx", L"mullvad", L"proton", L"surfshark"
+            };
+            for (const wchar_t* tok : kProxyTokens)
+            {
+                if (ContainsAsciiInsensitive(adapter->FriendlyName, tok) ||
+                    ContainsAsciiInsensitive(adapter->Description, tok))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Recognize direct P2P mesh VPN adapters (ZeroTier, EasyTier, WireGuard, Nebula, NetBird)
+        // so same-mesh peers punch directly over the virtual LAN without going through WAN/Relay.
+        bool IsMeshVpnAdapter(const IP_ADAPTER_ADDRESSES* adapter)
+        {
+            if (!adapter) return false;
+            if (IsTailscaleAdapter(adapter)) return false;
+            if (IsProxyOrPrivacyVpnAdapter(adapter)) return false;
+            static constexpr const wchar_t* kMeshTokens[] = {
+                L"zerotier", L"easytier", L"wireguard", L"nebula", L"netbird",
+                L"headscale", L"wg0", L"wg-", L"zt"
+            };
+            for (const wchar_t* tok : kMeshTokens)
+            {
+                if (ContainsAsciiInsensitive(adapter->FriendlyName, tok) ||
+                    ContainsAsciiInsensitive(adapter->Description, tok))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // Exclude Clash / Mihomo / sing-box / v2ray / Wintun / VPN virtual adapters (which often
         // register as IF_TYPE_PROP_VIRTUAL=53 with RFC1918 IPs like 172.18.0.1 / 172.19.0.1)
         // so proxy TUN interfaces never pollute direct LAN candidates or hijack UDP media!
         bool IsProxyOrVpnVirtualAdapter(const IP_ADAPTER_ADDRESSES* adapter)
         {
             if (!adapter) return false;
-            if (IsTailscaleAdapter(adapter)) return false;
+            if (IsTailscaleAdapter(adapter) || IsMeshVpnAdapter(adapter)) return false;
+            if (IsProxyOrPrivacyVpnAdapter(adapter)) return true;
             static constexpr const wchar_t* kTokens[] = {
-                L"wintun", L"clash", L"mihomo", L"sing-box", L"singbox",
-                L"v2ray", L"v2rayn", L"nekobox", L"nekoray", L"flclash",
-                L"stelliberty", L"hiddify", L"verge", L"clash_meta", L"mihomo-tun",
-                L"wireguard", L"openvpn", L"tap-windows", L"zerotier",
-                L"tun ", L"utun", L"meta", L"shadowsocks", L"xray",
-                L"nordlynx", L"mullvad", L"proton", L"surfshark", L"vpn",
+                L"wintun", L"openvpn", L"tap-windows",
+                L"tun ", L"utun", L"meta", L"vpn",
                 L"vethernet", L"hyper-v", L"wsl", L"docker", L"vmware", L"vmnet",
                 L"virtualbox", L"vbox", L"npcap"
             };
@@ -112,6 +152,41 @@ namespace osmium
                 }
             }
             return false;
+        }
+
+        uint16_t ReadEnvPreferredUdpPort()
+        {
+            char buf[32]{};
+            DWORD n = GetEnvironmentVariableA("OSMIUM_PREFERRED_UDP_PORT", buf, sizeof(buf));
+            if (n == 0 || n >= sizeof(buf)) return 0;
+            int port = atoi(buf);
+            return (port >= 1024 && port <= 65535) ? static_cast<uint16_t>(port) : 0;
+        }
+
+        bool ReadEnvUpnpExternalCandidate(uint16_t localPort4, sockaddr_in& outMapped)
+        {
+            if (localPort4 == 0) return false;
+            char intBuf[32]{};
+            DWORD nInt = GetEnvironmentVariableA("OSMIUM_UPNP_INTERNAL_PORT", intBuf, sizeof(intBuf));
+            if (nInt == 0 || nInt >= sizeof(intBuf)) return false;
+            int upnpIntPort = atoi(intBuf);
+            if (upnpIntPort != static_cast<int>(localPort4)) return false;
+
+            char epBuf[96]{};
+            DWORD nEp = GetEnvironmentVariableA("OSMIUM_UPNP_EXTERNAL_ENDPOINT", epBuf, sizeof(epBuf));
+            if (nEp == 0 || nEp >= sizeof(epBuf)) return false;
+            std::string ep(epBuf, nEp);
+            size_t colon = ep.rfind(':');
+            if (colon == std::string::npos || colon == 0 || colon + 1 >= ep.size()) return false;
+            std::string ipStr = ep.substr(0, colon);
+            int extPort = atoi(ep.c_str() + colon + 1);
+            if (extPort <= 0 || extPort > 65535) return false;
+
+            std::memset(&outMapped, 0, sizeof(outMapped));
+            outMapped.sin_family = AF_INET;
+            outMapped.sin_port = htons(static_cast<uint16_t>(extPort));
+            if (inet_pton(AF_INET, ipStr.c_str(), &outMapped.sin_addr) != 1) return false;
+            return true;
         }
 
         bool IsFakeIpBenchmark(uint32_t ipHost)
@@ -562,15 +637,31 @@ namespace osmium
 
         ConfigureDirectUdpSocket(m_Sock4);
 
+        const uint16_t preferredPort = ReadEnvPreferredUdpPort();
+
         sockaddr_in bindAddr4{};
         bindAddr4.sin_family = AF_INET;
         bindAddr4.sin_addr.s_addr = INADDR_ANY;
-        bindAddr4.sin_port = 0;
+        bindAddr4.sin_port = htons(preferredPort);
         if (bind(m_Sock4, reinterpret_cast<const sockaddr*>(&bindAddr4), sizeof(bindAddr4)) == SOCKET_ERROR)
         {
-            OSM_LOG_ERROR("Failed to bind IPv4 UDP socket: %d", WSAGetLastError());
-            Close();
-            return false;
+            if (preferredPort != 0)
+            {
+                // Preferred UDP port is busy (e.g., concurrent session); seamlessly fall back to ephemeral port
+                bindAddr4.sin_port = 0;
+                if (bind(m_Sock4, reinterpret_cast<const sockaddr*>(&bindAddr4), sizeof(bindAddr4)) == SOCKET_ERROR)
+                {
+                    OSM_LOG_ERROR("Failed to bind IPv4 UDP socket: %d", WSAGetLastError());
+                    Close();
+                    return false;
+                }
+            }
+            else
+            {
+                OSM_LOG_ERROR("Failed to bind IPv4 UDP socket: %d", WSAGetLastError());
+                Close();
+                return false;
+            }
         }
 
         int addrLen4 = sizeof(bindAddr4);
@@ -588,13 +679,17 @@ namespace osmium
             sockaddr_in6 bindAddr6{};
             bindAddr6.sin6_family = AF_INET6;
             bindAddr6.sin6_addr = in6addr_any;
-            bindAddr6.sin6_port = 0;
+            bindAddr6.sin6_port = htons(preferredPort);
             if (bind(m_Sock6, reinterpret_cast<const sockaddr*>(&bindAddr6), sizeof(bindAddr6)) == SOCKET_ERROR)
             {
-                closesocket(m_Sock6);
-                m_Sock6 = INVALID_SOCKET;
+                bindAddr6.sin6_port = 0;
+                if (bind(m_Sock6, reinterpret_cast<const sockaddr*>(&bindAddr6), sizeof(bindAddr6)) == SOCKET_ERROR)
+                {
+                    closesocket(m_Sock6);
+                    m_Sock6 = INVALID_SOCKET;
+                }
             }
-            else
+            if (m_Sock6 != INVALID_SOCKET)
             {
                 int addrLen6 = sizeof(bindAddr6);
                 getsockname(m_Sock6, reinterpret_cast<sockaddr*>(&bindAddr6), &addrLen6);
@@ -637,9 +732,10 @@ namespace osmium
             {
                 if (cur->OperStatus != IfOperStatusUp) continue;
                 const bool tailscaleAdapter = m_PreferTailscale && IsTailscaleAdapter(cur);
+                const bool meshAdapter = !tailscaleAdapter && IsMeshVpnAdapter(cur);
                 if (cur->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
-                if (cur->IfType == IF_TYPE_TUNNEL && !tailscaleAdapter) continue;
-                if (!tailscaleAdapter && IsProxyOrVpnVirtualAdapter(cur)) continue;
+                if (cur->IfType == IF_TYPE_TUNNEL && !tailscaleAdapter && !meshAdapter) continue;
+                if (!tailscaleAdapter && !meshAdapter && IsProxyOrVpnVirtualAdapter(cur)) continue;
 
                 for (auto* ua = cur->FirstUnicastAddress; ua != nullptr; ua = ua->Next)
                 {
@@ -649,7 +745,7 @@ namespace osmium
                     {
                         auto* sa = reinterpret_cast<sockaddr_in*>(ua->Address.lpSockaddr);
                         uint32_t ipHost = ntohl(sa->sin_addr.s_addr);
-                        if (IsTailscaleIpv4(ipHost) && !tailscaleAdapter) continue;
+                        if (IsTailscaleIpv4(ipHost) && !tailscaleAdapter && !(meshAdapter && m_PreferTailscale)) continue;
                         IPv4Class cls = ClassifyIPv4(ipHost);
                         if (cls == IPv4Class::Invalid || cls == IPv4Class::Loopback) continue;
 
@@ -658,10 +754,10 @@ namespace osmium
                         ep.addrLen = sizeof(sockaddr_in);
                         if (IsTailscaleIpv4(ipHost))
                         {
-                            // Bind a dedicated UDP socket directly to the Tailscale 100.x.x.x IP so
+                            // Bind a dedicated UDP socket directly to the Tailscale/Mesh 100.x.x.x IP so
                             // Clash/FlClash/Stelliberty TUN auto-route/strict-route cannot hijack
-                            // INADDR_ANY Tailscale packets.
-                            uint16_t tsPort = EnsureTailscaleSocket(sa->sin_addr.s_addr)
+                            // INADDR_ANY mesh packets.
+                            uint16_t tsPort = (tailscaleAdapter && EnsureTailscaleSocket(sa->sin_addr.s_addr))
                                                   ? m_LocalPortTs
                                                   : m_LocalPort4;
                             reinterpret_cast<sockaddr_in*>(&ep.addr)->sin_port = htons(tsPort);
@@ -914,6 +1010,37 @@ namespace osmium
         }
 
         {
+            sockaddr_in upnpAddr{};
+            if (ReadEnvUpnpExternalCandidate(m_LocalPort4, upnpAddr))
+            {
+                uint32_t upnpHostIp = ntohl(upnpAddr.sin_addr.s_addr);
+                if (ClassifyIPv4(upnpHostIp) == IPv4Class::Public)
+                {
+                    CandidateEndpoint upnpEp;
+                    memcpy(&upnpEp.addr, &upnpAddr, sizeof(sockaddr_in));
+                    upnpEp.addrLen = sizeof(sockaddr_in);
+                    upnpEp.type = "srflx";
+                    upnpEp.tier = 3;
+                    bool dup = false;
+                    for (const auto& c : candidates)
+                    {
+                        if (IsSameAddr(c.addr, upnpEp.addr))
+                        {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup)
+                    {
+                        candidates.push_back(upnpEp);
+                        OSM_LOG_INFO("UPnP IGD mapped external IPv4 candidate injected -> %s",
+                                     SockAddrToString(upnpEp.addr).c_str());
+                    }
+                }
+            }
+        }
+
+        {
             CandidateEndpoint loopback;
             sockaddr_in lb4{};
             lb4.sin_family = AF_INET;
@@ -1066,21 +1193,57 @@ namespace osmium
         }
 
         auto peerCandidates = ParseCandidatesJson(peerCandidatesJson);
+        const size_t primaryCandCount = peerCandidates.size();
         OSM_LOG_INFO("ConnectPeer start (attempt=%d, role=%d, tsSock=%u, peerCands=%zu, raw=%s)",
                      attempt, static_cast<int>(localRole), m_LocalPortTs, peerCandidates.size(),
                      peerCandidatesJson ? peerCandidatesJson : "null");
-        if (attempt >= 2 && !peerCandidates.empty())
+
+        // Collect unique base public IPv4 targets (max 2) for NAT4<->NAT4 birthday spraying
+        struct BirthdayTarget
         {
-            std::vector<CandidateEndpoint> expanded;
-            for (const auto& c : peerCandidates)
+            in_addr addr{};
+            uint16_t basePort = 0;
+        };
+        std::vector<BirthdayTarget> birthdayTargets;
+        for (const auto& c : peerCandidates)
+        {
+            if (c.tier != 3 || c.addr.ss_family != AF_INET) continue;
+            const auto* sa4 = reinterpret_cast<const sockaddr_in*>(&c.addr);
+            bool seenIp = false;
+            for (const auto& bt : birthdayTargets)
             {
+                if (bt.addr.s_addr == sa4->sin_addr.s_addr)
+                {
+                    seenIp = true;
+                    break;
+                }
+            }
+            if (!seenIp && birthdayTargets.size() < 2)
+            {
+                birthdayTargets.push_back({sa4->sin_addr, ntohs(sa4->sin_port)});
+            }
+        }
+
+        // Immediate attempt-1 neighbor port prediction (+1, +2, +3, -1) for sequential symmetric/CGNAT,
+        // expanding to wider strided offsets on attempt >= 2.
+        if (!peerCandidates.empty())
+        {
+            static constexpr int kAttempt1Offsets[] = {1, 2, 3, -1};
+            static constexpr int kAttempt2Offsets[] = {-1, 1, 2, -2, 3, -3, 4, -4, 5, 6, 8, -8, 12, -12, 16, -16};
+            const int* offsets = (attempt == 1) ? kAttempt1Offsets : kAttempt2Offsets;
+            const size_t offsetCount = (attempt == 1)
+                                           ? (sizeof(kAttempt1Offsets) / sizeof(kAttempt1Offsets[0]))
+                                           : (sizeof(kAttempt2Offsets) / sizeof(kAttempt2Offsets[0]));
+            std::vector<CandidateEndpoint> expanded;
+            for (size_t i = 0; i < primaryCandCount; ++i)
+            {
+                const auto& c = peerCandidates[i];
                 if (c.tier != 3 || c.addr.ss_family != AF_INET) continue;
                 const auto* baseSa = reinterpret_cast<const sockaddr_in*>(&c.addr);
                 const int basePort = ntohs(baseSa->sin_port);
-                static constexpr int kOffsets[] = {-1, 1, 2, -2, 3, -3, 4, -4, 5, 6, 8, -8};
-                for (int off : kOffsets)
+                for (size_t oi = 0; oi < offsetCount; ++oi)
                 {
-                    int p = basePort + off;
+                    int p = basePort + offsets[oi];
                     if (p <= 0 || p > 65535) continue;
                     CandidateEndpoint extra = c;
                     reinterpret_cast<sockaddr_in*>(&extra.addr)->sin_port = htons(static_cast<uint16_t>(p));
@@ -1201,6 +1364,120 @@ namespace osmium
         int bestPeerLen = 0;
         SOCKET bestSock = INVALID_SOCKET;
 
+        // Progressive low-TTL pre-punch steps (opens local NAT pinhole before hitting remote strict firewall)
+        static constexpr int kLowTtlSteps[5] = {2, 3, 4, 6, 9};
+        int wanBlastCount = 0;
+
+        // NAT4 <-> NAT4 Multi-Socket Birthday Attack pool (activated only if WAN punch hasn't landed yet)
+        std::vector<SOCKET> birthdaySocks;
+        std::vector<uint16_t> birthdaySprayPorts;
+        size_t birthdaySprayCursor = 0;
+        size_t birthdaySockCursor = 0;
+        bool birthdayActivated = false;
+
+        struct BirthdayPoolGuard
+        {
+            std::vector<SOCKET>& socks;
+            SOCKET& winner;
+            ~BirthdayPoolGuard()
+            {
+                for (SOCKET s : socks)
+                {
+                    if (s != INVALID_SOCKET && s != winner)
+                    {
+                        closesocket(s);
+                    }
+                }
+            }
+        } birthdayGuard{birthdaySocks, bestSock};
+
+        auto activateBirthdayPool = [&]()
+        {
+            if (birthdayActivated || birthdayTargets.empty()) return;
+            birthdayActivated = true;
+
+            static constexpr size_t kBirthdaySockCount = 32;
+            birthdaySocks.reserve(kBirthdaySockCount);
+            for (size_t i = 0; i < kBirthdaySockCount; ++i)
+            {
+                SOCKET bs = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                if (bs == INVALID_SOCKET) break;
+                int bufSz = 256 * 1024;
+                setsockopt(bs, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&bufSz), sizeof(bufSz));
+                setsockopt(bs, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&bufSz), sizeof(bufSz));
+                BOOL newBehavior = FALSE;
+                DWORD bytesRet = 0;
+                WSAIoctl(bs, SIO_UDP_CONNRESET, &newBehavior, sizeof(newBehavior), nullptr, 0, &bytesRet, nullptr,
+                         nullptr);
+                sockaddr_in bAddr{};
+                bAddr.sin_family = AF_INET;
+                bAddr.sin_addr.s_addr = INADDR_ANY;
+                bAddr.sin_port = 0;
+                if (bind(bs, reinterpret_cast<const sockaddr*>(&bAddr), sizeof(bAddr)) == SOCKET_ERROR)
+                {
+                    closesocket(bs);
+                    continue;
+                }
+                u_long nb = 1;
+                ioctlsocket(bs, FIONBIO, &nb);
+                birthdaySocks.push_back(bs);
+            }
+
+            // Build deduplicated strided + cryptographically random spray port schedule
+            std::vector<uint8_t> usedPort(65536, 0);
+            for (const auto& c : peerCandidates)
+            {
+                if (c.tier == 3 && c.addr.ss_family == AF_INET)
+                {
+                    usedPort[ntohs(reinterpret_cast<const sockaddr_in*>(&c.addr)->sin_port)] = 1;
+                }
+            }
+            auto pushSprayPort = [&](int p)
+            {
+                if (p < 1024 || p > 65535) return;
+                if (!usedPort[p])
+                {
+                    usedPort[p] = 1;
+                    birthdaySprayPorts.push_back(static_cast<uint16_t>(p));
+                }
+            };
+            for (const auto& bt : birthdayTargets)
+            {
+                for (int d = 1; d <= 48; ++d)
+                {
+                    pushSprayPort(static_cast<int>(bt.basePort) + d);
+                    pushSprayPort(static_cast<int>(bt.basePort) - d);
+                }
+                for (int d = 50; d <= 160; d += 2)
+                {
+                    pushSprayPort(static_cast<int>(bt.basePort) + d);
+                    pushSprayPort(static_cast<int>(bt.basePort) - d);
+                }
+            }
+            uint16_t randPorts[256]{};
+            if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(randPorts),
+                                                sizeof(randPorts), BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+            {
+                uint64_t seed = NowMicros() ^ static_cast<uint64_t>(GetCurrentProcessId());
+                for (auto& rp : randPorts)
+                {
+                    seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+                    rp = static_cast<uint16_t>(1024 + ((seed >> 33) % (65535 - 1024)));
+                }
+            }
+            for (uint16_t raw : randPorts)
+            {
+                int p = 1024 + (static_cast<int>(raw) % (65535 - 1024));
+                pushSprayPort(p);
+            }
+
+            OSM_LOG_INFO("Symmetric NAT birthday punch activated (pool=%zu sockets, sprayPorts=%zu, targets=%zu)",
+                         birthdaySocks.size(), birthdaySprayPorts.size(), birthdayTargets.size());
+        };
+
+        std::vector<WSAPOLLFD> pollFds;
+        pollFds.reserve(40);
+
         while (!m_Closed.load())
         {
             uint64_t now = NowMillis();
@@ -1208,12 +1485,19 @@ namespace osmium
             if (ackGraceDeadline > 0 && now >= ackGraceDeadline) break;
 
             uint64_t elapsed = now - tStart;
+            if (!birthdayActivated && hasTier3 && !receivedPunch && (attempt >= 2 || elapsed >= 450ULL))
+            {
+                activateBirthdayPool();
+            }
+
             const uint64_t blastIntervalMs = elapsed < 300ULL ? 20ULL : (elapsed < 1000ULL ? 40ULL : 80ULL);
             if (lastBlastMs == 0 || now - lastBlastMs >= blastIntervalMs)
             {
                 lastBlastMs = now;
-                for (const auto& cand : peerCandidates)
+                bool sentWanThisBlast = false;
+                for (size_t idx = 0; idx < peerCandidates.size(); ++idx)
                 {
+                    const auto& cand = peerCandidates[idx];
                     if (cand.tier == 1 && elapsed < tStartTier1) continue;
                     if (cand.tier == 2 && (elapsed < tStartTier2 || m_Sock6 == INVALID_SOCKET)) continue;
                     if (cand.tier == 3 && elapsed < tStartTier3) continue;
@@ -1221,11 +1505,77 @@ namespace osmium
                     SOCKET txSock = (cand.addr.ss_family == AF_INET6)
                                         ? m_Sock6
                                         : ((cand.tier == 0 && m_SockTs != INVALID_SOCKET) ? m_SockTs : m_Sock4);
-                    if (txSock != INVALID_SOCKET)
+                    if (txSock == INVALID_SOCKET) continue;
+
+                    if (cand.tier >= 2)
                     {
-                        RawSendTo(txSock, cand.addr, cand.addrLen, punchPkt, sizeof(punchPkt));
+                        sentWanThisBlast = true;
+                        // Progressive low-TTL pre-punch on first 5 WAN blasts for primary endpoints
+                        if (wanBlastCount < 5 && idx < primaryCandCount)
+                        {
+                            RawSendToWithTtl(txSock, cand.addr, cand.addrLen,
+                                             punchPkt, sizeof(punchPkt), kLowTtlSteps[wanBlastCount]);
+                        }
+                        if (wanBlastCount == 0)
+                        {
+                            // Blast 0 uses low TTL only to open local NAT pinhole cleanly without
+                            // tripping strict remote firewalls; full TTL begins immediately on blast 1 (~20ms later).
+                            continue;
+                        }
+                    }
+
+                    RawSendTo(txSock, cand.addr, cand.addrLen, punchPkt, sizeof(punchPkt));
+                }
+                if (sentWanThisBlast)
+                {
+                    ++wanBlastCount;
+                }
+
+                // Birthday multi-socket outbound pinholes + strided/random spray for NAT4 <-> NAT4
+                if (birthdayActivated && !receivedPunch && !birthdaySocks.empty() && !birthdayTargets.empty())
+                {
+                    // Rotate 8 sockets per blast (full 32-socket pool refreshed every 4 blasts)
+                    const size_t batchSocks = (std::min)(birthdaySocks.size(), static_cast<size_t>(8));
+                    for (size_t k = 0; k < batchSocks; ++k)
+                    {
+                        SOCKET bs = birthdaySocks[(birthdaySockCursor + k) % birthdaySocks.size()];
+                        for (const auto& bt : birthdayTargets)
+                        {
+                            static constexpr int kBaseOffs[3] = {0, 1, 2};
+                            for (int off : kBaseOffs)
+                            {
+                                int p = static_cast<int>(bt.basePort) + off;
+                                if (p <= 0 || p > 65535) continue;
+                                sockaddr_storage dst{};
+                                auto* dst4 = reinterpret_cast<sockaddr_in*>(&dst);
+                                dst4->sin_family = AF_INET;
+                                dst4->sin_addr = bt.addr;
+                                dst4->sin_port = htons(static_cast<uint16_t>(p));
+                                RawSendTo(bs, dst, sizeof(sockaddr_in), punchPkt, sizeof(punchPkt));
+                            }
+                        }
+                    }
+                    birthdaySockCursor = (birthdaySockCursor + batchSocks) % birthdaySocks.size();
+
+                    if (!birthdaySprayPorts.empty())
+                    {
+                        const size_t sprayBatch = (std::min)(birthdaySprayPorts.size(), static_cast<size_t>(12));
+                        const auto& bt0 = birthdayTargets[0];
+                        for (size_t k = 0; k < sprayBatch; ++k)
+                        {
+                            uint16_t sp = birthdaySprayPorts[(birthdaySprayCursor + k) % birthdaySprayPorts.size()];
+                            sockaddr_storage dst{};
+                            auto* dst4 = reinterpret_cast<sockaddr_in*>(&dst);
+                            dst4->sin_family = AF_INET;
+                            dst4->sin_addr = bt0.addr;
+                            dst4->sin_port = htons(sp);
+                            SOCKET tx = (k < 8) ? m_Sock4 : birthdaySocks[(birthdaySockCursor + k) % birthdaySocks.size()];
+                            RawSendTo(tx, dst, sizeof(sockaddr_in), punchPkt, sizeof(punchPkt));
+                        }
+                        birthdaySprayCursor = (birthdaySprayCursor + sprayBatch) % birthdaySprayPorts.size();
                     }
                 }
+
                 if (m_HasStunKeepaliveAddr && elapsed >= 450ULL && (lastStunKaMs == 0 || now - lastStunKaMs >= 350ULL))
                 {
                     lastStunKaMs = now;
@@ -1248,21 +1598,22 @@ namespace osmium
                 }
             }
 
-            fd_set rfds;
-            FD_ZERO(&rfds);
-            FD_SET(m_Sock4, &rfds);
-            if (m_Sock6 != INVALID_SOCKET)
-                FD_SET(m_Sock6, &rfds);
-            if (m_SockTs != INVALID_SOCKET)
-                FD_SET(m_SockTs, &rfds);
-            timeval tv{0, 10000};
-            int sel = select(0, &rfds, nullptr, nullptr, &tv);
+            pollFds.clear();
+            if (m_SockTs != INVALID_SOCKET) pollFds.push_back({m_SockTs, POLLRDNORM, 0});
+            pollFds.push_back({m_Sock4, POLLRDNORM, 0});
+            if (m_Sock6 != INVALID_SOCKET) pollFds.push_back({m_Sock6, POLLRDNORM, 0});
+            for (SOCKET bs : birthdaySocks)
+            {
+                if (bs != INVALID_SOCKET) pollFds.push_back({bs, POLLRDNORM, 0});
+            }
+
+            int sel = WSAPoll(pollFds.data(), static_cast<ULONG>(pollFds.size()), 10);
             if (sel > 0)
             {
-                SOCKET readySocks[3] = {m_SockTs, m_Sock4, m_Sock6};
-                for (SOCKET rs : readySocks)
+                for (const auto& pfd : pollFds)
                 {
-                    if (rs == INVALID_SOCKET || !FD_ISSET(rs, &rfds)) continue;
+                    if ((pfd.revents & POLLRDNORM) == 0) continue;
+                    SOCKET rs = pfd.fd;
                     for (int drain = 0; drain < 32; ++drain)
                     {
                         uint8_t buf[2048];
@@ -1338,6 +1689,27 @@ namespace osmium
         {
             if (i > 0) Sleep(2);
             RawSendTo(bestSock, bestPeer, bestPeerLen, punchAckPkt, sizeof(punchAckPkt));
+        }
+
+        // If a birthday pool socket won the race, upgrade its buffers and transfer ownership to m_Sock4
+        const bool wonOnBirthdaySock =
+            (bestSock != m_Sock4 && bestSock != m_Sock6 && bestSock != m_SockTs);
+        if (wonOnBirthdaySock)
+        {
+            ConfigureDirectUdpSocket(bestSock);
+            sockaddr_in winSa{};
+            int winSaLen = sizeof(winSa);
+            if (getsockname(bestSock, reinterpret_cast<sockaddr*>(&winSa), &winSaLen) == 0)
+            {
+                m_LocalPort4 = ntohs(winSa.sin_port);
+            }
+            if (m_Sock4 != INVALID_SOCKET)
+            {
+                closesocket(m_Sock4);
+            }
+            m_Sock4 = bestSock;
+            OSM_LOG_INFO("Birthday attack socket won P2P punch (localPort=%u -> peer=%s)",
+                         m_LocalPort4, SockAddrToString(bestPeer).c_str());
         }
 
         {
@@ -1566,6 +1938,50 @@ namespace osmium
             SetSessionKey(keyCopy);
             SecureZeroMemory(keyCopy, sizeof(keyCopy));
         }
+    }
+
+    bool OsmiumTransport::RawSendToWithTtl(SOCKET sock, const sockaddr_storage& target, int addrLen,
+                                           const void* data, size_t len, int ttl)
+    {
+        if (sock == INVALID_SOCKET || m_Closed.load() || addrLen <= 0) return false;
+        if (ttl <= 0 || ttl >= 64)
+        {
+            return RawSendTo(sock, target, addrLen, data, len);
+        }
+
+        int prevTtl = 64;
+        int optLen = sizeof(prevTtl);
+        bool isV6 = (target.ss_family == AF_INET6);
+        if (isV6)
+        {
+            if (getsockopt(sock, IPPROTO_IPV6, IPV6_UNICAST_HOPS, reinterpret_cast<char*>(&prevTtl), &optLen) != 0 ||
+                prevTtl <= 0)
+            {
+                prevTtl = 64;
+            }
+            setsockopt(sock, IPPROTO_IPV6, IPV6_UNICAST_HOPS, reinterpret_cast<const char*>(&ttl), sizeof(ttl));
+        }
+        else
+        {
+            if (getsockopt(sock, IPPROTO_IP, IP_TTL, reinterpret_cast<char*>(&prevTtl), &optLen) != 0 ||
+                prevTtl <= 0)
+            {
+                prevTtl = 64;
+            }
+            setsockopt(sock, IPPROTO_IP, IP_TTL, reinterpret_cast<const char*>(&ttl), sizeof(ttl));
+        }
+
+        bool ok = RawSendTo(sock, target, addrLen, data, len);
+
+        if (isV6)
+        {
+            setsockopt(sock, IPPROTO_IPV6, IPV6_UNICAST_HOPS, reinterpret_cast<const char*>(&prevTtl), sizeof(prevTtl));
+        }
+        else
+        {
+            setsockopt(sock, IPPROTO_IP, IP_TTL, reinterpret_cast<const char*>(&prevTtl), sizeof(prevTtl));
+        }
+        return ok;
     }
 
     bool OsmiumTransport::RawSendTo(SOCKET sock, const sockaddr_storage& target, int addrLen, const void* data,

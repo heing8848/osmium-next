@@ -721,6 +721,13 @@ public sealed class OsmiumSettings
         set;
     } = true;
 
+    // 0 = Auto responsive columns, 2 = 2 columns, 3 = 3 columns on Home Multi-Screen Wall
+    public int DeviceWallColumns
+    {
+        get;
+        set;
+    } = 0;
+
     public PeerPreviewMode DefaultPeerPreviewMode
     {
         get;

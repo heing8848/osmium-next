@@ -67,6 +67,9 @@ public sealed partial class SettingsPage : Page
     private void OnSystemServiceStatusChanged()
         => DispatcherQueue.TryEnqueue(RefreshHostSystemServiceRowStatus);
 
+    private void OnNetworkReadinessChanged(Osmium.Core.Services.NetworkReadinessSnapshot snap)
+        => DispatcherQueue.TryEnqueue(() => ApplyNetworkReadinessSnapshot(snap));
+
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
@@ -87,6 +90,8 @@ public sealed partial class SettingsPage : Page
         App.Engine.AccountService.SessionChanged += OnAccountSessionChanged;
         App.Engine.AccountService.SameAccountDevicesChanged -= OnSameAccountDevicesChanged;
         App.Engine.AccountService.SameAccountDevicesChanged += OnSameAccountDevicesChanged;
+        App.Engine.NetworkAutoConfig.ReadinessChanged -= OnNetworkReadinessChanged;
+        App.Engine.NetworkAutoConfig.ReadinessChanged += OnNetworkReadinessChanged;
         SystemServiceHelper.StatusChanged -= OnSystemServiceStatusChanged;
         SystemServiceHelper.StatusChanged += OnSystemServiceStatusChanged;
 
@@ -119,6 +124,7 @@ public sealed partial class SettingsPage : Page
     {
         App.Engine.AccountService.SessionChanged -= OnAccountSessionChanged;
         App.Engine.AccountService.SameAccountDevicesChanged -= OnSameAccountDevicesChanged;
+        App.Engine.NetworkAutoConfig.ReadinessChanged -= OnNetworkReadinessChanged;
         SystemServiceHelper.StatusChanged -= OnSystemServiceStatusChanged;
     }
 
@@ -344,6 +350,10 @@ public sealed partial class SettingsPage : Page
             PopulateGpuCombos();
             _loading = prev;
         }
+        else if (targetIndex == 5)
+        {
+            ApplyNetworkReadinessSnapshot(App.Engine.NetworkAutoConfig.CurrentSnapshot);
+        }
         else if (targetIndex == DevicesTabIndex)
         {
             RenderDeviceManagementPanel();
@@ -468,6 +478,10 @@ public sealed partial class SettingsPage : Page
         TurnPasswordBox.Password = network.TurnPassword;
         TailscaleSwitch.IsOn = network.PreferTailscale;
         NetworkDiagnosticsSwitch.IsOn = network.EnableConnectionDiagnostics;
+        if (AutoUpnpSwitch != null) AutoUpnpSwitch.IsOn = network.AutoUpnpPortMapping;
+        if (AutoFirewallSwitch != null) AutoFirewallSwitch.IsOn = network.AutoConfigureFirewall;
+        if (PersistentUdpPortBox != null) PersistentUdpPortBox.Value = network.PersistentDirectUdpPort;
+        ApplyNetworkReadinessSnapshot(App.Engine.NetworkAutoConfig.CurrentSnapshot);
         StunPortBox.Value = s.StunPortOverride;
         PacketSizeBox.Value = Math.Clamp(s.PacketSize, 512, 1460);
         BypassProxySwitch.IsOn = s.BypassLocalProxy;

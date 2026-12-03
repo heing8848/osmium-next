@@ -916,6 +916,121 @@
                         </StackPanel.RenderTransform>
 
                         <InfoBar x:Name="NetworkSettingsError" IsOpen="False" IsClosable="True" Severity="Error" />
+                        <InfoBar x:Name="NetworkAutoConfigBar" IsOpen="False" IsClosable="True" Severity="Success" />
+
+                        <Border x:Name="NetworkReadinessCard"
+                                Style="{StaticResource OsmiumCardContainerStyle}"
+                                Padding="18,16">
+                            <StackPanel Spacing="14">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="网络打洞与远程就绪体检"
+                                                   FontSize="15.5"
+                                                   FontWeight="SemiBold" />
+                                        <TextBlock x:Name="ReadinessSubtitleText"
+                                                   Text="自动配置 Windows 防火墙、路由器 UPnP 端口映射、虚拟组网与有线网卡 WoL"
+                                                   FontSize="12"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <Button x:Name="BtnRefreshNetworkReadiness"
+                                                Content="重新检测"
+                                                CornerRadius="6"
+                                                Click="BtnRefreshNetworkReadiness_Click" />
+                                        <Button x:Name="BtnOneClickNetworkOptimize"
+                                                Content="一键自动配好"
+                                                Style="{StaticResource AccentButtonStyle}"
+                                                CornerRadius="6"
+                                                Click="BtnOneClickNetworkOptimize_Click" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" Margin="-18,0" />
+
+                                <Grid ColumnSpacing="14" RowSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="150" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Windows 防火墙" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
+                                    <Border x:Name="ReadinessFirewallPill" Grid.Row="0" Grid.Column="1" CornerRadius="10" Padding="9,2" Background="{ThemeResource OsmiumSubtlePillBrush}" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ReadinessFirewallBadge" Text="检测中" FontSize="11.5" FontWeight="SemiBold" />
+                                    </Border>
+                                    <TextBlock x:Name="ReadinessFirewallDetail" Grid.Row="0" Grid.Column="2" Text="..." FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="UPnP 路由器映射" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
+                                    <Border x:Name="ReadinessUpnpPill" Grid.Row="1" Grid.Column="1" CornerRadius="10" Padding="9,2" Background="{ThemeResource OsmiumSubtlePillBrush}" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ReadinessUpnpBadge" Text="检测中" FontSize="11.5" FontWeight="SemiBold" />
+                                    </Border>
+                                    <TextBlock x:Name="ReadinessUpnpDetail" Grid.Row="1" Grid.Column="2" Text="..." FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="直连通道与组网" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
+                                    <Border x:Name="ReadinessChannelsPill" Grid.Row="2" Grid.Column="1" CornerRadius="10" Padding="9,2" Background="{ThemeResource OsmiumSubtlePillBrush}" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ReadinessChannelsBadge" Text="检测中" FontSize="11.5" FontWeight="SemiBold" />
+                                    </Border>
+                                    <TextBlock x:Name="ReadinessChannelsDetail" Grid.Row="2" Grid.Column="2" Text="..." FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="3" Grid.Column="0" Text="高级 NAT 打洞引擎" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
+                                    <Border Grid.Row="3" Grid.Column="1" CornerRadius="10" Padding="9,2" Background="{ThemeResource OsmiumBadgeSuccessBg}" VerticalAlignment="Center">
+                                        <TextBlock Text="已启用" FontSize="11.5" FontWeight="SemiBold" Foreground="{ThemeResource OsmiumBadgeSuccessFg}" />
+                                    </Border>
+                                    <TextBlock Grid.Row="3" Grid.Column="2" Text="首轮邻居端口预测 (+1/+2/+3/-1) · 渐进低 TTL 预打洞 · 32-Socket 对称 NAT 生日攻击" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+
+                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="远程开机 WoL 就绪" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" />
+                                    <Border x:Name="ReadinessWolPill" Grid.Row="4" Grid.Column="1" CornerRadius="10" Padding="9,2" Background="{ThemeResource OsmiumSubtlePillBrush}" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ReadinessWolBadge" Text="检测中" FontSize="11.5" FontWeight="SemiBold" />
+                                    </Border>
+                                    <TextBlock x:Name="ReadinessWolDetail" Grid.Row="4" Grid.Column="2" Text="..." FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource OsmiumGroupedCardContainerStyle}">
+                            <StackPanel>
+                                <controls:SettingsRowCard x:Name="RowAutoUpnp" IsGrouped="True" Glyph="&#xE968;"
+                                                          Title="自动 UPnP 路由器端口映射"
+                                                          Description="启动时自动向路由器申请固定 UDP 端口映射并定时续租，提升公网 P2P 直连成功率">
+                                    <ToggleSwitch x:Name="AutoUpnpSwitch"
+                                                  Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                  Toggled="AutoNetworkOption_Toggled" />
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                <controls:SettingsRowCard x:Name="RowAutoFirewall" IsGrouped="True" ShowIcon="False"
+                                                          Title="自动配置 Windows 防火墙放行"
+                                                          Description="具备管理员权限时自动创建 Osmium UDP/TCP 入站直连放行规则">
+                                    <ToggleSwitch x:Name="AutoFirewallSwitch"
+                                                  Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                  Toggled="AutoNetworkOption_Toggled" />
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                <controls:SettingsRowCard x:Name="RowPersistentUdpPort" IsGrouped="True" ShowIcon="False"
+                                                          Title="固定直连 UDP 端口"
+                                                          Description="用于 UPnP 端口映射与稳定打洞（默认自动分配 51200–59999，若被占用则自动回退随机端口）">
+                                    <NumberBox x:Name="PersistentUdpPortBox"
+                                               Style="{StaticResource OsmiumRowNumberBoxStyle}"
+                                               Minimum="0" Maximum="65535"
+                                               ValueChanged="PersistentUdpPortBox_ValueChanged" />
+                                </controls:SettingsRowCard>
+                            </StackPanel>
+                        </Border>
 
                         <controls:SettingsRowCard x:Name="RowTailscale" Glyph="&#xE701;">
                             <ToggleSwitch x:Name="TailscaleSwitch"

@@ -134,10 +134,135 @@ public sealed partial class SettingsPage : Page
     {
         if (_loading) return;
         var network = App.Engine.SettingsService.Settings.Network;
-        if (sender == TailscaleSwitch) network.PreferTailscale = TailscaleSwitch.IsOn;
-        if (sender == NetworkDiagnosticsSwitch)
+        if (ReferenceEquals(sender, TailscaleSwitch)) network.PreferTailscale = TailscaleSwitch.IsOn;
+        if (ReferenceEquals(sender, NetworkDiagnosticsSwitch))
             network.EnableConnectionDiagnostics = NetworkDiagnosticsSwitch.IsOn;
         App.Engine.SettingsService.SaveSettings();
+    }
+
+    private void AutoNetworkOption_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        var network = App.Engine.SettingsService.Settings.Network;
+        if (ReferenceEquals(sender, AutoUpnpSwitch)) network.AutoUpnpPortMapping = AutoUpnpSwitch.IsOn;
+        if (ReferenceEquals(sender, AutoFirewallSwitch)) network.AutoConfigureFirewall = AutoFirewallSwitch.IsOn;
+        App.Engine.SettingsService.SaveSettings();
+        _ = App.Engine.NetworkAutoConfig.RefreshReadinessAsync(allowSilentAutoFix: false);
+    }
+
+    private void PersistentUdpPortBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_loading) return;
+        int val = double.IsNaN(sender.Value) ? 0 : Math.Clamp((int)sender.Value, 0, 65535);
+        if (val is > 0 and < 1024) val = 0;
+        var network = App.Engine.SettingsService.Settings.Network;
+        network.PersistentDirectUdpPort = val;
+        App.Engine.SettingsService.SaveSettings();
+        int effPort = App.Engine.NetworkAutoConfig.EnsurePersistentUdpPort();
+        App.Engine.NetworkAutoConfig.PublishPreferredUdpPortEnv(effPort);
+        _ = App.Engine.NetworkAutoConfig.RefreshReadinessAsync(allowSilentAutoFix: false);
+    }
+
+    private void ApplyNetworkReadinessSnapshot(NetworkReadinessSnapshot snap)
+    {
+        if (ReadinessFirewallBadge == null || ReadinessUpnpBadge == null) return;
+
+        void SetPill(Border pill, TextBlock label, string text, string state)
+        {
+            label.Text = text;
+            if (state == "warn")
+            {
+                bool dark = ActualTheme == ElementTheme.Dark;
+                pill.Background = new SolidColorBrush(dark
+                    ? Windows.UI.Color.FromArgb(255, 66, 46, 16)
+                    : Windows.UI.Color.FromArgb(255, 254, 243, 199));
+                label.Foreground = new SolidColorBrush(dark
+                    ? Windows.UI.Color.FromArgb(255, 251, 191, 36)
+                    : Windows.UI.Color.FromArgb(255, 180, 83, 9));
+                return;
+            }
+            string bgKey = state == "ok" ? "OsmiumBadgeSuccessBg" : "OsmiumBadgeNeutralBg";
+            string fgKey = state == "ok" ? "OsmiumBadgeSuccessFg" : "OsmiumBadgeNeutralFg";
+            if (Application.Current.Resources.TryGetValue(bgKey, out var bgObj) && bgObj is Brush bg)
+                pill.Background = bg;
+            if (Application.Current.Resources.TryGetValue(fgKey, out var fgObj) && fgObj is Brush fg)
+                label.Foreground = fg;
+        }
+
+        if (!snap.FirewallChecked)
+            SetPill(ReadinessFirewallPill, ReadinessFirewallBadge, "检测中", "neutral");
+        else if (snap.FirewallAllowed)
+            SetPill(ReadinessFirewallPill, ReadinessFirewallBadge, "已放行", "ok");
+        else
+            SetPill(ReadinessFirewallPill, ReadinessFirewallBadge, "待放行", "warn");
+        ReadinessFirewallDetail.Text = snap.FirewallSummary;
+
+        if (!snap.UpnpAttempted)
+            SetPill(ReadinessUpnpPill, ReadinessUpnpBadge, "未开启", "neutral");
+        else if (snap.UpnpMapped)
+            SetPill(ReadinessUpnpPill, ReadinessUpnpBadge, "映射成功", "ok");
+        else if (snap.UpnpBehindCgnat)
+            SetPill(ReadinessUpnpPill, ReadinessUpnpBadge, "对称打洞", "ok");
+        else
+            SetPill(ReadinessUpnpPill, ReadinessUpnpBadge, "未发现", "neutral");
+        ReadinessUpnpDetail.Text = $"{snap.UpnpSummary}（本地固定端口：{snap.PreferredUdpPort}）";
+
+        SetPill(ReadinessChannelsPill, ReadinessChannelsBadge,
+            snap.DetectedChannels.Count > 1 ? $"{snap.DetectedChannels.Count} 条通路" : "基础通路",
+            snap.DetectedChannels.Count > 1 ? "ok" : "neutral");
+        ReadinessChannelsDetail.Text = snap.ChannelsSummary;
+
+        if (snap.WolReady && snap.FastStartupDisabled)
+            SetPill(ReadinessWolPill, ReadinessWolBadge, "已就绪", "ok");
+        else if (snap.WolReady || snap.FastStartupDisabled)
+            SetPill(ReadinessWolPill, ReadinessWolBadge, "部分就绪", "warn");
+        else
+            SetPill(ReadinessWolPill, ReadinessWolBadge, "待配置", "warn");
+        ReadinessWolDetail.Text = snap.WolSummary;
+
+        if (PersistentUdpPortBox != null && !_loading && (int)PersistentUdpPortBox.Value != snap.PreferredUdpPort)
+        {
+            bool prev = _loading;
+            _loading = true;
+            PersistentUdpPortBox.Value = snap.PreferredUdpPort;
+            _loading = prev;
+        }
+    }
+
+    private async void BtnRefreshNetworkReadiness_Click(object sender, RoutedEventArgs e)
+    {
+        BtnRefreshNetworkReadiness.IsEnabled = false;
+        BtnOneClickNetworkOptimize.IsEnabled = false;
+        try
+        {
+            var snap = await App.Engine.NetworkAutoConfig.RefreshReadinessAsync(allowSilentAutoFix: false);
+            ApplyNetworkReadinessSnapshot(snap);
+        }
+        finally
+        {
+            BtnRefreshNetworkReadiness.IsEnabled = true;
+            BtnOneClickNetworkOptimize.IsEnabled = true;
+        }
+    }
+
+    private async void BtnOneClickNetworkOptimize_Click(object sender, RoutedEventArgs e)
+    {
+        BtnRefreshNetworkReadiness.IsEnabled = false;
+        BtnOneClickNetworkOptimize.IsEnabled = false;
+        NetworkAutoConfigBar.IsOpen = false;
+        try
+        {
+            var (ok, msg, snap) = await App.Engine.NetworkAutoConfig.ApplyOneClickOptimizationAsync();
+            ApplyNetworkReadinessSnapshot(snap);
+            NetworkAutoConfigBar.Severity = ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning;
+            NetworkAutoConfigBar.Message = msg;
+            NetworkAutoConfigBar.IsOpen = true;
+        }
+        finally
+        {
+            BtnRefreshNetworkReadiness.IsEnabled = true;
+            BtnOneClickNetworkOptimize.IsEnabled = true;
+        }
     }
 
     private void NetworkSetting_LostFocus(object sender, RoutedEventArgs e)
