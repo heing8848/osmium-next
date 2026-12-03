@@ -1,0 +1,41 @@
+# Osmium Mainland China Cross-ISP coturn Configuration Example
+# Deploy alongside scripts/selfhost-signaling-server.mjs on a Mainland-reachable server.
+#
+# Recommended client settings in Osmium:
+#   Signaling Server: wss://signal.your-domain.cn
+#   STUN Servers:     stun:turn.your-domain.cn:3478
+#   TURN Servers:     turn:turn.your-domain.cn:3478?transport=udp
+#                     turn:turn.your-domain.cn:3478?transport=tcp
+#                     turns:turn.your-domain.cn:443?transport=tcp
+
+listening-port=3478
+tls-listening-port=443
+fingerprint
+lt-cred-mech
+
+# Replace with your domain and long-term TURN user/password:
+realm=turn.your-domain.cn
+user=osmium_relay:CHANGE_ME_STRONG_SECRET
+
+# Replace with your server's public IPv4 (and private IPv4 if behind cloud VPC NAT):
+# external-ip=203.0.113.10/172.16.0.10
+
+# Ephemeral UDP relay port range (open UDP 49152-65535 in cloud security group):
+min-port=49152
+max-port=65535
+
+# TLS certificate for turns:... :443?transport=tcp (bypasses UDP-blocking firewalls):
+# cert=/etc/letsencrypt/live/turn.your-domain.cn/fullchain.pem
+# pkey=/etc/letsencrypt/live/turn.your-domain.cn/privkey.pem
+
+# Security hardening: block loopback, RFC1918, link-local, and Tailscale/CGNAT relay bounce:
+no-multicast-peers
+no-loopback-peers
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+no-cli

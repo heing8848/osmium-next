@@ -1,0 +1,1029 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:import namespace="http://www.w3.org/XML/1998/namespace" />
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="metadata">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" />
+              </xsd:sequence>
+              <xsd:attribute name="name" use="required" type="xsd:string" />
+              <xsd:attribute name="type" type="xsd:string" />
+              <xsd:attribute name="mimetype" type="xsd:string" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="assembly">
+            <xsd:complexType>
+              <xsd:attribute name="alias" type="xsd:string" />
+              <xsd:attribute name="name" type="xsd:string" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence><xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" /></xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Nav_SectionThisDevice" xml:space="preserve"><value>本机设备</value></data>
+  <data name="Nav_SectionRemoteAssist" xml:space="preserve"><value>远程协助</value></data>
+  <data name="Nav_ConnectWorkspace" xml:space="preserve"><value>开始协助</value></data>
+  <data name="Nav_HostControl" xml:space="preserve"><value>采集与安全</value></data>
+  <data name="Nav_GamepadMapper" xml:space="preserve"><value>手柄映射</value></data>
+  <data name="Nav_Settings" xml:space="preserve"><value>设置</value></data>
+  <data name="Title_HostStreaming" xml:space="preserve"><value>正在被远程控制</value></data>
+  <data name="Status_Online" xml:space="preserve"><value>在线</value></data>
+  <data name="Status_Offline" xml:space="preserve"><value>离线</value></data>
+  <data name="Status_Streaming" xml:space="preserve"><value>被控中</value></data>
+  <data name="Home_MenuGoAssist" xml:space="preserve"><value>打开远程协助</value></data>
+  <data name="Home_MenuEnableRemote" xml:space="preserve"><value>开启允许远程协助</value></data>
+  <data name="Home_MenuDisableRemote" xml:space="preserve"><value>关闭允许远程协助</value></data>
+  <data name="Home_MenuReconnect" xml:space="preserve"><value>重新连接设备</value></data>
+  <data name="Home_DisconnectBtn" xml:space="preserve"><value>立即断开</value></data>
+  <data name="Dock_ViewOnlyOn" xml:space="preserve"><value>观看模式</value></data>
+  <data name="Dock_InteractiveOn" xml:space="preserve"><value>键鼠可控</value></data>
+  <data name="Dock_AudioOn" xml:space="preserve"><value>声音开启</value></data>
+  <data name="Dock_AudioMuted" xml:space="preserve"><value>声音关闭</value></data>
+  <data name="Dock_CapturePolicy" xml:space="preserve"><value>采集参数</value></data>
+  <data name="Dock_RemoteAssist" xml:space="preserve"><value>远程协助</value></data>
+  <data name="Flyout_ToggleApproval" xml:space="preserve"><value>切换接入确认弹窗</value></data>
+  <data name="Home_QuickLaunch" xml:space="preserve"><value>快速启动</value></data>
+  <data name="Home_AddAssistShortcut" xml:space="preserve"><value>开始远程协助</value></data>
+  <data name="Home_HostControllingOverlay" xml:space="preserve"><value>本地被控中</value></data>
+  <data name="Assist_PageTitle" xml:space="preserve"><value>远程协助</value></data>
+  <data name="Assist_ThisDevice" xml:space="preserve"><value>本设备</value></data>
+  <data name="Assist_AllowRemote" xml:space="preserve"><value>允许他人远程协助</value></data>
+  <data name="Assist_MyDeviceId" xml:space="preserve"><value>本设备ID</value></data>
+  <data name="Assist_VerifyMethod" xml:space="preserve"><value>验证方式：</value></data>
+  <data name="Assist_OptTemp" xml:space="preserve"><value>临时验证码直连</value></data>
+  <data name="Assist_OptTempConfirm" xml:space="preserve"><value>验证码 + 本机确认</value></data>
+  <data name="Assist_OptFixed" xml:space="preserve"><value>使用固定安全代码</value></data>
+  <data name="Assist_CodePrefix" xml:space="preserve"><value>验证码：</value></data>
+  <data name="Assist_CopyShare" xml:space="preserve"><value>复制并分享</value></data>
+  <data name="Assist_PartnerHeader" xml:space="preserve"><value>远控伙伴设备</value></data>
+  <data name="Assist_PartnerId" xml:space="preserve"><value>伙伴的设备ID</value></data>
+  <data name="Assist_PartnerIdPlaceholder" xml:space="preserve"><value>请输入设备ID</value></data>
+  <data name="Assist_PartnerCode" xml:space="preserve"><value>远控代码</value></data>
+  <data name="Assist_PartnerCodePlaceholder" xml:space="preserve"><value>请输入远控代码</value></data>
+  <data name="Assist_ConnectBtn" xml:space="preserve"><value>连接</value></data>
+  <data name="Assist_ConnectCooldownFmt" xml:space="preserve"><value>等待{0}秒</value></data>
+  <data name="Assist_RecentTitle" xml:space="preserve"><value>最近连接</value></data>
+  <data name="Assist_ClearHistory" xml:space="preserve"><value>清除记录</value></data>
+  <data name="Assist_NoRecent" xml:space="preserve"><value>暂无历史连接记录</value></data>
+  <data name="Assist_EndSession" xml:space="preserve"><value>结束远控</value></data>
+  <data name="Assist_Connecting" xml:space="preserve"><value>正在建立连接...</value></data>
+  <data name="Assist_ShareClipboardFmt" xml:space="preserve"><value>Osmium设备ID: {0} | 远控代码: {1}</value></data>
+  <data name="Host_PrimaryTag" xml:space="preserve"><value> - 主屏</value></data>
+  <data name="Host_DefaultDisplay" xml:space="preserve"><value>主显示器</value></data>
+  <data name="Host_DisplayItemNamedFmt" xml:space="preserve"><value>显示器{0} - {1} - {2}×{3} @ {4}Hz{5}</value></data>
+  <data name="Host_DisplayItemSimpleFmt" xml:space="preserve"><value>显示器{0} - {1}×{2} @ {3}Hz{4}</value></data>
+  <data name="Host_SecVideo" xml:space="preserve"><value>采集与编码</value></data>
+  <data name="Host_SecSecurity" xml:space="preserve"><value>访问与安全</value></data>
+  <data name="Host_SecPermissions" xml:space="preserve"><value>声音与权限</value></data>
+  <data name="Host_RowDisplay" xml:space="preserve"><value>共享显示器</value></data>
+  <data name="Host_RowMaxRes" xml:space="preserve"><value>最大输出分辨率</value></data>
+  <data name="Host_ResNative" xml:space="preserve"><value>保持显示器原生分辨率</value></data>
+  <data name="Host_LimitVideoRates" xml:space="preserve"><value>限制远程帧率和码率</value></data>
+  <data name="Host_RowMaxFps" xml:space="preserve"><value>最高帧率上限</value></data>
+  <data name="Host_RowMaxBitrate" xml:space="preserve"><value>最大码率上限</value></data>
+  <data name="Host_RowCodec" xml:space="preserve"><value>编码格式偏好</value></data>
+  <data name="Host_CodecAuto" xml:space="preserve"><value>自动选择</value></data>
+  <data name="Host_RowEncoderMode" xml:space="preserve"><value>编码器模式</value></data>
+  <data name="Host_EncAuto" xml:space="preserve"><value>自动</value></data>
+  <data name="Host_EncHw" xml:space="preserve"><value>强制硬件编码</value></data>
+  <data name="Host_EncSw" xml:space="preserve"><value>强制软件编码</value></data>
+  <data name="Host_RowAlias" xml:space="preserve"><value>本机显示名称</value></data>
+  <data name="Host_RowCodePolicy" xml:space="preserve"><value>临时代码刷新策略</value></data>
+  <data name="Host_PolicyManual" xml:space="preserve"><value>仅手动刷新</value></data>
+  <data name="Host_PolicyAfterSession" xml:space="preserve"><value>被远控后立即重置</value></data>
+  <data name="Host_PolicyOnStartup" xml:space="preserve"><value>每次启动时刷新</value></data>
+  <data name="Host_RowFixedSwitch" xml:space="preserve"><value>启用固定安全代码</value></data>
+  <data name="Host_RowFixedBox" xml:space="preserve"><value>固定安全代码</value></data>
+  <data name="Host_FixedPlaceholder" xml:space="preserve"><value>至少4位字符</value></data>
+  <data name="Host_RowAudio" xml:space="preserve"><value>传输系统声音</value></data>
+  <data name="Host_RowInput" xml:space="preserve"><value>允许远端键鼠与手柄操作</value></data>
+  <data name="Host_RowCursor" xml:space="preserve"><value>采集本地鼠标指针</value></data>
+  <data name="Host_AllowPrivacyScreen" xml:space="preserve"><value>允许远程开启隐私屏</value></data>
+  <data name="Host_PrivacyScreenExitHint" xml:space="preserve"><value>本机按 Ctrl+Alt+Shift+P 退出隐私屏</value></data>
+  <data name="Host_PrivacyWallpaper" xml:space="preserve"><value>隐私屏壁纸</value></data>
+  <data name="Host_PrivacyWallpaperChoose" xml:space="preserve"><value>选择图片</value></data>
+  <data name="Host_PrivacyWallpaperChange" xml:space="preserve"><value>更换图片</value></data>
+  <data name="Host_PrivacyWallpaperReset" xml:space="preserve"><value>恢复黑屏</value></data>
+  <data name="Host_PrivacyWallpaperError" xml:space="preserve"><value>无法导入图片。请选择不超过 64 MB 的 JPG、PNG 或 BMP 图片。</value></data>
+  <data name="Session_EnablePrivacyScreen" xml:space="preserve"><value>开启隐私屏</value></data>
+  <data name="Session_DisablePrivacyScreen" xml:space="preserve"><value>关闭隐私屏</value></data>
+  <data name="Session_PrivacyScreenUnavailable" xml:space="preserve"><value>被控端无法开启隐私屏</value></data>
+  <data name="Settings_PageTitle" xml:space="preserve"><value>设置</value></data>
+  <data name="Tab_General" xml:space="preserve"><value>常规</value></data>
+  <data name="Tab_Video" xml:space="preserve"><value>画面</value></data>
+  <data name="Tab_AudioInput" xml:space="preserve"><value>音频与输入</value></data>
+  <data name="Tab_Network" xml:space="preserve"><value>网络</value></data>
+  <data name="Tab_About" xml:space="preserve"><value>关于</value></data>
+  <data name="Set_Language" xml:space="preserve"><value>界面语言</value></data>
+  <data name="Set_LangAuto" xml:space="preserve"><value>跟随系统</value></data>
+  <data name="Set_LangZh" xml:space="preserve"><value>简体中文</value></data>
+  <data name="Set_LangEn" xml:space="preserve"><value>English</value></data>
+  <data name="Set_Theme" xml:space="preserve"><value>外观主题</value></data>
+  <data name="Set_ThemeLight" xml:space="preserve"><value>浅色</value></data>
+  <data name="Set_ThemeDark" xml:space="preserve"><value>深色</value></data>
+  <data name="Set_ThemeSystem" xml:space="preserve"><value>跟随系统</value></data>
+  <data name="Set_UiMode" xml:space="preserve"><value>启动窗口模式</value></data>
+  <data name="Set_UiWindowed" xml:space="preserve"><value>标准窗口</value></data>
+  <data name="Set_UiMaximized" xml:space="preserve"><value>最大化</value></data>
+  <data name="Set_UiFullscreen" xml:space="preserve"><value>全屏</value></data>
+  <data name="Set_KeepAwake" xml:space="preserve"><value>防止电脑休眠</value></data>
+  <data name="Set_KeepAwakeDesc" xml:space="preserve"><value>休眠将导致电脑无法远程控制</value></data>
+  <data name="Set_CloseToTray" xml:space="preserve"><value>关闭时隐藏到系统托盘</value></data>
+  <data name="Set_HideToTrayOnMinimize" xml:space="preserve"><value>最小化时直接隐藏到系统托盘</value></data>
+  <data name="Set_AutoStart" xml:space="preserve"><value>开机自动启动</value></data>
+  <data name="Set_AutoStartDesc" xml:space="preserve"><value>登录Windows后自动启动Osmium</value></data>
+  <data name="Tray_OpenMain" xml:space="preserve"><value>打开Osmium</value></data>
+  <data name="Tray_AutoStart" xml:space="preserve"><value>开机自动启动</value></data>
+  <data name="Tray_DisconnectHost" xml:space="preserve"><value>断开当前被控连接</value></data>
+  <data name="Tray_Exit" xml:space="preserve"><value>退出Osmium</value></data>
+  <data name="Tray_TooltipControlling" xml:space="preserve"><value>Osmium - 正在被远程控制</value></data>
+  <data name="Set_ResTitle" xml:space="preserve"><value>分辨率</value></data>
+  <data name="Set_ResAutoHost" xml:space="preserve"><value>跟随被控端原生分辨率</value></data>
+  <data name="Set_ResNativeLabel" xml:space="preserve"><value>显示器{0} - {1}×{2}</value></data>
+  <data name="Set_ResCustomLabel" xml:space="preserve"><value>自定义 - {0}×{1}</value></data>
+  <data name="Set_FpsTitle" xml:space="preserve"><value>帧率上限</value></data>
+  <data name="Set_FpsNativeLabel" xml:space="preserve"><value>{0} FPS - 原生</value></data>
+  <data name="Set_CustomBtn" xml:space="preserve"><value>自定义</value></data>
+  <data name="Set_CustomResWidth" xml:space="preserve"><value>宽度 - 256 - 8192</value></data>
+  <data name="Set_CustomResHeight" xml:space="preserve"><value>高度 - 144 - 4320</value></data>
+  <data name="Set_BitrateTitle" xml:space="preserve"><value>视频码率</value></data>
+  <data name="Set_ResetRec" xml:space="preserve"><value>推荐{0} Mbps</value></data>
+  <data name="Set_AutoBitrate" xml:space="preserve"><value>自动匹配推荐码率</value></data>
+  <data name="Set_UnlockBitrate" xml:space="preserve"><value>解锁超高码率上限</value></data>
+  <data name="Set_UnlockBitrateDesc" xml:space="preserve"><value>高码率建议在千兆或万兆局域网环境下使用</value></data>
+  <data name="Set_WindowMode" xml:space="preserve"><value>串流窗口模式</value></data>
+  <data name="Set_WinFullscreen" xml:space="preserve"><value>独占全屏</value></data>
+  <data name="Set_WinBorderless" xml:space="preserve"><value>无边框全屏窗口</value></data>
+  <data name="Set_WinWindowed" xml:space="preserve"><value>标准窗口</value></data>
+  <data name="Set_Vsync" xml:space="preserve"><value>垂直同步</value></data>
+  <data name="Set_FramePacing" xml:space="preserve"><value>帧平滑</value></data>
+  <data name="Set_FramePacingDesc" xml:space="preserve"><value>降低画面微卡顿，需开启垂直同步</value></data>
+  <data name="Set_Codec" xml:space="preserve"><value>视频编码格式</value></data>
+  <data name="Set_Decoder" xml:space="preserve"><value>视频解码模式</value></data>
+  <data name="Set_DecAuto" xml:space="preserve"><value>自动</value></data>
+  <data name="Set_DecHw" xml:space="preserve"><value>强制硬件解码</value></data>
+  <data name="Set_DecSw" xml:space="preserve"><value>强制软件解码</value></data>
+  <data name="Set_EncodeGpu" xml:space="preserve"><value>编码 GPU</value></data>
+  <data name="Set_EncodeGpuDesc" xml:space="preserve"><value>指定作为被控端时的硬件编码显卡，不可用或不满足规范时自动回退</value></data>
+  <data name="Set_DecodeGpu" xml:space="preserve"><value>解码 GPU</value></data>
+  <data name="Set_DecodeGpuDesc" xml:space="preserve"><value>指定作为控制端时的硬件解码与渲染显卡，不可用或不满足规范时自动回退</value></data>
+  <data name="Set_GpuAuto" xml:space="preserve"><value>自动（推荐）</value></data>
+  <data name="Set_GpuNoHwEncodeSuffix" xml:space="preserve"><value>（不支持硬编，自动回退）</value></data>
+  <data name="Set_GpuNoHwDecodeSuffix" xml:space="preserve"><value>（不支持硬解，自动回退）</value></data>
+  <data name="Set_GpuUnavailableNamedFmt" xml:space="preserve"><value>{0}（不可用，自动回退）</value></data>
+  <data name="Set_GpuUnavailableGeneric" xml:space="preserve"><value>指定 GPU（不可用，自动回退）</value></data>
+  <data name="Set_Hdr" xml:space="preserve"><value>启用HDR 10-bit色彩</value></data>
+  <data name="Set_HdrDesc" xml:space="preserve"><value>需被控端开启Windows HDR后才可生效</value></data>
+  <data name="Set_Yuv444" xml:space="preserve"><value>启用YUV 4:4:4无损色度采样</value></data>
+  <data name="Set_PerfOverlay" xml:space="preserve"><value>默认显示性能监控悬浮窗</value></data>
+  <data name="Set_Tailscale" xml:space="preserve"><value>优先使用 Tailscale 网络</value></data>
+  <data name="Set_TailscaleDesc" xml:space="preserve"><value>两端需登录同一 Tailscale 账号；直连不可用时可由 Tailscale DERP 中继</value></data>
+  <data name="Set_SignalingServer" xml:space="preserve"><value>自建信令服务器</value></data>
+  <data name="Set_SignalingServerDesc" xml:space="preserve"><value>填写 wss:// 地址；更改后在无远程会话时自动重连</value></data>
+  <data name="Set_StunServers" xml:space="preserve"><value>STUN 服务器</value></data>
+  <data name="Set_StunServersDesc" xml:space="preserve"><value>每行一个，例如 stun:stun.example.com:3478；留空使用默认值</value></data>
+  <data name="Set_TurnServers" xml:space="preserve"><value>TURN 中继服务器</value></data>
+  <data name="Set_TurnServersDesc" xml:space="preserve"><value>每行一个；受限网络建议使用 turns:turn.example.com:443?transport=tcp</value></data>
+  <data name="Set_TurnUsername" xml:space="preserve"><value>TURN 用户名</value></data>
+  <data name="Set_TurnPassword" xml:space="preserve"><value>TURN 密码</value></data>
+  <data name="Set_TurnPasswordDesc" xml:space="preserve"><value>密码加密保存，不会写入日志</value></data>
+  <data name="Set_NetworkDiagnostics" xml:space="preserve"><value>记录连接阶段诊断</value></data>
+  <data name="Set_NetworkDiagnosticsDesc" xml:space="preserve"><value>在会话调试信息中显示 ICE 候选数量和连接阶段</value></data>
+  <data name="Set_NetworkInvalidUrl" xml:space="preserve"><value>服务器地址无效，请检查协议、主机和端口</value></data>
+  <data name="Set_NetworkTurnCredentials" xml:space="preserve"><value>已配置 TURN 服务器，请同时填写用户名和密码</value></data>
+  <data name="Session_RouteTailscale" xml:space="preserve"><value>Tailscale 组网直连</value></data>
+  <data name="Set_BypassProxy" xml:space="preserve"><value>绕过本地代理</value></data>
+  <data name="Set_RelayOnly" xml:space="preserve"><value>仅使用云端中继</value></data>
+  <data name="Set_ConnWarn" xml:space="preserve"><value>显示网络波动警告</value></data>
+  <data name="Set_ConfWarn" xml:space="preserve"><value>显示解码与配置警告</value></data>
+  <data name="Set_AudioChannels" xml:space="preserve"><value>声道配置</value></data>
+  <data name="Set_AudioStereo" xml:space="preserve"><value>立体声2.0</value></data>
+  <data name="Set_Audio51" xml:space="preserve"><value>5.1环绕声</value></data>
+  <data name="Set_Audio71" xml:space="preserve"><value>7.1环绕声</value></data>
+  <data name="Set_MuteHost" xml:space="preserve"><value>串流时静音被控端扬声器</value></data>
+  <data name="Set_MuteFocus" xml:space="preserve"><value>窗口失焦时自动静音</value></data>
+  <data name="Set_SysKeys" xml:space="preserve"><value>捕获系统快捷键</value></data>
+  <data name="Set_SysKeysOff" xml:space="preserve"><value>关闭</value></data>
+  <data name="Set_SysKeysFull" xml:space="preserve"><value>仅全屏时捕获</value></data>
+  <data name="Set_SysKeysAlways" xml:space="preserve"><value>始终捕获</value></data>
+  <data name="Set_AbsMouse" xml:space="preserve"><value>绝对鼠标模式</value></data>
+  <data name="Set_AbsTouch" xml:space="preserve"><value>触控屏直接点击</value></data>
+  <data name="Set_SwapMouse" xml:space="preserve"><value>交换鼠标左右键</value></data>
+  <data name="Set_ReverseScroll" xml:space="preserve"><value>反转鼠标滚轮</value></data>
+  <data name="Set_MultiGamepad" xml:space="preserve"><value>支持多手柄接入</value></data>
+  <data name="Set_SwapFace" xml:space="preserve"><value>交换手柄A/B与X/Y按键</value></data>
+  <data name="Set_GamepadMouse" xml:space="preserve"><value>长按Start键启用手柄鼠标</value></data>
+  <data name="Set_BgGamepad" xml:space="preserve"><value>窗口失焦时保持手柄输入</value></data>
+  <data name="Set_ServerUrl" xml:space="preserve"><value>服务器地址</value></data>
+  <data name="Set_SaveReconnect" xml:space="preserve"><value>保存并重连</value></data>
+  <data name="Set_AutoConnect" xml:space="preserve"><value>启动时自动连接服务端</value></data>
+  <data name="Set_UdpPort" xml:space="preserve"><value>STUN端口覆盖</value></data>
+  <data name="Set_UdpPortDesc" xml:space="preserve"><value>0为自动使用信令服务端下发的STUN端口</value></data>
+  <data name="Set_Mtu" xml:space="preserve"><value>UDP分片大小</value></data>
+  <data name="Set_EnableEncryption" xml:space="preserve"><value>加密传输</value></data>
+  <data name="Set_EnableEncryptionDesc" xml:space="preserve"><value>使用AES-256-GCM端到端加密传输数据，需被控端与主控端设置一致</value></data>
+  <data name="Set_DisableEncryptionWarnTitle" xml:space="preserve"><value>关闭加密传输警告</value></data>
+  <data name="Set_DisableEncryptionWarnBody" xml:space="preserve"><value>警告：关闭加密传输后，远程画面、音频以及键盘鼠标输入数据将以明文形式在网络中传输，可能被中间人窃听或篡改。仅建议在完全可信的局域网环境中使用，且被控端与主控端均需关闭加密后才能建立连接。确定要关闭加密传输吗？</value></data>
+  <data name="Set_DisableEncryptionConfirm" xml:space="preserve"><value>确认关闭</value></data>
+  <data name="Settings_CustomResLabel" xml:space="preserve"><value>自定义分辨率</value></data>
+  <data name="Settings_CustomFpsLabel" xml:space="preserve"><value>自定义帧率</value></data>
+  <data name="Settings_LangRestartNotice" xml:space="preserve"><value>语言设置已保存，正在重启软件以应用更改...</value></data>
+  <data name="Settings_LangRestartPendingTitle" xml:space="preserve"><value>远控结束后自动重启</value></data>
+  <data name="Settings_LangRestartPendingMsg" xml:space="preserve"><value>当前正在进行远程控制，语言更改已保存，将在远控结束后自动退出并重启软件。</value></data>
+  <data name="Gamepad_HeaderTitle" xml:space="preserve"><value>手柄映射</value></data>
+  <data name="Gamepad_RefreshBtn" xml:space="preserve"><value>刷新</value></data>
+  <data name="Gamepad_RowSelect" xml:space="preserve"><value>选择控制器</value></data>
+  <data name="Gamepad_TypeStd" xml:space="preserve"><value>标准手柄</value></data>
+  <data name="Gamepad_TypeRaw" xml:space="preserve"><value>原始摇杆</value></data>
+  <data name="Gamepad_MetaFmt" xml:space="preserve"><value>GUID: {0} - 按键: {1} - 轴: {2} - 十字键: {3}</value></data>
+  <data name="Gamepad_ApplyBtn" xml:space="preserve"><value>应用</value></data>
+  <data name="Gamepad_ApplyOk" xml:space="preserve"><value>映射已应用</value></data>
+  <data name="Gamepad_ApplyFail" xml:space="preserve"><value>映射字符串格式无效</value></data>
+  <data name="Dialog_IncomingTitle" xml:space="preserve"><value>收到远程控制请求</value></data>
+  <data name="Dialog_IncomingBody" xml:space="preserve"><value>设备 &quot;{0}&quot; - {1}请求远程控制本机。&#x0a;来源IP: {2}&#x0a;&#x0a;是否允许建立连接？</value></data>
+  <data name="Dialog_Allow" xml:space="preserve"><value>允许接入</value></data>
+  <data name="Dialog_Deny" xml:space="preserve"><value>拒绝</value></data>
+  <data name="Dialog_Ok" xml:space="preserve"><value>确定</value></data>
+  <data name="Dialog_Cancel" xml:space="preserve"><value>取消</value></data>
+  <data name="Dialog_Close" xml:space="preserve"><value>关闭</value></data>
+  <data name="Conn_InvalidId" xml:space="preserve"><value>请输入有效的对方设备ID</value></data>
+  <data name="Conn_EmptyCode" xml:space="preserve"><value>请输入远控代码</value></data>
+  <data name="Conn_Offline" xml:space="preserve"><value>本机尚未连接到服务，请检查网络或服务器地址</value></data>
+  <data name="Conn_CooldownWait" xml:space="preserve"><value>操作过于频繁，请等待{0}秒后再试</value></data>
+  <data name="Conn_Probing" xml:space="preserve"><value>正在探测网络路径...</value></data>
+  <data name="Conn_BindFailed" xml:space="preserve"><value>无法绑定本地传输端口</value></data>
+  <data name="Conn_Requesting" xml:space="preserve"><value>正在连接{0}...</value></data>
+  <data name="Conn_Rejected" xml:space="preserve"><value>连接被拒绝{0}: {1}</value></data>
+  <data name="Conn_EncryptionMismatch" xml:space="preserve"><value>加密传输设置不一致，需被控端与主控端同时开启或关闭</value></data>
+  <data name="Conn_VerifyingAuth" xml:space="preserve"><value>正在校验远控验证码...</value></data>
+  <data name="Conn_CheckingVersion" xml:space="preserve"><value>正在向服务器校验版本兼容性...</value></data>
+  <data name="Conn_VersionIncompatible" xml:space="preserve"><value>版本不兼容，无法建立连接：{0}</value></data>
+  <data name="Conn_VersionTimeout" xml:space="preserve"><value>版本兼容性校验超时</value></data>
+  <data name="Conn_BridgeTimeout" xml:space="preserve"><value>建立连接搭桥超时</value></data>
+  <data name="Conn_Punching" xml:space="preserve"><value>正在建立直连通道...</value></data>
+  <data name="Conn_PunchFailed" xml:space="preserve"><value>连接通道建立失败（直连与云端中继均不可达）</value></data>
+  <data name="Conn_VerifyingDirect" xml:space="preserve"><value>已建立直连，正在校验远控代码...</value></data>
+  <data name="Conn_InvalidCode" xml:space="preserve"><value>远控代码不正确，对方拒绝接入</value></data>
+  <data name="Conn_AuthTimeout" xml:space="preserve"><value>远控代码校验超时</value></data>
+  <data name="Conn_Starting" xml:space="preserve"><value>校验通过，正在启动远程画面...</value></data>
+  <data name="Conn_SessionEnded" xml:space="preserve"><value>会话已结束</value></data>
+  <data name="Conn_Timeout" xml:space="preserve"><value>连接超时或已取消</value></data>
+  <data name="Tab_CaptureSecurity" xml:space="preserve"><value>采集与安全</value></data>
+  <data name="Assist_ConnectingTitle" xml:space="preserve"><value>正在建立远程连接</value></data>
+  <data name="Assist_CancelBtn" xml:space="preserve"><value>取消连接</value></data>
+  <data name="Assist_TargetLabel" xml:space="preserve"><value>目标设备：{0}</value></data>
+  <data name="Assist_CopiedBtn" xml:space="preserve"><value>已复制 ✓</value></data>
+  <data name="Assist_ErrorTitle" xml:space="preserve"><value>连接失败</value></data>
+  <data name="Assist_OkBtn" xml:space="preserve"><value>确定</value></data>
+  <data name="Gamepad_VisualTitle" xml:space="preserve"><value>图形化按键映射与实时测试</value></data>
+  <data name="Gamepad_BindHintIdle" xml:space="preserve"><value>点击手柄图中的任意按键或摇杆即可开始自定义映射</value></data>
+  <data name="Gamepad_BindListening" xml:space="preserve"><value>正在监听 [{0}] — 请按下物理手柄按键或拨动摇杆...</value></data>
+  <data name="Gamepad_CancelBindBtn" xml:space="preserve"><value>取消监听</value></data>
+  <data name="Gamepad_ClearBindBtn" xml:space="preserve"><value>清除该键</value></data>
+  <data name="Gamepad_PresetXboxBtn" xml:space="preserve"><value>恢复默认布局</value></data>
+  <data name="Gamepad_QuickSettingsTitle" xml:space="preserve"><value>手柄控制行为</value></data>
+  <data name="Gamepad_AdvancedRawLabel" xml:space="preserve"><value>映射配置预览</value></data>
+  <data name="Gamepad_NoPadTip" xml:space="preserve"><value>当前未检测到手柄，连接手柄后点击刷新即可测试或自定义映射</value></data>
+  <data name="Gamepad_BoundFmt" xml:space="preserve"><value>已将 [{0}] 绑定到{1}</value></data>
+  <data name="Gamepad_ClearedFmt" xml:space="preserve"><value>已清除 [{0}] 的绑定</value></data>
+  <data name="Gamepad_ResetDialogTitle" xml:space="preserve"><value>恢复默认布局</value></data>
+  <data name="Gamepad_ResetOk" xml:space="preserve"><value>已恢复标准手柄默认布局</value></data>
+  <data name="Gamepad_SwapBadge" xml:space="preserve"><value>已启用A/B - X/Y键值互换</value></data>
+  <data name="Gamepad_Part_A" xml:space="preserve"><value>A键</value></data>
+  <data name="Gamepad_Part_B" xml:space="preserve"><value>B键</value></data>
+  <data name="Gamepad_Part_X" xml:space="preserve"><value>X键</value></data>
+  <data name="Gamepad_Part_Y" xml:space="preserve"><value>Y键</value></data>
+  <data name="Gamepad_Part_LB" xml:space="preserve"><value>LB左肩键</value></data>
+  <data name="Gamepad_Part_RB" xml:space="preserve"><value>RB右肩键</value></data>
+  <data name="Gamepad_Part_LT" xml:space="preserve"><value>LT左扳机</value></data>
+  <data name="Gamepad_Part_RT" xml:space="preserve"><value>RT右扳机</value></data>
+  <data name="Gamepad_Part_Back" xml:space="preserve"><value>View视图键</value></data>
+  <data name="Gamepad_Part_Guide" xml:space="preserve"><value>Guide主页键</value></data>
+  <data name="Gamepad_Part_Start" xml:space="preserve"><value>Menu菜单键</value></data>
+  <data name="Gamepad_Part_LS" xml:space="preserve"><value>L3左摇杆按下</value></data>
+  <data name="Gamepad_Part_RS" xml:space="preserve"><value>R3右摇杆按下</value></data>
+  <data name="Gamepad_Part_LX" xml:space="preserve"><value>左摇杆X轴</value></data>
+  <data name="Gamepad_Part_LY" xml:space="preserve"><value>左摇杆Y轴</value></data>
+  <data name="Gamepad_Part_RX" xml:space="preserve"><value>右摇杆X轴</value></data>
+  <data name="Gamepad_Part_RY" xml:space="preserve"><value>右摇杆Y轴</value></data>
+  <data name="Gamepad_Part_Up" xml:space="preserve"><value>方向键 ↑</value></data>
+  <data name="Gamepad_Part_Down" xml:space="preserve"><value>方向键 ↓</value></data>
+  <data name="Gamepad_Part_Left" xml:space="preserve"><value>方向键 ←</value></data>
+  <data name="Gamepad_Part_Right" xml:space="preserve"><value>方向键 →</value></data>
+  <data name="Host_RowDrivers" xml:space="preserve"><value>本机虚拟外设驱动</value></data>
+  <data name="Host_DriversReady" xml:space="preserve"><value>USB/IP虚拟鼠标与音频外设驱动已就绪</value></data>
+  <data name="Host_DriversMissing" xml:space="preserve"><value>未安装USB/IP虚拟外设驱动</value></data>
+  <data name="Host_DriversInstallBtn" xml:space="preserve"><value>安装驱动</value></data>
+  <data name="Host_DriversReinstallBtn" xml:space="preserve"><value>修复/重装</value></data>
+  <data name="Host_DriversUninstallBtn" xml:space="preserve"><value>卸载驱动</value></data>
+  <data name="Host_DriversUninstallTitle" xml:space="preserve"><value>卸载虚拟外设驱动</value></data>
+  <data name="Host_DriversUninstallConfirm" xml:space="preserve"><value>将从本机移除USB/IP虚拟外设驱动及其驱动存储包，确定继续？</value></data>
+  <data name="Host_RowSystemService" xml:space="preserve"><value>系统输入服务</value></data>
+  <data name="Host_SystemServiceReady" xml:space="preserve"><value>运行中</value></data>
+  <data name="Host_SystemServiceMissing" xml:space="preserve"><value>未启用</value></data>
+  <data name="Host_SystemServiceInstallBtn" xml:space="preserve"><value>启用服务</value></data>
+  <data name="Host_SystemServiceReinstallBtn" xml:space="preserve"><value>修复/重装</value></data>
+  <data name="Host_SystemServiceUninstallBtn" xml:space="preserve"><value>卸载服务</value></data>
+  <data name="Host_SystemServiceUninstallTitle" xml:space="preserve"><value>卸载系统输入服务</value></data>
+  <data name="Host_SystemServiceUninstallConfirm" xml:space="preserve"><value>卸载后，普通权限下远控将无法操作管理员窗口与系统权限界面，确定继续？</value></data>
+  <data name="Home_SystemServicePrompt" xml:space="preserve"><value>未启用系统输入服务，最小化或切换至管理员窗口时远控可能无响应</value></data>
+  <data name="Home_SystemServiceEnableBtn" xml:space="preserve"><value>一键启用</value></data>
+  <data name="Host_RowAllowDriverMgmt" xml:space="preserve"><value>允许远控端远程安装 / 卸载驱动</value></data>
+  <data name="Host_RowAllowDriverMgmtDesc" xml:space="preserve"><value>开启远控后允许主控端为本机部署或清理虚拟外设驱动</value></data>
+  <data name="Host_RowRequireDriverConfirm" xml:space="preserve"><value>远程驱动管理前需本机弹窗确认</value></data>
+  <data name="Host_RowRequireDriverConfirmDesc" xml:space="preserve"><value>开启后，每次远端请求安装或卸载驱动时均需本机人工点击允许</value></data>
+  <data name="Dialog_DriverConfirmTitle" xml:space="preserve"><value>远程驱动管理安全确认</value></data>
+  <data name="Dialog_DriverActionInstall" xml:space="preserve"><value>安装</value></data>
+  <data name="Dialog_DriverActionUninstall" xml:space="preserve"><value>卸载</value></data>
+  <data name="Dialog_DriverConfirmBodyFmt" xml:space="preserve"><value>主控设备“{0}”请求在本机{1}虚拟外设驱动，是否允许？</value></data>
+  <data name="Dialog_DefaultPeerName" xml:space="preserve"><value>远端主控设备</value></data>
+  <data name="Common_On" xml:space="preserve"><value>开启</value></data>
+  <data name="Common_Off" xml:space="preserve"><value>关闭</value></data>
+  <data name="Startup_ErrorCaption" xml:space="preserve"><value>Osmium启动错误</value></data>
+  <data name="Startup_ErrorTitleFmt" xml:space="preserve"><value>Osmium启动失败 - {0}</value></data>
+  <data name="Startup_CrashLogSavedFmt" xml:space="preserve"><value>崩溃日志已保存至：</value></data>
+  <data name="Crash_ErrorCaption" xml:space="preserve"><value>Osmium 运行错误</value></data>
+  <data name="Crash_ErrorTitleFmt" xml:space="preserve"><value>Osmium 遇到错误（{0}）</value></data>
+  <data name="Update_WindowTitle" xml:space="preserve"><value>更新公告</value></data>
+  <data name="Update_TitleFmt" xml:space="preserve"><value>Osmium {0} 已发布</value></data>
+  <data name="Update_NoNotes" xml:space="preserve"><value>有新版本可用。</value></data>
+  <data name="Update_DownloadInstaller" xml:space="preserve"><value>下载安装版</value></data>
+  <data name="Update_DownloadPortable" xml:space="preserve"><value>下载便携版</value></data>
+  <data name="Update_Close" xml:space="preserve"><value>关闭</value></data>
+  <data name="Session_DefaultHostTitle" xml:space="preserve"><value>远程设备</value></data>
+  <data name="Session_WaitingVideo" xml:space="preserve"><value>正在建立远程桌面画面...</value></data>
+  <data name="Session_PipelineInitFailed" xml:space="preserve"><value>无法初始化WinUI 3 D3D11视频渲染管线</value></data>
+  <data name="Session_MenuTooltip" xml:space="preserve"><value>控制菜单</value></data>
+  <data name="Session_MenuTitle" xml:space="preserve"><value>远程控制与会话参数</value></data>
+  <data name="Session_ViewResTitle" xml:space="preserve"><value>画面查看分辨率</value></data>
+  <data name="Session_NativeResUnknown" xml:space="preserve"><value>被控端原生分辨率: --</value></data>
+  <data name="Session_NativeResFmt" xml:space="preserve"><value>被控端当前原生分辨率: {0} × {1}</value></data>
+  <data name="Session_ScaleNativeFmt" xml:space="preserve"><value>100%原生画质 - {0}×{1}</value></data>
+  <data name="Session_ScalePercentFmt" xml:space="preserve"><value>{0}%缩小传输 - {1}×{2}</value></data>
+  <data name="Session_ScaleBoxFmt" xml:space="preserve"><value>≤ {0}×{1}等比缩小 - {2}×{3}</value></data>
+  <data name="Session_FpsColorTitle" xml:space="preserve"><value>帧率上限与色彩传输</value></data>
+  <data name="Session_HdrHeader" xml:space="preserve"><value>HDR 10-bit</value></data>
+  <data name="Session_HdrRequiresHostHint" xml:space="preserve"><value>需先在被控端开启Windows HDR后才可启用</value></data>
+  <data name="Session_Yuv444Header" xml:space="preserve"><value>YUV 4:4:4无损采样</value></data>
+  <data name="Session_VsyncHeader" xml:space="preserve"><value>垂直同步</value></data>
+  <data name="Session_MouseModeTitle" xml:space="preserve"><value>鼠标控制模式</value></data>
+  <data name="Session_MouseController" xml:space="preserve"><value>主控端鼠标</value></data>
+  <data name="Session_MouseVirtual" xml:space="preserve"><value>被控端鼠标</value></data>
+  <data name="Session_MouseSmart" xml:space="preserve"><value>智能鼠标</value></data>
+  <data name="Session_MouseSmartLocked" xml:space="preserve"><value>智能 - 已锁定</value></data>
+  <data name="Session_MouseVirtualPaused" xml:space="preserve"><value>虚拟 - 点击锁定</value></data>
+  <data name="Session_UseControllerMouse" xml:space="preserve"><value>使用主控端鼠标</value></data>
+  <data name="Session_UseVirtualMouse" xml:space="preserve"><value>使用被控端鼠标</value></data>
+  <data name="Session_SmartMode" xml:space="preserve"><value>智能模式</value></data>
+  <data name="Session_ReleaseCursorLock" xml:space="preserve"><value>释放鼠标锁定</value></data>
+  <data name="Session_AudioTitle" xml:space="preserve"><value>虚拟音频外设共享</value></data>
+  <data name="Session_VirtualSpeaker" xml:space="preserve"><value>虚拟扬声器</value></data>
+  <data name="Session_VirtualMic" xml:space="preserve"><value>虚拟麦克风</value></data>
+  <data name="Session_LocalMicHeader" xml:space="preserve"><value>本地采集麦克风</value></data>
+  <data name="Session_MicDefaultFmt" xml:space="preserve"><value>{0} - 系统默认</value></data>
+  <data name="Session_NoLocalMic" xml:space="preserve"><value>未检测到可用本地麦克风</value></data>
+  <data name="Session_DriversTitle" xml:space="preserve"><value>被控端虚拟驱动管理</value></data>
+  <data name="Session_DriverChecking" xml:space="preserve"><value>正在检测被控端驱动状态...</value></data>
+  <data name="Session_DriverUsbReady" xml:space="preserve"><value>USB/IP虚拟外设驱动已就绪</value></data>
+  <data name="Session_DriverUsbMissing" xml:space="preserve"><value>USB/IP虚拟外设驱动未安装</value></data>
+  <data name="Session_DriverPolicyEnabled" xml:space="preserve"><value>远程驱动管理权限已开启</value></data>
+  <data name="Session_DriverPolicyDisabled" xml:space="preserve"><value>被控端安全策略已禁用远程安装/卸载</value></data>
+  <data name="Session_RemoteInstallDriver" xml:space="preserve"><value>远程安装驱动</value></data>
+  <data name="Session_RemoteReinstallDriver" xml:space="preserve"><value>修复/重装驱动</value></data>
+  <data name="Session_RemoteUninstallDriver" xml:space="preserve"><value>远程卸载驱动</value></data>
+  <data name="Session_OsdTitle" xml:space="preserve"><value>性能与状态OSD</value></data>
+  <data name="Session_OsdToggleHeader" xml:space="preserve"><value>显示右下角可穿透悬浮OSD</value></data>
+  <data name="Session_OsdDetailHeader" xml:space="preserve"><value>OSD详细程度</value></data>
+  <data name="Session_OsdCompact" xml:space="preserve"><value>简洁</value></data>
+  <data name="Session_OsdStandard" xml:space="preserve"><value>标准</value></data>
+  <data name="Session_OsdDetailed" xml:space="preserve"><value>详细</value></data>
+  <data name="Session_SysControlTitle" xml:space="preserve"><value>系统控制</value></data>
+  <data name="Session_ScreenLocked" xml:space="preserve"><value>当前已锁屏</value></data>
+  <data name="Session_TaskManagerBtn" xml:space="preserve"><value>任务管理器</value></data>
+  <data name="Session_WindowControlTitle" xml:space="preserve"><value>会话窗口控制</value></data>
+  <data name="Session_ToggleFullscreenTooltip" xml:space="preserve"><value>切换全屏</value></data>
+  <data name="Session_FullscreenEnter" xml:space="preserve"><value>全屏视图</value></data>
+  <data name="Session_FullscreenExit" xml:space="preserve"><value>退出全屏</value></data>
+  <data name="Session_DisconnectBtn" xml:space="preserve"><value>断开远程连接</value></data>
+  <data name="Session_DisconnectTooltip" xml:space="preserve"><value>退出远程控制</value></data>
+  <data name="Session_DebugInfoTitle" xml:space="preserve"><value>实时连接与网络调试信息</value></data>
+  <data name="Session_CopyBtn" xml:space="preserve"><value>复制</value></data>
+  <data name="Session_EndedByHost" xml:space="preserve"><value>被控端已主动断开连接</value></data>
+  <data name="Session_EndedFmt" xml:space="preserve"><value>连接已断开: {0}</value></data>
+  <data name="Session_ToastLinkInterruptedFmt" xml:space="preserve"><value>网络波动，正在恢复连接…（已中断 {0} 秒）</value></data>
+  <data name="Session_ToastLinkRestored" xml:space="preserve"><value>连接已恢复</value></data>
+  <data name="Session_LinkLostReason" xml:space="preserve"><value>网络中断超过 20 秒</value></data>
+  <data name="Session_ToastCursorCaptured" xml:space="preserve"><value>已捕获光标至被控端虚拟鼠标 - 按Ctrl+Alt+Shift+M退出锁定</value></data>
+  <data name="Session_ToastDriverInstallSent" xml:space="preserve"><value>已向被控端发起虚拟驱动安装请求...</value></data>
+  <data name="Session_ToastDriverUninstallSent" xml:space="preserve"><value>已向被控端发起虚拟驱动卸载请求...</value></data>
+  <data name="Session_ToastDebugCopied" xml:space="preserve"><value>已复制连接调试信息</value></data>
+  <data name="Session_NoticeSasSent" xml:space="preserve"><value>已向被控端发送Ctrl + Alt + Del</value></data>
+  <data name="Session_NoticeSasNeedsAdmin" xml:space="preserve"><value>Ctrl+Alt+Del需要被控端管理员或服务权限</value></data>
+  <data name="Session_NoticeTaskMgrOpened" xml:space="preserve"><value>已在被控端打开任务管理器</value></data>
+  <data name="Session_NoticeDriverInstalled" xml:space="preserve"><value>已在被控端成功安装虚拟外设驱动</value></data>
+  <data name="Session_NoticeDriverInstallFailed" xml:space="preserve"><value>被控端虚拟外设驱动安装失败或未通过UAC授权</value></data>
+  <data name="Session_NoticeDriverUninstalled" xml:space="preserve"><value>已在被控端成功卸载虚拟外设驱动</value></data>
+  <data name="Session_NoticeDriverUninstallFailed" xml:space="preserve"><value>被控端虚拟外设驱动卸载失败</value></data>
+  <data name="Session_NoticeDriverMgmtDisabled" xml:space="preserve"><value>被控端未开启允许远程安装/卸载虚拟驱动权限</value></data>
+  <data name="Session_NoticeDriverMgmtDenied" xml:space="preserve"><value>被控端用户拒绝了本次远程驱动操作请求</value></data>
+  <data name="Session_RouteLan" xml:space="preserve"><value>局域网直连</value></data>
+  <data name="Session_RouteIpv6" xml:space="preserve"><value>IPv6公网直连</value></data>
+  <data name="Session_RouteDirect" xml:space="preserve"><value>直接连接</value></data>
+  <data name="Session_OsdConnTypeFmt" xml:space="preserve"><value>连接类型: {0}</value></data>
+  <data name="Session_OsdLatencyFmt" xml:space="preserve"><value>网络延迟: {0} ms</value></data>
+  <data name="Session_OsdNativeResFmt" xml:space="preserve"><value>被控端分辨率: {0} × {1}</value></data>
+  <data name="Session_OsdStreamResFmt" xml:space="preserve"><value>传输分辨率: {0} × {1}</value></data>
+  <data name="Session_OsdFpsFmt" xml:space="preserve"><value>帧率: {0} FPS</value></data>
+  <data name="Session_OsdBitrateFmt" xml:space="preserve"><value>传输速率: {0} Mbps</value></data>
+  <data name="Session_OsdDurationFmt" xml:space="preserve"><value>连接时长: {0}</value></data>
+  <data name="Session_OsdPacketLossSimpleFmt" xml:space="preserve"><value>丢包率: {0}% - 丢帧{1}</value></data>
+  <data name="Session_OsdPacketLossDetailedFmt" xml:space="preserve"><value>丢包率: {0}% - {1}/{2} - 丢帧{3}</value></data>
+  <data name="Session_OsdDecodeFmt" xml:space="preserve"><value>解码延迟: {0} ms</value></data>
+  <data name="Session_OsdCodecFmt" xml:space="preserve"><value>编解码: {0} / {1} - {2} {3}</value></data>
+  <data name="Session_OsdMouseVirtual" xml:space="preserve"><value>被控端虚拟鼠标</value></data>
+  <data name="Session_OsdMouseSmartVirtual" xml:space="preserve"><value>智能虚拟</value></data>
+  <data name="Session_OsdMouseSmartController" xml:space="preserve"><value>智能主控</value></data>
+  <data name="Session_OsdMouseController" xml:space="preserve"><value>主控端鼠标</value></data>
+  <data name="Session_OsdMouseFmt" xml:space="preserve"><value>鼠标模式: {0}</value></data>
+  <data name="Session_OsdPeerFmt" xml:space="preserve"><value>对端节点: {0}</value></data>
+  <data name="Session_LocalAutoPort" xml:space="preserve"><value>自动分配中...</value></data>
+  <data name="Session_DbgLineRouteFmt" xml:space="preserve"><value>连接类型      : {0}</value></data>
+  <data name="Session_DbgLineLocalFmt" xml:space="preserve"><value>本机节点      : {0}</value></data>
+  <data name="Session_DbgLinePeerFmt" xml:space="preserve"><value>对端节点      : {0}</value></data>
+  <data name="Session_DbgLineSigHostFmt" xml:space="preserve"><value>信令服务器    : {0} - {1}</value></data>
+  <data name="Session_DbgLineSigUriFmt" xml:space="preserve"><value>信令URI      : {0}</value></data>
+  <data name="Session_DbgLineNativeFmt" xml:space="preserve"><value>被控端分辨率  : {0} × {1}</value></data>
+  <data name="Session_DbgLineStreamFmt" xml:space="preserve"><value>当前传输分辨率: {0} × {1}</value></data>
+  <data name="Session_DbgLinePerfFmt" xml:space="preserve"><value>渲染 / 延迟   : {0} FPS - 网络RTT {1} ms - 解码{2} ms</value></data>
+  <data name="Session_DbgLineFpsPathFmt" xml:space="preserve"><value>帧率          : 请求 {0} / 被控目标 {1} / 接收 {2} FPS - 被控 {3} / 主控 {4} Hz - 垂直同步 {5}</value></data>
+  <data name="Session_DbgLineBitrateFmt" xml:space="preserve"><value>码率          : 请求 {0} / 被控目标 {1} / 实测传输 {2} Mbps</value></data>
+  <data name="Session_DbgLineDurationFmt" xml:space="preserve"><value>连接时长      : {0}</value></data>
+  <data name="Session_DbgLineLossFmt" xml:space="preserve"><value>丢包 / 丢帧   : {0}% - 丢{1} / 收{2} - 丢帧{3}</value></data>
+  <data name="Session_DbgLineCodecFmt" xml:space="preserve"><value>编码 / 解码器 : {0} - {1} - {2} - {3}</value></data>
+  <data name="Session_DbgLinePeripheralFmt" xml:space="preserve"><value>鼠标 / 外设   : 模式{0} - 锁定={1} - 虚拟扬声器={2} - 虚拟麦={3}</value></data>
+  <data name="Nav_Account" xml:space="preserve"><value>账户管理</value></data>
+  <data name="Session_WhoControllingWhomFmt" xml:space="preserve"><value>{0}正在远控{1}</value></data>
+  <data name="Conn_AccountRequired" xml:space="preserve"><value>请先登录账号后再发起远程控制（被控端无需登录）</value></data>
+  <data name="Conn_BlacklistedByHost" xml:space="preserve"><value>被控端账户已将您拉黑，无法发起远程控制</value></data>
+  <data name="Conn_CaptchaRequired" xml:space="preserve"><value>为保障连接安全，请先完成安全验证</value></data>
+  <data name="Conn_CaptchaCancelled" xml:space="preserve"><value>已取消安全验证</value></data>
+  <data name="Peer_ConnectAction" xml:space="preserve"><value>远程控制</value></data>
+  <data name="Peer_ViewOnlyAction" xml:space="preserve"><value>仅观看</value></data>
+  <data name="Peer_CopyIdAction" xml:space="preserve"><value>复制识别码</value></data>
+  <data name="Peer_BlacklistControllerBtn" xml:space="preserve"><value>拉黑控制方</value></data>
+  <data name="Peer_MetaOs" xml:space="preserve"><value>操作系统</value></data>
+  <data name="Peer_MetaIp" xml:space="preserve"><value>最近登录IP</value></data>
+  <data name="Peer_MetaLastActive" xml:space="preserve"><value>最近活跃时间</value></data>
+  <data name="Acc_CaptchaWindowTitle" xml:space="preserve"><value>安全验证</value></data>
+  <data name="Acc_CaptchaHint" xml:space="preserve"><value>请完成下方验证以继续</value></data>
+  <data name="Acc_CaptchaOpenBrowser" xml:space="preserve"><value>在浏览器打开</value></data>
+  <data name="Acc_CaptchaLoadError" xml:space="preserve"><value>内嵌验证视图加载失败，请点击在浏览器打开完成验证</value></data>
+  <data name="Acc_CaptchaSubmitting" xml:space="preserve"><value>已收到验证结果，正在提交校验...</value></data>
+  <data name="Acc_CaptchaBrowserOpened" xml:space="preserve"><value>已在默认浏览器打开验证页面，完成后将自动同步状态</value></data>
+  <data name="Acc_PageTitle" xml:space="preserve"><value>账户与安全</value></data>
+  <data name="Acc_DefaultUser" xml:space="preserve"><value>远控用户</value></data>
+  <data name="Acc_RowAuthMode" xml:space="preserve"><value>操作类型</value></data>
+  <data name="Acc_ModeLogin" xml:space="preserve"><value>登录现有账户</value></data>
+  <data name="Acc_ModeRegister" xml:space="preserve"><value>注册新账户</value></data>
+  <data name="Acc_ModeReset" xml:space="preserve"><value>找回与重置密码</value></data>
+  <data name="Acc_RowEmail" xml:space="preserve"><value>电子邮箱</value></data>
+  <data name="Acc_EmailPlaceholder" xml:space="preserve"><value>请输入邮箱地址</value></data>
+  <data name="Acc_NewEmailHeader" xml:space="preserve"><value>新电子邮箱</value></data>
+  <data name="Acc_RowUsername" xml:space="preserve"><value>用户名称</value></data>
+  <data name="Acc_UsernamePlaceholder" xml:space="preserve"><value>自动生成或手动输入名称</value></data>
+  <data name="Acc_RandomNameBtn" xml:space="preserve"><value>随机生成</value></data>
+  <data name="Acc_RowPassword" xml:space="preserve"><value>账户密码</value></data>
+  <data name="Acc_PasswordPlaceholder" xml:space="preserve"><value>请输入至少8位密码</value></data>
+  <data name="Acc_RowConfirmPassword" xml:space="preserve"><value>确认密码</value></data>
+  <data name="Acc_ConfirmPasswordPlaceholder" xml:space="preserve"><value>请再次输入密码</value></data>
+  <data name="Acc_RowOtp" xml:space="preserve"><value>邮箱验证码</value></data>
+  <data name="Acc_OtpPlaceholder" xml:space="preserve"><value>6位数字验证码</value></data>
+  <data name="Acc_SendOtpBtn" xml:space="preserve"><value>获取验证码</value></data>
+  <data name="Acc_RowSubmitAction" xml:space="preserve"><value>执行认证</value></data>
+  <data name="Acc_SubmitLogin" xml:space="preserve"><value>立即登录</value></data>
+  <data name="Acc_SubmitRegister" xml:space="preserve"><value>完成注册并登录</value></data>
+  <data name="Acc_SubmitReset" xml:space="preserve"><value>确认重置密码</value></data>
+  <data name="Acc_TabProfile" xml:space="preserve"><value>个人资料与安全</value></data>
+  <data name="Acc_TabDevices" xml:space="preserve"><value>已登录设备</value></data>
+  <data name="Acc_TabHistory" xml:space="preserve"><value>近30天登录记录</value></data>
+  <data name="Acc_RowAvatar" xml:space="preserve"><value>用户头像</value></data>
+  <data name="Acc_ChangeAvatarBtn" xml:space="preserve"><value>更换头像</value></data>
+  <data name="Acc_SaveBtn" xml:space="preserve"><value>保存</value></data>
+  <data name="Acc_ChangeEmailBtn" xml:space="preserve"><value>更换邮箱</value></data>
+  <data name="Acc_RowAccountLock" xml:space="preserve"><value>账户安全锁</value></data>
+  <data name="Acc_StatusNormal" xml:space="preserve"><value>状态正常</value></data>
+  <data name="Acc_StatusLocked" xml:space="preserve"><value>已锁定</value></data>
+  <data name="Acc_LockBtn" xml:space="preserve"><value>锁定账户</value></data>
+  <data name="Acc_UnlockBtn" xml:space="preserve"><value>解锁账户</value></data>
+  <data name="Acc_RowBlacklist" xml:space="preserve"><value>远控黑名单</value></data>
+  <data name="Acc_ManageBlacklistBtn" xml:space="preserve"><value>管理黑名单</value></data>
+  <data name="Acc_BlacklistEmpty" xml:space="preserve"><value>当前黑名单为空</value></data>
+  <data name="Acc_UnblockBtn" xml:space="preserve"><value>移出黑名单</value></data>
+  <data name="Acc_RowSessionActions" xml:space="preserve"><value>登录与账号</value></data>
+  <data name="Acc_LogoutBtn" xml:space="preserve"><value>退出登录</value></data>
+  <data name="Acc_LogoutRevokeAllCheck" xml:space="preserve"><value>同时退出所有已登录设备</value></data>
+  <data name="Acc_DeleteAccountBtn" xml:space="preserve"><value>注销账户</value></data>
+  <data name="Acc_RemoveDeviceBtn" xml:space="preserve"><value>移除设备</value></data>
+  <data name="Acc_HistoryEmpty" xml:space="preserve"><value>最近30天内暂无登录记录</value></data>
+  <data name="Acc_OtpSentFmt" xml:space="preserve"><value>验证码已发送至{0}，10分钟内有效</value></data>
+  <data name="Acc_MsgLoginSuccess" xml:space="preserve"><value>账户登录成功</value></data>
+  <data name="Acc_MsgRegisterSuccess" xml:space="preserve"><value>账户注册并登录成功</value></data>
+  <data name="Acc_MsgResetSuccess" xml:space="preserve"><value>密码重置成功，请使用新密码登录</value></data>
+  <data name="Acc_MsgProfileUpdated" xml:space="preserve"><value>个人资料已更新</value></data>
+  <data name="Acc_MsgEmailUpdated" xml:space="preserve"><value>绑定邮箱已成功更换</value></data>
+  <data name="Acc_ErrInvalidEmail" xml:space="preserve"><value>请输入有效的电子邮箱地址</value></data>
+  <data name="Acc_ErrPasswordLength" xml:space="preserve"><value>密码长度需在8至128位之间</value></data>
+  <data name="Acc_ErrPasswordMismatch" xml:space="preserve"><value>两次输入的密码不一致</value></data>
+  <data name="Acc_ErrEnterOtpFirst" xml:space="preserve"><value>请先输入6位邮箱验证码</value></data>
+  <data name="Acc_ErrLocked" xml:space="preserve"><value>该账户当前处于安全锁定状态，请先解锁</value></data>
+  <data name="Acc_ErrInvalidCredentials" xml:space="preserve"><value>邮箱或密码错误</value></data>
+  <data name="Acc_ErrEmailRegistered" xml:space="preserve"><value>该电子邮箱已被注册</value></data>
+  <data name="Acc_ErrAccountNotFound" xml:space="preserve"><value>未找到该邮箱对应的账户</value></data>
+  <data name="Acc_ErrOtpExpired" xml:space="preserve"><value>邮箱验证码已过期或不存在，请重新获取</value></data>
+  <data name="Acc_ErrOtpInvalid" xml:space="preserve"><value>邮箱验证码不正确</value></data>
+  <data name="Acc_ErrOtpAttempts" xml:space="preserve"><value>验证码错误次数过多，请重新获取验证码</value></data>
+  <data name="Acc_ErrOtpCooldown" xml:space="preserve"><value>验证码发送过于频繁，请稍后再试</value></data>
+  <data name="Acc_ErrCaptchaFailed" xml:space="preserve"><value>安全验证未通过或已过期，请重试</value></data>
+  <data name="Acc_ErrGeetestNotConfigured" xml:space="preserve"><value>安全验证服务暂不可用，请稍后再试</value></data>
+  <data name="Acc_ErrSmtpNotConfigured" xml:space="preserve"><value>邮件发送服务暂不可用，请稍后再试</value></data>
+  <data name="Acc_ErrDeviceLimit" xml:space="preserve"><value>单个账户最多同时登录1000台设备，请先移除不常用设备</value></data>
+  <data name="Acc_ErrInvalidAvatar" xml:space="preserve"><value>头像图片无效或超出大小限制</value></data>
+  <data name="Acc_ErrInvalidUsername" xml:space="preserve"><value>请输入有效的用户名称</value></data>
+  <data name="Acc_ErrAuthRequired" xml:space="preserve"><value>登录状态已失效，请重新登录</value></data>
+  <data name="Acc_ErrRateLimited" xml:space="preserve"><value>请求过于频繁，请稍后再试</value></data>
+  <data name="Acc_ErrGeneric" xml:space="preserve"><value>请求处理失败，请稍后重试</value></data>
+  <data name="Acc_StepProgressFmt" xml:space="preserve"><value>步骤{0} / {1}</value></data>
+  <data name="Acc_StepAccount" xml:space="preserve"><value>账户邮箱</value></data>
+  <data name="Acc_StepVerify" xml:space="preserve"><value>邮箱验证</value></data>
+  <data name="Acc_StepPassword" xml:space="preserve"><value>验证密码</value></data>
+  <data name="Acc_StepSetPassword" xml:space="preserve"><value>设置密码</value></data>
+  <data name="Acc_StepNewPassword" xml:space="preserve"><value>设置新密码</value></data>
+  <data name="Acc_WizardNextBtn" xml:space="preserve"><value>下一步</value></data>
+  <data name="Acc_WizardBackBtn" xml:space="preserve"><value>上一步</value></data>
+  <data name="Acc_WizardSendAndNextBtn" xml:space="preserve"><value>发送验证码并继续</value></data>
+  <data name="Acc_WizardResendBtn" xml:space="preserve"><value>重新发送</value></data>
+  <data name="Acc_WizardChangeBtn" xml:space="preserve"><value>修改</value></data>
+  <data name="Acc_WizardCurrentEmail" xml:space="preserve"><value>当前邮箱</value></data>
+  <data name="Acc_WizardNewEmail" xml:space="preserve"><value>目标邮箱</value></data>
+  <data name="Acc_ErrSmtpSendFailed" xml:space="preserve"><value>验证码邮件发送失败，请稍后重试</value></data>
+  <data name="Acc_ErrServiceBusy" xml:space="preserve"><value>云端服务暂不可用，请稍后重试</value></data>
+  <data name="Acc_ErrNetwork" xml:space="preserve"><value>网络连接失败，请检查当前网络状态</value></data>
+  <data name="Conn_TargetOffline" xml:space="preserve"><value>目标设备当前不在线</value></data>
+  <data name="Conn_TargetRemoteDisabled" xml:space="preserve"><value>目标设备已关闭允许远程控制</value></data>
+  <data name="Conn_SelfConnect" xml:space="preserve"><value>不能连接本机自身</value></data>
+  <data name="Conn_RejectedCode" xml:space="preserve"><value>连接被拒绝 - {0}</value></data>
+  <data name="Assist_LoginRequiredHint" xml:space="preserve"><value>请先登录后发起远程控制</value></data>
+  <data name="Assist_GoLoginBtn" xml:space="preserve"><value>前往登录</value></data>
+  <data name="Tab_Devices" xml:space="preserve"><value>设备管理</value></data>
+  <data name="Set_ShowSidebarDevices" xml:space="preserve"><value>在侧边栏显示同账户设备</value></data>
+  <data name="Set_ShowSidebarDevicesDesc" xml:space="preserve"><value>开启后可在左侧导航栏快速访问已登录同一账户的其他设备</value></data>
+  <data name="Set_DevicesSectionTitle" xml:space="preserve"><value>同账户已登录设备</value></data>
+  <data name="Set_DevicesLoginPromptTitle" xml:space="preserve"><value>尚未登录账户</value></data>
+  <data name="Set_DevicesLoginPromptDesc" xml:space="preserve"><value>登录Osmium账户后，可在此管理侧边栏设备显示与远程退出设备</value></data>
+  <data name="Set_DevicesEmpty" xml:space="preserve"><value>当前账户暂无已登录设备记录</value></data>
+  <data name="Set_DeviceThisTag" xml:space="preserve"><value>本机</value></data>
+  <data name="Set_DeviceSidebarToggleLabel" xml:space="preserve"><value>侧边栏显示</value></data>
+  <data name="Set_DeviceSignOutBtn" xml:space="preserve"><value>退出设备</value></data>
+  <data name="Set_DeviceSignOutTitle" xml:space="preserve"><value>确认退出该设备</value></data>
+  <data name="Set_DeviceSignOutBodyFmt" xml:space="preserve"><value>确定要将设备{0}从当前账户中退出登录吗？退出后该设备需重新登录方可访问账户功能。</value></data>
+  <data name="Set_DeviceSignOutSelfBodyFmt" xml:space="preserve"><value>确定要退出当前设备{0}的登录状态吗？</value></data>
+  <data name="Set_DeviceSignOutSuccess" xml:space="preserve"><value>已成功退出该设备</value></data>
+  <data name="Acc_WizardHaveOtpBtn" xml:space="preserve"><value>已有验证码？直接输入</value></data>
+  <data name="Acc_OtpSendCooldownFmt" xml:space="preserve"><value>发送验证码 - {0}s</value></data>
+  <data name="Acc_OtpResendCooldownFmt" xml:space="preserve"><value>重新发送 - {0}s</value></data>
+  <data name="Acc_ModeLoginDesc" xml:space="preserve"><value>使用已有邮箱和密码登录Osmium账户</value></data>
+  <data name="Acc_ModeRegisterDesc" xml:space="preserve"><value>通过邮箱验证创建新的Osmium账户</value></data>
+  <data name="Acc_ModeResetDesc" xml:space="preserve"><value>通过邮箱验证码重设您的账户登录密码</value></data>
+  <data name="Set_DeviceRenameBtn" xml:space="preserve"><value>重命名</value></data>
+  <data name="Set_DeviceRenameTitle" xml:space="preserve"><value>重命名设备</value></data>
+  <data name="Set_DeviceRenameHeader" xml:space="preserve"><value>自定义设备名称</value></data>
+  <data name="Set_DeviceRenameHintFmt" xml:space="preserve"><value>原始设备名 - {0} - 最多24个字符</value></data>
+  <data name="Set_DeviceClearRenameBtn" xml:space="preserve"><value>清除重命名</value></data>
+  <data name="Set_DeviceRenameSuccess" xml:space="preserve"><value>设备名称已更新</value></data>
+  <data name="Set_DeviceRenameCleared" xml:space="preserve"><value>已恢复设备默认名称</value></data>
+  <data name="Host_AlertConnectedTitle" xml:space="preserve"><value>远程控制已连接</value></data>
+  <data name="Host_AlertConnectedBodyFmt" xml:space="preserve"><value>{0}正在远程控制本计算机</value></data>
+  <data name="Session_ClipboardTransferTitle" xml:space="preserve"><value>剪切板与文件传输</value></data>
+  <data name="Session_SharedClipboardHeader" xml:space="preserve"><value>共享剪切板</value></data>
+  <data name="Session_FileTransferHeader" xml:space="preserve"><value>文件双向复制粘贴</value></data>
+  <data name="Session_ToastSharedClipboardOn" xml:space="preserve"><value>已开启共享剪切板</value></data>
+  <data name="Session_ToastSharedClipboardOff" xml:space="preserve"><value>已关闭共享剪切板</value></data>
+  <data name="Session_ToastFileTransferOn" xml:space="preserve"><value>已开启文件传输，可直接复制粘贴文件</value></data>
+  <data name="Session_ToastFileTransferOff" xml:space="preserve"><value>已关闭文件传输</value></data>
+  <data name="Session_ToastHostFileTransferDisabled" xml:space="preserve"><value>被控端已在设置中关闭文件传输权限</value></data>
+  <data name="Session_ToastClipboardTooLargeFmt" xml:space="preserve"><value>剪切板内容超出单次同步上限（{0} MB）</value></data>
+  <data name="Session_FileSendingFmt" xml:space="preserve"><value>正在发送到被控端：{0}（{1}%）</value></data>
+  <data name="Session_FileReceivingFmt" xml:space="preserve"><value>正在从被控端接收：{0}（{1}%）</value></data>
+  <data name="Session_FileSentReadyFmt" xml:space="preserve"><value>已发送{0}个项目到被控端，可直接Ctrl+V粘贴</value></data>
+  <data name="Session_FileReceivedReadyFmt" xml:space="preserve"><value>已从被控端接收{0}个项目，可在本地Ctrl+V粘贴</value></data>
+  <data name="Session_ToastFileTooLargeFmt" xml:space="preserve"><value>文件总大小超出单次传输上限（{0} MB）</value></data>
+  <data name="Session_ToastFileDirectionBlocked" xml:space="preserve"><value>当前文件传输方向设置不允许该方向传输</value></data>
+  <data name="Session_ToastFileTransferFailed" xml:space="preserve"><value>文件传输失败，请重新复制再试</value></data>
+  <data name="Set_SecClipboardTransfer" xml:space="preserve"><value>剪切板与文件传输</value></data>
+  <data name="Set_SharedClipboardDefault" xml:space="preserve"><value>默认开启共享剪切板</value></data>
+  <data name="Set_SharedClipboardDefaultDesc" xml:space="preserve"><value>由主控端单向同步文本与图片到被控端，也可在远控窗口菜单中随时开关</value></data>
+  <data name="Set_SharedClipboardImages" xml:space="preserve"><value>同步剪切板图片</value></data>
+  <data name="Set_SharedClipboardImagesDesc" xml:space="preserve"><value>开启共享剪切板时，除纯文本外同时同步截图与图片</value></data>
+  <data name="Set_SharedClipboardMaxSize" xml:space="preserve"><value>剪切板单次同步大小上限</value></data>
+  <data name="Set_FileTransferDefault" xml:space="preserve"><value>默认开启文件传输</value></data>
+  <data name="Set_FileTransferDefaultDesc" xml:space="preserve"><value>开启后支持主控端与被控端直接复制粘贴文件，也可在远控窗口菜单中随时开关</value></data>
+  <data name="Set_FileTransferDirection" xml:space="preserve"><value>文件传输方向</value></data>
+  <data name="Set_FileDirBidirectional" xml:space="preserve"><value>双向复制粘贴</value></data>
+  <data name="Set_FileDirCtrlToHost" xml:space="preserve"><value>仅主控端 → 被控端</value></data>
+  <data name="Set_FileDirHostToCtrl" xml:space="preserve"><value>仅被控端 → 主控端</value></data>
+  <data name="Set_FileTransferMaxSize" xml:space="preserve"><value>单次文件传输大小上限</value></data>
+  <data name="Set_FileTransferClearCache" xml:space="preserve"><value>清理文件传输临时缓存</value></data>
+  <data name="Set_FileTransferClearCacheDesc" xml:space="preserve"><value>清理复制粘贴文件时在临时目录中缓存的历史中转文件</value></data>
+  <data name="Set_ClearCacheBtn" xml:space="preserve"><value>立即清理</value></data>
+  <data name="Set_FileTransferCacheClearedFmt" xml:space="preserve"><value>已清理文件传输临时缓存，释放{0} MB</value></data>
+  <data name="Set_FileTransferCacheEmpty" xml:space="preserve"><value>当前没有需要清理的文件传输缓存</value></data>
+  <data name="Host_RowAllowFileTransfer" xml:space="preserve"><value>允许主控端使用文件传输</value></data>
+  <data name="Host_RowAllowFileTransferDesc" xml:space="preserve"><value>允许远控连接期间在主控端与本机之间通过复制粘贴传输文件</value></data>
+  <data name="Host_SecAlerts" xml:space="preserve"><value>被控端连接提醒</value></data>
+  <data name="Host_RowNotifyOnConnect" xml:space="preserve"><value>被远控连接时发送Windows系统通知</value></data>
+  <data name="Host_RowNotifyOnConnectDesc" xml:space="preserve"><value>当有远程设备连接控制本机时，在屏幕右下角弹出Windows默认通知提醒</value></data>
+  <data name="Host_RowFlashTaskbarOnConnect" xml:space="preserve"><value>被远控连接时任务栏标签标红提醒</value></data>
+  <data name="Host_RowFlashTaskbarOnConnectDesc" xml:space="preserve"><value>被控连接后任务栏上的Osmium窗口标签常亮红色，手动对焦窗口一次或断开后自动恢复常规</value></data>
+  <data name="Conn_BlockedWhileHost" xml:space="preserve"><value>当前本机正在被远程控制，无法同时远控其他设备</value></data>
+  <data name="Session_RouteRelay" xml:space="preserve"><value>云端中继</value></data>
+  <data name="Conn_ConnectingRelay" xml:space="preserve"><value>正在连接云端中继…</value></data>
+  <data name="Conn_RelayFailed" xml:space="preserve"><value>云端中继连接失败</value></data>
+  <data name="Conn_SwitchingRelay" xml:space="preserve"><value>直连通道不可达，正在自动切换云端中继...</value></data>
+  <data name="Conn_PunchRetryingFmt" xml:space="preserve"><value>直连通道重试中（第{0}/{1}次）...</value></data>
+  <data name="Conn_VerifyingRelay" xml:space="preserve"><value>云端中继通道已建立，正在校验访问凭证...</value></data>
+  <data name="Session_ControlCenter" xml:space="preserve"><value>控制中心</value></data>
+  <data name="Session_MenuDisplay" xml:space="preserve"><value>显示器</value></data>
+  <data name="Session_MenuQuality" xml:space="preserve"><value>画质</value></data>
+  <data name="Session_MenuResolution" xml:space="preserve"><value>分辨率与缩放</value></data>
+  <data name="Session_MenuFps" xml:space="preserve"><value>帧率</value></data>
+  <data name="Session_HdrUnavailableShort" xml:space="preserve"><value>被控端未开启</value></data>
+  <data name="Session_MenuMouse" xml:space="preserve"><value>鼠标与操控</value></data>
+  <data name="Session_MenuAudio" xml:space="preserve"><value>声音</value></data>
+  <data name="Session_MenuTools" xml:space="preserve"><value>工具与驱动</value></data>
+  <data name="Session_MenuMore" xml:space="preserve"><value>更多</value></data>
+  <data name="Session_ViewDebugInfo" xml:space="preserve"><value>查看诊断信息...</value></data>
+  <data name="Session_CopyDebugInfo" xml:space="preserve"><value>复制诊断信息</value></data>
+  <data name="Session_SwitchedDisplayFmt" xml:space="preserve"><value>已切换至显示器{0}</value></data>
+  <data name="Session_PrimaryDisplayTag" xml:space="preserve"><value>主</value></data>
+  <data name="Session_NoDisplays" xml:space="preserve"><value>未检测到显示器</value></data>
+  <data name="Acc_ModeQrLogin" xml:space="preserve"><value>扫码登录</value></data>
+  <data name="Acc_ModeQrLoginDesc" xml:space="preserve"><value>使用手机端Osmium扫描二维码安全登录</value></data>
+  <data name="Acc_QrWaitingScan" xml:space="preserve"><value>请使用手机端Osmium扫码</value></data>
+  <data name="Acc_QrScanned" xml:space="preserve"><value>已扫码，请在手机端完成安全验证</value></data>
+  <data name="Acc_QrAwaitingConfirm" xml:space="preserve"><value>请在手机端确认登录</value></data>
+  <data name="Acc_QrExpired" xml:space="preserve"><value>二维码已失效</value></data>
+  <data name="Acc_QrCancelled" xml:space="preserve"><value>已取消本次扫码登录</value></data>
+  <data name="Acc_QrRefreshBtn" xml:space="preserve"><value>刷新二维码</value></data>
+  <data name="Acc_ErrQrExpired" xml:space="preserve"><value>二维码已过期，请刷新重试</value></data>
+  <data name="Acc_ErrQrInvalid" xml:space="preserve"><value>扫码会话无效，请刷新二维码</value></data>
+  <data name="Acc_ErrQrCooldown" xml:space="preserve"><value>请稍候再确认登录</value></data>
+  <data name="Acc_ErrQrCancelled" xml:space="preserve"><value>扫码登录已取消</value></data>
+  <data name="Acc_HistoryQrTag" xml:space="preserve"><value>扫码</value></data>
+  <data name="Acc_HistoryQrExtTag" xml:space="preserve"><value>外部扫码</value></data>
+  <data name="Host_RowAllowRemotePower" xml:space="preserve"><value>允许同账户设备远程开关机/重启</value></data>
+  <data name="Host_RowAllowRemotePowerDesc" xml:space="preserve"><value>仅允许登录同一账户的设备远程关机、重启或通过网卡唤醒开机，远程开机需在主板BIOS中开启Wake-on-LAN</value></data>
+  <data name="Host_ConfigureWolBtn" xml:space="preserve"><value>配置网卡唤醒</value></data>
+  <data name="Host_ConfigureWolTitle" xml:space="preserve"><value>配置Windows网卡唤醒</value></data>
+  <data name="Host_ConfigureWolConfirm" xml:space="preserve"><value>需要管理员权限开启网卡唤醒功能，并关闭可能影响远程开机的Windows快速启动。完成后请确认主板BIOS中已开启Wake-on-LAN。</value></data>
+  <data name="Host_ConfigureWolSuccess" xml:space="preserve"><value>Windows网卡唤醒配置已完成。请确认主板BIOS中已开启Wake-on-LAN / PCIe设备唤醒，即可通过同账户设备远程开机。</value></data>
+  <data name="Host_ConfigureWolFailed" xml:space="preserve"><value>未能完成自动配置，可能未授予管理员权限或网卡驱动不支持。您也可以在设备管理器中手动为网卡开启“魔术数据包唤醒”。</value></data>
+  <data name="Host_WolStatusReady" xml:space="preserve"><value>网卡唤醒已就绪</value></data>
+  <data name="Host_WolStatusNeedsConfig" xml:space="preserve"><value>网卡唤醒待配置</value></data>
+  <data name="Host_WolNoNicFound" xml:space="preserve"><value>未检测到可用物理网卡</value></data>
+  <data name="Power_DockLabel" xml:space="preserve"><value>远程电源</value></data>
+  <data name="Power_ActionWake" xml:space="preserve"><value>远程开机</value></data>
+  <data name="Power_ActionRestart" xml:space="preserve"><value>远程重启</value></data>
+  <data name="Power_ActionShutdown" xml:space="preserve"><value>远程关机</value></data>
+  <data name="Power_TargetNotEnabledHint" xml:space="preserve"><value>目标电脑未在设置中开启远程电源控制</value></data>
+  <data name="Power_TargetNoMacHint" xml:space="preserve"><value>目标电脑尚未上报可用网卡MAC地址</value></data>
+  <data name="Power_ConfirmRestartTitle" xml:space="preserve"><value>确认远程重启</value></data>
+  <data name="Power_ConfirmRestartBodyFmt" xml:space="preserve"><value>确定要远程重启{0}吗？目标电脑将在约3秒后强制重启，未保存的工作可能会丢失。</value></data>
+  <data name="Power_ConfirmShutdownTitle" xml:space="preserve"><value>确认远程关机</value></data>
+  <data name="Power_ConfirmShutdownBodyFmt" xml:space="preserve"><value>确定要远程关闭{0}吗？目标电脑将在约3秒后强制关机，未保存的工作可能会丢失。</value></data>
+  <data name="Power_WakeAlreadyOnlineFmt" xml:space="preserve"><value>{0}当前已处于在线状态，无需唤醒。</value></data>
+  <data name="Power_WakeSentWithRelayFmt" xml:space="preserve"><value>已向{0}发送远程开机信号（通过本机局域网及{1}台在线设备协助唤醒），请等待15-60秒。</value></data>
+  <data name="Power_WakeSentLanOnlyFmt" xml:space="preserve"><value>已通过本机局域网向{0}发送远程开机信号。若不在同一局域网，需目标局域网内有同账号在线电脑协助唤醒。</value></data>
+  <data name="Power_RestartSentFmt" xml:space="preserve"><value>已向{0}发送远程重启指令，目标电脑将在约{1}秒后重启。</value></data>
+  <data name="Power_ShutdownSentFmt" xml:space="preserve"><value>已向{0}发送远程关机指令，目标电脑将在约{1}秒后关机。</value></data>
+  <data name="Power_ErrDeviceOffline" xml:space="preserve"><value>目标电脑当前离线，无法执行关机或重启操作</value></data>
+  <data name="Power_ErrSelfTarget" xml:space="preserve"><value>无法对当前本机设备发起远程电源操作</value></data>
+  <data name="Power_ErrDisabled" xml:space="preserve"><value>目标电脑未开启远程开关机功能</value></data>
+  <data name="Power_ErrUnsupported" xml:space="preserve"><value>目标设备暂不支持远程开关机，或尚未获取到网卡MAC地址</value></data>
+  <data name="Power_ErrCooldown" xml:space="preserve"><value>电源操作过于频繁，请稍候几秒后再试</value></data>
+  <data name="Set_ServiceAutoStart" xml:space="preserve"><value>注册为系统服务进程</value></data>
+  <data name="Set_ServiceAutoStartDesc" xml:space="preserve"><value>作为Windows系统服务在开机时自动后台运行被控端，无需登录系统桌面即可远程连接、锁屏解锁或配合远程开机使用</value></data>
+  <data name="Set_ServiceAutoStartConfirmTitle" xml:space="preserve"><value>启用系统服务开机自启动</value></data>
+  <data name="Set_ServiceAutoStartConfirmBody" xml:space="preserve"><value>需要管理员权限将Osmium注册为Windows系统服务。开启后电脑开机停留在锁屏界面时即可自动上线并接收远程连接，登录桌面后会自动切换至桌面客户端。</value></data>
+  <data name="Set_ServiceAutoStartEnableBtn" xml:space="preserve"><value>注册并启用</value></data>
+  <data name="Set_ServiceAutoStartFailedTitle" xml:space="preserve"><value>系统服务自启动配置未完成</value></data>
+  <data name="Set_ServiceAutoStartFailedBody" xml:space="preserve"><value>未能完成系统服务注册或更新，请确认已授予管理员权限并重试。</value></data>
+  <data name="Host_RestoreWolBtn" xml:space="preserve"><value>卸载配置</value></data>
+  <data name="Host_RestoreWolTitle" xml:space="preserve"><value>卸载网卡唤醒配置</value></data>
+  <data name="Host_RestoreWolConfirm" xml:space="preserve"><value>需要管理员权限将网卡唤醒及Windows快速启动设置恢复至配置前的原始状态，并关闭远程开关机功能。</value></data>
+  <data name="Host_RestoreWolSuccess" xml:space="preserve"><value>已卸载远程开关机相关系统配置，网卡唤醒与Windows快速启动设置已恢复如初。</value></data>
+  <data name="Host_RestoreWolFailed" xml:space="preserve"><value>未能完成全部系统设置恢复（可能未授予管理员权限）。请重试以管理员身份执行恢复。</value></data>
+  <data name="Host_DisablePowerRestorePrompt" xml:space="preserve"><value>检测到本机曾配置过Windows网卡唤醒与快速启动设置，是否立即将其全部恢复至配置前原始状态？</value></data>
+  <data name="Host_DisablePowerKeepWolBtn" xml:space="preserve"><value>仅关闭开关</value></data>
+  <data name="Acc_WaitHoursMinsFmt" xml:space="preserve"><value>{0}小时{1}分钟</value></data>
+  <data name="Acc_WaitHoursFmt" xml:space="preserve"><value>{0}小时</value></data>
+  <data name="Acc_WaitMinsFmt" xml:space="preserve"><value>{0}分钟</value></data>
+  <data name="Acc_WaitSecsFmt" xml:space="preserve"><value>{0}秒</value></data>
+  <data name="Acc_ErrUsernameCooldown" xml:space="preserve"><value>名称每1小时最多修改一次，请稍后再试</value></data>
+  <data name="Acc_ErrUsernameCooldownFmt" xml:space="preserve"><value>名称每1小时最多修改一次，请在{0}后重试</value></data>
+  <data name="Acc_ErrAvatarCooldown" xml:space="preserve"><value>头像每1小时最多修改一次，请稍后再试</value></data>
+  <data name="Acc_ErrAvatarCooldownFmt" xml:space="preserve"><value>头像每1小时最多修改一次，请在{0}后重试</value></data>
+  <data name="Acc_ErrEmailCooldown" xml:space="preserve"><value>邮箱每24小时最多更换一次，请稍后再试</value></data>
+  <data name="Acc_ErrEmailCooldownFmt" xml:space="preserve"><value>邮箱每24小时最多更换一次，请在{0}后重试</value></data>
+  <data name="Acc_ErrPasswordResetCooldown" xml:space="preserve"><value>密码每24小时最多重置一次，请稍后再试</value></data>
+  <data name="Acc_ErrPasswordResetCooldownFmt" xml:space="preserve"><value>密码每24小时最多重置一次，请在{0}后重试</value></data>
+  <data name="Acc_OAuthSectionTitle" xml:space="preserve"><value>其他登录方式</value></data>
+  <data name="Acc_OAuthGoogleBtn" xml:space="preserve"><value>Google</value></data>
+  <data name="Acc_OAuthQqBtn" xml:space="preserve"><value>QQ</value></data>
+  <data name="Acc_OAuthWechatBtn" xml:space="preserve"><value>微信</value></data>
+  <data name="Acc_OAuthDialogTitleFmt" xml:space="preserve"><value>使用{0}登录</value></data>
+  <data name="Acc_OAuthWaitingDescFmt" xml:space="preserve"><value>请在打开的浏览器中完成{0}登录授权</value></data>
+  <data name="Acc_OAuthBrowserTip" xml:space="preserve"><value>授权完成后将自动登录，请保持此窗口打开</value></data>
+  <data name="Acc_OAuthReopenBrowserBtn" xml:space="preserve"><value>重新打开浏览器</value></data>
+  <data name="Acc_OAuthCancelled" xml:space="preserve"><value>已取消登录</value></data>
+  <data name="Acc_OAuthNeedEmailPwdToast" xml:space="preserve"><value>登录成功，请绑定邮箱并设置登录密码以完善账号安全信息</value></data>
+  <data name="Acc_OAuthNeedPwdToast" xml:space="preserve"><value>登录成功，请设置登录密码以完善账号安全信息</value></data>
+  <data name="Acc_EmailUnbound" xml:space="preserve"><value>未绑定邮箱</value></data>
+  <data name="Acc_AddEmailBtn" xml:space="preserve"><value>绑定邮箱</value></data>
+  <data name="Acc_BindEmailHeader" xml:space="preserve"><value>邮箱地址</value></data>
+  <data name="Acc_MsgEmailAddedNeedPwd" xml:space="preserve"><value>邮箱绑定成功，请继续设置登录密码</value></data>
+  <data name="Acc_ProfileIncompleteTitle" xml:space="preserve"><value>请完善账号安全信息</value></data>
+  <data name="Acc_ProfileIncompleteNoEmailDesc" xml:space="preserve"><value>为了保障账号安全，请先绑定邮箱并设置登录密码。完成后即可使用远程开关机及修改个人资料。</value></data>
+  <data name="Acc_ProfileIncompleteNoPasswordDesc" xml:space="preserve"><value>为了保障账号安全，请先设置登录密码。设置完成后即可使用远程开关机及修改个人资料。</value></data>
+  <data name="Acc_RowSetPassword" xml:space="preserve"><value>登录密码</value></data>
+  <data name="Acc_SetPasswordBtn" xml:space="preserve"><value>设置密码</value></data>
+  <data name="Acc_SetPasswordNeedEmailDesc" xml:space="preserve"><value>请先绑定邮箱以接收验证码</value></data>
+  <data name="Acc_SetPasswordReadyDesc" xml:space="preserve"><value>设置账号登录密码以保障账号与设备安全</value></data>
+  <data name="Acc_SetPasswordStep0Hint" xml:space="preserve"><value>将向您的绑定邮箱发送6位验证码，验证通过后即可设置登录密码。</value></data>
+  <data name="Acc_MsgPasswordSetSuccess" xml:space="preserve"><value>登录密码已设置，账号安全信息已完善</value></data>
+  <data name="Acc_ErrProfileIncomplete" xml:space="preserve"><value>请先绑定邮箱并设置登录密码后再进行此操作</value></data>
+  <data name="Acc_ErrEmailRequired" xml:space="preserve"><value>请先绑定邮箱</value></data>
+  <data name="Acc_ErrPasswordAlreadySet" xml:space="preserve"><value>当前账号已设置登录密码</value></data>
+  <data name="Acc_ErrOAuthInvalidProvider" xml:space="preserve"><value>不支持该登录方式</value></data>
+  <data name="Acc_ErrOAuthExpired" xml:space="preserve"><value>登录授权已超时，请重试</value></data>
+  <data name="Acc_ErrOAuthFailed" xml:space="preserve"><value>登录授权未完成，请重试</value></data>
+  <data name="Acc_ErrOAuthNotConfigured" xml:space="preserve"><value>暂不支持该登录方式，请稍后再试或使用邮箱登录</value></data>
+  <data name="Power_ProfileIncompleteHint" xml:space="preserve"><value>需先绑定邮箱并设置登录密码</value></data>
+  <data name="Acc_AuthServiceUnavailableTitle" xml:space="preserve"><value>无法连接账号服务</value></data>
+  <data name="Acc_AuthServiceUnavailableDesc" xml:space="preserve"><value>当前无法连接到服务器，暂不支持登录，请检查网络后重试。</value></data>
+  <data name="Acc_RetryBtn" xml:space="preserve"><value>重试</value></data>
+  <data name="Acc_OAuthBindingsHeader" xml:space="preserve"><value>第三方平台绑定</value></data>
+  <data name="Acc_OAuthBindingsLoading" xml:space="preserve"><value>正在获取第三方平台绑定状态…</value></data>
+  <data name="Acc_OAuthBindingsLoadFailed" xml:space="preserve"><value>暂未能获取第三方平台绑定状态，请稍后重试</value></data>
+  <data name="Acc_OAuthBoundStatus" xml:space="preserve"><value>已绑定</value></data>
+  <data name="Acc_OAuthUnboundStatus" xml:space="preserve"><value>未绑定</value></data>
+  <data name="Acc_OAuthBindBtn" xml:space="preserve"><value>绑定</value></data>
+  <data name="Acc_OAuthUnbindBtn" xml:space="preserve"><value>解绑</value></data>
+  <data name="Acc_OAuthBindDialogTitleFmt" xml:space="preserve"><value>绑定{0}账号</value></data>
+  <data name="Acc_OAuthBindWaitingDescFmt" xml:space="preserve"><value>请在打开的浏览器中完成{0}账号授权</value></data>
+  <data name="Acc_OAuthBindBrowserTip" xml:space="preserve"><value>授权完成后将自动绑定，请保持此窗口打开</value></data>
+  <data name="Acc_OAuthBindCancelled" xml:space="preserve"><value>已取消绑定</value></data>
+  <data name="Acc_MsgOAuthBoundFmt" xml:space="preserve"><value>已绑定{0}账号，之后可直接使用{0}登录</value></data>
+  <data name="Acc_OAuthUnbindConfirmTitle" xml:space="preserve"><value>解除账号绑定</value></data>
+  <data name="Acc_OAuthUnbindConfirmBodyFmt" xml:space="preserve"><value>确定要解除{0}账号的绑定吗？解除后将无法通过{0}登录当前账号。</value></data>
+  <data name="Acc_MsgOAuthUnboundFmt" xml:space="preserve"><value>已解除{0}账号绑定</value></data>
+  <data name="Acc_ErrOAuthAlreadyBound" xml:space="preserve"><value>该账号已绑定其他Osmium账号</value></data>
+  <data name="Acc_ErrOAuthProviderAlreadyBound" xml:space="preserve"><value>当前账号已绑定该平台</value></data>
+  <data name="Tab_RemotePower" xml:space="preserve"><value>远程开关机</value></data>
+  <data name="Power_SecLocalTitle" xml:space="preserve"><value>本机远程开关机</value></data>
+  <data name="Power_SecEnvTitle" xml:space="preserve"><value>网卡与唤醒环境</value></data>
+  <data name="Power_ProfileWarningDesc" xml:space="preserve"><value>为了保障设备安全，请先绑定邮箱并设置登录密码，完成后即可开启本机远程开关机功能。</value></data>
+  <data name="Power_RowWolConfigTitle" xml:space="preserve"><value>Windows网卡唤醒配置</value></data>
+  <data name="Power_RowNicInfoTitle" xml:space="preserve"><value>已识别物理网卡</value></data>
+  <data name="Power_RowBiosTipTitle" xml:space="preserve"><value>远程开机使用说明</value></data>
+  <data name="Power_RowBiosTipDesc" xml:space="preserve"><value>远程开机需在主板BIOS中开启Wake-on-LAN或PCIe设备唤醒；跨网络唤醒时，目标局域网内需有同账户在线设备协助唤醒。建议在常规中开启系统服务进程开机自启动，以便开机后无需登录桌面即可连接。</value></data>
+  <data name="Acc_TabRemoteHistory" xml:space="preserve"><value>近30天远控记录</value></data>
+  <data name="Acc_RemoteHistoryEmpty" xml:space="preserve"><value>最近30天内暂无远控记录</value></data>
+  <data name="Acc_RemoteRoleSameAccount" xml:space="preserve"><value>同账号</value></data>
+  <data name="Acc_RemoteRoleController" xml:space="preserve"><value>主控</value></data>
+  <data name="Acc_RemoteRoleHost" xml:space="preserve"><value>被控</value></data>
+  <data name="Acc_RemoteViewOnlyTag" xml:space="preserve"><value>仅查看</value></data>
+  <data name="Acc_RemoteInProgress" xml:space="preserve"><value>进行中</value></data>
+  <data name="Acc_DurationMinsSecsFmt" xml:space="preserve"><value>{0}分{1}秒</value></data>
+  <data name="Nav_QuickLaunch" xml:space="preserve"><value>快速启动</value></data>
+  <data name="Host_RowAllowQuickLaunch" xml:space="preserve"><value>允许快速启动程序</value></data>
+  <data name="Host_RowAllowQuickLaunchDesc" xml:space="preserve"><value>开启后，同一账户下的设备可浏览本机目录、添加程序并在启动后自动进入远程控制</value></data>
+  <data name="Host_AlertQuickLaunchTitle" xml:space="preserve"><value>快速启动已触发</value></data>
+  <data name="Host_AlertQuickLaunchLocalBodyFmt" xml:space="preserve"><value>本机已通过快速启动打开{0}</value></data>
+  <data name="Host_AlertQuickLaunchRemoteBodyFmt" xml:space="preserve"><value>{0}已在本计算机快速启动{1}</value></data>
+  <data name="QL_PageTitle" xml:space="preserve"><value>快速启动</value></data>
+  <data name="QL_AddAppBtn" xml:space="preserve"><value>添加程序</value></data>
+  <data name="QL_FilterAllDevices" xml:space="preserve"><value>全部计算机</value></data>
+  <data name="QL_ThisPcTag" xml:space="preserve"><value>本机</value></data>
+  <data name="QL_LoggedOutTitle" xml:space="preserve"><value>请先登录账户</value></data>
+  <data name="QL_LoggedOutDesc" xml:space="preserve"><value>快速启动仅支持同一账户下的在线计算机，登录后即可添加并跨设备同步启动图标。</value></data>
+  <data name="QL_GoLoginBtn" xml:space="preserve"><value>前往登录</value></data>
+  <data name="QL_Loading" xml:space="preserve"><value>正在加载程序列表…</value></data>
+  <data name="QL_EmptyTitle" xml:space="preserve"><value>尚未添加任何程序</value></data>
+  <data name="QL_EmptyDesc" xml:space="preserve"><value>点击上方添加程序，选择已开启快速启动的同账户计算机及程序目录即可添加图标。</value></data>
+  <data name="QL_MenuLaunchRemote" xml:space="preserve"><value>启动并远程控制</value></data>
+  <data name="QL_MenuLaunchLocal" xml:space="preserve"><value>直接在本机启动</value></data>
+  <data name="QL_MenuDelete" xml:space="preserve"><value>删除</value></data>
+  <data name="QL_DeleteTitle" xml:space="preserve"><value>删除快速启动项</value></data>
+  <data name="QL_DeleteConfirmFmt" xml:space="preserve"><value>确定要移除{0}吗？该操作不会删除目标计算机上的程序文件。</value></data>
+  <data name="QL_SelfDevicePrompt" xml:space="preserve"><value>该程序位于当前计算机上，无法对本机发起远程控制。你可以在手机或其他登录同一账户的电脑上点击此图标以远程启动，或选择直接在本机打开。</value></data>
+  <data name="QL_LaunchingTitleFmt" xml:space="preserve"><value>正在启动{0}</value></data>
+  <data name="QL_StageChecking" xml:space="preserve"><value>正在校验目标设备在线状态、权限与程序目录…</value></data>
+  <data name="QL_StageWaitingForeground" xml:space="preserve"><value>校验通过，正在启动程序并等待窗口抵达前台…</value></data>
+  <data name="QL_StageStartingRemote" xml:space="preserve"><value>程序窗口已抵达前台，正在启动远程控制…</value></data>
+  <data name="QL_AddDialogTitle" xml:space="preserve"><value>添加快速启动程序</value></data>
+  <data name="QL_NoEligibleHostDesc" xml:space="preserve"><value>当前没有在线且已开启快速启动功能的同账户计算机。你可以先开启上方允许快速启动程序开关，或在其他电脑的设置中开启。</value></data>
+  <data name="QL_SelectHostLabel" xml:space="preserve"><value>选择目标计算机（仅显示在线且已开启功能的同账户设备）</value></data>
+  <data name="QL_SelectDirLabel" xml:space="preserve"><value>选择计算机上的目录或程序文件</value></data>
+  <data name="QL_PathPlaceholder" xml:space="preserve"><value>输入或浏览程序所在目录及.exe路径</value></data>
+  <data name="QL_DrivesBtn" xml:space="preserve"><value>磁盘列表</value></data>
+  <data name="QL_UpBtn" xml:space="preserve"><value>上一级</value></data>
+  <data name="QL_BrowseBtn" xml:space="preserve"><value>打开</value></data>
+  <data name="QL_ValidateBtn" xml:space="preserve"><value>校验目录</value></data>
+  <data name="QL_SelectExeCandidateLabel" xml:space="preserve"><value>该目录包含多个可执行程序，请选择要启动的程序</value></data>
+  <data name="QL_MultiExeFoundFmt" xml:space="preserve"><value>在该目录中检测到{0}个可执行程序，请在下方选择其中一个以读取图标</value></data>
+  <data name="QL_ValidatingPath" xml:space="preserve"><value>正在校验目录并读取程序图标…</value></data>
+  <data name="QL_ValidateSuccess" xml:space="preserve"><value>校验通过，已自动读取程序图标</value></data>
+  <data name="QL_AppNameLabel" xml:space="preserve"><value>显示名称</value></data>
+  <data name="QL_ConfirmAddBtn" xml:space="preserve"><value>确认添加</value></data>
+  <data name="QL_StepSelectHost" xml:space="preserve"><value>选择计算机</value></data>
+  <data name="QL_StepSelectDir" xml:space="preserve"><value>选择目录</value></data>
+  <data name="QL_StepConfirm" xml:space="preserve"><value>确认添加</value></data>
+  <data name="QL_StepNextBtn" xml:space="preserve"><value>下一步</value></data>
+  <data name="QL_StepBackBtn" xml:space="preserve"><value>返回</value></data>
+  <data name="QL_ErrEnterPath" xml:space="preserve"><value>请先选择或输入目标目录及程序路径</value></data>
+  <data name="QL_ErrLocalHosting" xml:space="preserve"><value>本机当前正在被远程控制，暂时无法发起快速启动</value></data>
+  <data name="QL_ErrNotOwnDevice" xml:space="preserve"><value>目标设备不属于当前登录账户，无法操作</value></data>
+  <data name="QL_ErrDeviceOffline" xml:space="preserve"><value>目标计算机当前离线，无法校验并启动程序</value></data>
+  <data name="QL_ErrDisabled" xml:space="preserve"><value>目标计算机未开启快速启动功能</value></data>
+  <data name="QL_ErrRemoteDisabled" xml:space="preserve"><value>目标计算机未允许远程控制</value></data>
+  <data name="QL_ErrHostBusy" xml:space="preserve"><value>目标计算机当前正在进行其他远程会话，请稍后再试</value></data>
+  <data name="QL_ErrDirNotFound" xml:space="preserve"><value>目标计算机上不存在该目录，请检查路径是否正确</value></data>
+  <data name="QL_ErrBinaryNotFound" xml:space="preserve"><value>目标目录中未找到有效的可执行二进制文件</value></data>
+  <data name="QL_ErrExitedEarly" xml:space="preserve"><value>程序启动后已提前退出，未检测到前台窗口</value></data>
+  <data name="QL_ErrForegroundTimeout" xml:space="preserve"><value>等待程序窗口抵达前台超时，请检查目标计算机状态</value></data>
+  <data name="QL_ErrAccessDenied" xml:space="preserve"><value>无权访问目标计算机上的该目录</value></data>
+  <data name="QL_ErrLimitExceeded" xml:space="preserve"><value>已达到快速启动程序数量上限（最多100个）</value></data>
+  <data name="QL_ErrGeneric" xml:space="preserve"><value>操作未能完成，请检查网络与目标计算机状态后重试</value></data>
+  <data name="Acc_ModeLoginKey" xml:space="preserve"><value>使用登录密钥登录</value></data>
+  <data name="Acc_ModeLoginKeyDesc" xml:space="preserve"><value>输入已创建的登录密钥，无需密码与动态验证快速登录</value></data>
+  <data name="Acc_LoginKeyDialogDesc" xml:space="preserve"><value>请输入您在电脑端或手机端创建的登录密钥</value></data>
+  <data name="Acc_LoginKeyInputLabel" xml:space="preserve"><value>登录密钥</value></data>
+  <data name="Acc_LoginKeyInputPlaceholder" xml:space="preserve"><value>输入osmk_开头的登录密钥</value></data>
+  <data name="Acc_RowTwoFa" xml:space="preserve"><value>两步验证（2FA）</value></data>
+  <data name="Acc_RowTwoFaDesc" xml:space="preserve"><value>使用邮箱密码登录时需额外校验6位动态验证码</value></data>
+  <data name="Acc_TwoFaEnabled" xml:space="preserve"><value>已开启</value></data>
+  <data name="Acc_TwoFaDisabled" xml:space="preserve"><value>未开启</value></data>
+  <data name="Acc_EnableTwoFaBtn" xml:space="preserve"><value>开启2FA</value></data>
+  <data name="Acc_RemoveTwoFaBtn" xml:space="preserve"><value>移除2FA</value></data>
+  <data name="Acc_EnableTwoFaTitle" xml:space="preserve"><value>开启两步验证（2FA）</value></data>
+  <data name="Acc_RemoveTwoFaTitle" xml:space="preserve"><value>移除两步验证（2FA）</value></data>
+  <data name="Acc_TwoFaVerifyPasswordDesc" xml:space="preserve"><value>为保障账号安全，开启2FA前请先验证当前账号密码</value></data>
+  <data name="Acc_RemoveTwoFaDesc" xml:space="preserve"><value>移除2FA前请验证当前账号密码，移除后登录将不再要求动态验证码</value></data>
+  <data name="Acc_TwoFaScanQrDesc" xml:space="preserve"><value>请使用身份验证器扫描下方二维码或手动输入密钥，然后输入生成的6位动态验证码</value></data>
+  <data name="Acc_TwoFaSecretLabel" xml:space="preserve"><value>手动配置密钥</value></data>
+  <data name="Acc_TwoFaLoginTitle" xml:space="preserve"><value>两步验证</value></data>
+  <data name="Acc_TwoFaLoginDesc" xml:space="preserve"><value>该账号已开启两步验证，请输入身份验证器中的6位动态验证码</value></data>
+  <data name="Acc_TwoFaCodeLabel" xml:space="preserve"><value>动态验证码</value></data>
+  <data name="Acc_TwoFaCodePlaceholder" xml:space="preserve"><value>请输入6位数字验证码</value></data>
+  <data name="Acc_TwoFaVerifyBtn" xml:space="preserve"><value>验证并登录</value></data>
+  <data name="Acc_ConfirmEnableBtn" xml:space="preserve"><value>确认开启</value></data>
+  <data name="Acc_CopyBtn" xml:space="preserve"><value>复制</value></data>
+  <data name="Acc_CopiedBtn" xml:space="preserve"><value>已复制</value></data>
+  <data name="Acc_CopyAndCloseBtn" xml:space="preserve"><value>复制并关闭</value></data>
+  <data name="Acc_RemoveBtn" xml:space="preserve"><value>移除</value></data>
+  <data name="Acc_Loading" xml:space="preserve"><value>正在加载…</value></data>
+  <data name="Acc_RowLoginKeys" xml:space="preserve"><value>登录密钥</value></data>
+  <data name="Acc_RowLoginKeysDesc" xml:space="preserve"><value>创建高强度登录密钥，在各端免密快速登录账号</value></data>
+  <data name="Acc_ManageLoginKeysBtn" xml:space="preserve"><value>管理密钥</value></data>
+  <data name="Acc_CreateLoginKeyBtn" xml:space="preserve"><value>创建密钥</value></data>
+  <data name="Acc_LoginKeysEmpty" xml:space="preserve"><value>暂无登录密钥，可点击下方按钮创建</value></data>
+  <data name="Acc_LoginKeyNameLabel" xml:space="preserve"><value>密钥备注名称</value></data>
+  <data name="Acc_LoginKeyNamePlaceholder" xml:space="preserve"><value>例如：常用电脑、备用密钥</value></data>
+  <data name="Acc_LoginKeyDefaultName" xml:space="preserve"><value>登录密钥</value></data>
+  <data name="Acc_LoginKeySendOtpDescFmt" xml:space="preserve"><value>创建登录密钥需验证绑定邮箱（{0}）收到的6位验证码</value></data>
+  <data name="Acc_LoginKeyMetaUsedFmt" xml:space="preserve"><value>创建于{0} - 最近使用{1}</value></data>
+  <data name="Acc_LoginKeyMetaUnusedFmt" xml:space="preserve"><value>创建于{0} - 尚未使用</value></data>
+  <data name="Acc_LoginKeyCreatedTitle" xml:space="preserve"><value>登录密钥已创建</value></data>
+  <data name="Acc_LoginKeyCreatedOnceHint" xml:space="preserve"><value>请立即复制并妥善保存以下登录密钥，关闭此窗口后将无法再次查看完整密钥</value></data>
+  <data name="Acc_MsgTwoFaEnabled" xml:space="preserve"><value>已开启两步验证（2FA）</value></data>
+  <data name="Acc_MsgTwoFaRemoved" xml:space="preserve"><value>已移除两步验证（2FA）</value></data>
+  <data name="Acc_MsgLoginKeyCopied" xml:space="preserve"><value>已复制登录密钥</value></data>
+  <data name="Acc_ErrEnterTwoFaCode" xml:space="preserve"><value>请输入6位数字动态验证码</value></data>
+  <data name="Acc_ErrTwoFaInvalid" xml:space="preserve"><value>动态验证码不正确，请重试</value></data>
+  <data name="Acc_ErrTwoFaExpired" xml:space="preserve"><value>两步验证已超时，请重新登录</value></data>
+  <data name="Acc_ErrTwoFaAlreadyEnabled" xml:space="preserve"><value>该账号已开启两步验证</value></data>
+  <data name="Acc_ErrTwoFaNotEnabled" xml:space="preserve"><value>该账号尚未开启两步验证</value></data>
+  <data name="Acc_ErrLoginKeyInvalid" xml:space="preserve"><value>登录密钥无效或已移除</value></data>
+  <data name="Acc_ErrLoginKeyLimit" xml:space="preserve"><value>登录密钥数量已达上限（最多10个）</value></data>
+  <data name="Acc_ErrVersionUnsupported" xml:space="preserve"><value>当前客户端版本已停用，请更新到最新版本后重试</value></data>
+  <data name="About_RowVersion" xml:space="preserve"><value>软件版本</value></data>
+  <data name="About_RowBuild" xml:space="preserve"><value>构建信息</value></data>
+  <data name="About_RowCheckUpdate" xml:space="preserve"><value>检查更新</value></data>
+  <data name="About_CheckUpdateBtn" xml:space="preserve"><value>检查</value></data>
+  <data name="About_CheckingUpdate" xml:space="preserve"><value>检查中…</value></data>
+  <data name="About_UpdateFound" xml:space="preserve"><value>发现新版本</value></data>
+  <data name="About_UpToDate" xml:space="preserve"><value>已是最新版本</value></data>
+  <data name="About_CheckUpdateFailed" xml:space="preserve"><value>检查失败，请稍后重试</value></data>
+  <data name="About_PlatformsSupported" xml:space="preserve"><value>现已支持</value></data>
+  <data name="About_PlatformsUpcoming" xml:space="preserve"><value>即将支持</value></data>
+  <data name="About_PlatformLinuxLabel" xml:space="preserve"><value>Linux（Ubuntu、Debian等）</value></data>
+  <data name="Acc_RowRecoveryEmail" xml:space="preserve"><value>保密邮箱</value></data>
+  <data name="Acc_RowRecoveryEmailDesc" xml:space="preserve"><value>无法登录时可用于重置密码或登录</value></data>
+  <data name="Acc_RecoveryEmailUnset" xml:space="preserve"><value>未设置</value></data>
+  <data name="Acc_AddRecoveryEmailBtn" xml:space="preserve"><value>添加</value></data>
+  <data name="Acc_ChangeRecoveryEmailBtn" xml:space="preserve"><value>更改</value></data>
+  <data name="Acc_RemoveRecoveryEmailBtn" xml:space="preserve"><value>移除</value></data>
+  <data name="Acc_RecoveryEmailAddTitle" xml:space="preserve"><value>添加保密邮箱</value></data>
+  <data name="Acc_RecoveryEmailChangeTitle" xml:space="preserve"><value>更改保密邮箱</value></data>
+  <data name="Acc_RecoveryEmailRemoveTitle" xml:space="preserve"><value>移除保密邮箱</value></data>
+  <data name="Acc_RecoveryEmailHeader" xml:space="preserve"><value>保密邮箱</value></data>
+  <data name="Acc_RecoveryEmailPlaceholder" xml:space="preserve"><value>输入保密邮箱</value></data>
+  <data name="Acc_ConfirmEmailHeader" xml:space="preserve"><value>确认邮箱</value></data>
+  <data name="Acc_ConfirmCurrentEmailHeader" xml:space="preserve"><value>当前邮箱</value></data>
+  <data name="Acc_ConfirmEmailHintFmt" xml:space="preserve"><value>接收邮箱：{0}</value></data>
+  <data name="Acc_ConfirmPrimaryEmailHintFmt" xml:space="preserve"><value>当前邮箱：{0}</value></data>
+  <data name="Acc_ConfirmEmailPlaceholder" xml:space="preserve"><value>输入完整邮箱</value></data>
+  <data name="Acc_MsgRecoveryEmailUpdated" xml:space="preserve"><value>保密邮箱已更新</value></data>
+  <data name="Acc_MsgRecoveryEmailRemoved" xml:space="preserve"><value>已移除保密邮箱</value></data>
+  <data name="Acc_RecoveryTitle" xml:space="preserve"><value>找回账号</value></data>
+  <data name="Acc_RecoveryStep0Desc" xml:space="preserve"><value>输入账号邮箱或保密邮箱</value></data>
+  <data name="Acc_RecoveryLookupBtn" xml:space="preserve"><value>下一步</value></data>
+  <data name="Acc_RecoveryChannelHeader" xml:space="preserve"><value>验证邮箱</value></data>
+  <data name="Acc_RecoveryChannelPrimaryFmt" xml:space="preserve"><value>主邮箱（{0}）</value></data>
+  <data name="Acc_RecoveryChannelRecoveryFmt" xml:space="preserve"><value>保密邮箱（{0}）</value></data>
+  <data name="Acc_RecoveryActionHeader" xml:space="preserve"><value>验证后操作</value></data>
+  <data name="Acc_RecoveryActionReset" xml:space="preserve"><value>重置密码</value></data>
+  <data name="Acc_RecoveryActionLogin" xml:space="preserve"><value>登录账号</value></data>
+  <data name="Acc_RecoveryConfirmBtn" xml:space="preserve"><value>登录</value></data>
+  <data name="Acc_UnlockChannelHeader" xml:space="preserve"><value>验证邮箱</value></data>
+  <data name="Acc_ErrEmailMismatch" xml:space="preserve"><value>邮箱地址不匹配</value></data>
+  <data name="Acc_ErrRecoveryEmailNotSet" xml:space="preserve"><value>未设置保密邮箱</value></data>
+  <data name="Acc_ErrRecoveryEmailUsed" xml:space="preserve"><value>该邮箱已被使用</value></data>
+  <data name="Acc_ErrRecoveryEmailSameAsPrimary" xml:space="preserve"><value>保密邮箱不能与主邮箱相同</value></data>
+  <data name="Acc_ErrRecoverySessionExpired" xml:space="preserve"><value>验证已过期，请重试</value></data>
+  <data name="Acc_ErrEmailConfirmAttempts" xml:space="preserve"><value>邮箱错误次数过多，请稍后再试</value></data>
+  <data name="Acc_ErrRecoveryEmailCooldown" xml:space="preserve"><value>保密邮箱每24小时仅可修改一次</value></data>
+  <data name="Acc_ErrRecoveryEmailCooldownFmt" xml:space="preserve"><value>请在{0}后再修改保密邮箱</value></data>
+  <data name="Set_HostLockWindowTitle" xml:space="preserve"><value>被控时锁定窗口</value></data>
+  <data name="Set_HostLockWindowDesc" xml:space="preserve"><value>被远程控制时清空主窗口，仅保留远控信息与断开按钮，禁止关闭和最小化</value></data>
+  <data name="RemoteLock_Title" xml:space="preserve"><value>正在被远程控制</value></data>
+  <data name="RemoteLock_ControllerLabel" xml:space="preserve"><value>控制端</value></data>
+  <data name="RemoteLock_ModeLabel" xml:space="preserve"><value>模式</value></data>
+  <data name="RemoteLock_DurationLabel" xml:space="preserve"><value>时长</value></data>
+  <data name="RemoteLock_DisconnectBtn" xml:space="preserve"><value>断开远程连接</value></data>
+  <data name="RemoteLock_ModeFull" xml:space="preserve"><value>完全控制</value></data>
+  <data name="RemoteLock_ModeViewOnly" xml:space="preserve"><value>仅观看</value></data>
+  <data name="Host_RowVirtualDisplay" xml:space="preserve"><value>远控时自动启用超级虚拟主屏</value></data>
+  <data name="Host_RowVirtualDisplayDesc" xml:space="preserve"><value>连接建立后自动挂载独立虚拟显示器并设为主屏，物理显示器全部保持扩展模式与原有排列/缩放不变，断开后自动恢复</value></data>
+  <data name="Host_VddDriverReady" xml:space="preserve"><value>虚拟显示器驱动：已就绪</value></data>
+  <data name="Host_VddDriverMissing" xml:space="preserve"><value>虚拟显示器驱动：未安装</value></data>
+  <data name="Session_VddToggle" xml:space="preserve"><value>超级虚拟主屏（独立扩展主屏）</value></data>
+  <data name="Session_VddDpiMenu" xml:space="preserve"><value>虚拟主屏系统缩放 (DPI)</value></data>
+  <data name="Session_VddOrientationMenu" xml:space="preserve"><value>虚拟主屏方向（横竖屏）</value></data>
+  <data name="Session_VddResolutionMenu" xml:space="preserve"><value>虚拟主屏分辨率</value></data>
+  <data name="Session_VddOrientLandscape" xml:space="preserve"><value>横屏 (0°)</value></data>
+  <data name="Session_VddOrientPortrait" xml:space="preserve"><value>竖屏 (90°)</value></data>
+  <data name="Session_VddOrientLandscapeFlip" xml:space="preserve"><value>横屏翻转 (180°)</value></data>
+  <data name="Session_VddOrientPortraitFlip" xml:space="preserve"><value>竖屏翻转 (270°)</value></data>
+  <data name="Session_NoticeVddActive" xml:space="preserve"><value>超级虚拟主屏已启用，物理屏幕保持扩展排列不变</value></data>
+  <data name="Session_NoticeVddRestored" xml:space="preserve"><value>已关闭虚拟主屏并恢复原有物理多屏拓扑</value></data>
+  <data name="Session_NoticeVddDriverMissing" xml:space="preserve"><value>被控端尚未安装 Osmium IDD 虚拟显示驱动</value></data>
+  <data name="Session_NoticeVddDenied" xml:space="preserve"><value>当前会话为仅观看模式，无法切换虚拟主屏</value></data>
+  <data name="Session_NoticeVddFailed" xml:space="preserve"><value>虚拟主屏配置失败，请检查被控端虚拟显示驱动状态</value></data>
+  <data name="Session_VddResMatchClientFmt" xml:space="preserve"><value>跟随本机屏幕比例 ({0}×{1})</value></data>
+  <data name="Session_VddDpiMatchClientFmt" xml:space="preserve"><value>跟随本机缩放 ({0}%)</value></data>
+  <data name="Session_VddOrientAuto" xml:space="preserve"><value>跟随本机方向（自动旋转）</value></data>
+  <data name="Session_MuteRemoteAudio" xml:space="preserve"><value>静音远程声音</value></data>
+  <data name="Session_NoticeAudioDriverUnavailable" xml:space="preserve"><value>被控端虚拟声卡驱动未就绪，请在控制中心 → 工具 → 安装虚拟驱动</value></data>
+  <data name="Session_FileTransferBtn" xml:space="preserve"><value>文件传输</value></data>
+  <data name="Session_OpenFileTransferPanel" xml:space="preserve"><value>打开文件传输管理器…</value></data>
+  <data name="Set_FileMaxUnlimited" xml:space="preserve"><value>无上限（推荐）</value></data>
+</root>

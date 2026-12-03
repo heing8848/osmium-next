@@ -1,0 +1,71 @@
+;
+; Osmium Virtual Display Driver (IddCx UMDF 2)
+; Signed deployment INF for Windows 10 2004+ and Windows 11 x64
+;
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Display
+ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+CatalogFile = osmium_idd.cat
+DriverVer   = 12/01/2026,1.1.2.0
+PnpLockdown = 1
+
+[DestinationDirs]
+UMDriverCopy = 12,UMDF
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+osmium_idd.dll = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTamd64.10.0...19041
+
+[Standard.NTamd64.10.0...19041]
+%DeviceName% = OsmiumIdd_Install, ROOT\OsmiumVirtualDisplay
+
+[OsmiumIdd_Install.NT]
+CopyFiles = UMDriverCopy
+
+[OsmiumIdd_Install.NT.Hw]
+AddReg = OsmiumIdd_HardwareDeviceSettings
+
+[OsmiumIdd_HardwareDeviceSettings]
+HKR,, "UpperFilters", %REG_MULTI_SZ%, "IndirectKmd"
+
+[OsmiumIdd_Install.NT.Services]
+AddService = WUDFRd,0x000001fa,WUDFRD_ServiceInstall
+
+[WUDFRD_ServiceInstall]
+DisplayName   = %WudfRdDisplayName%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+[OsmiumIdd_Install.NT.Wdf]
+UmdfService              = osmium_idd,OsmiumIdd_UmdfInstall
+UmdfServiceOrder         = osmium_idd
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfFileObjectPolicy     = AllowNullAndUnknownFileObjects
+UmdfMethodNeitherAction  = Copy
+UmdfHostProcessSharing   = ProcessSharingDisabled
+UmdfDirectHardwareAccess = AllowDirectHardwareAccess
+
+[OsmiumIdd_UmdfInstall]
+UmdfLibraryVersion       = 2.15.0
+ServiceBinary            = %12%\UMDF\osmium_idd.dll
+UmdfExtensions           = IddCx0104
+
+[UMDriverCopy]
+osmium_idd.dll
+
+[Strings]
+REG_MULTI_SZ      = 0x00010000
+ManufacturerName  = "Osmium Remote"
+DiskName          = "Osmium Virtual Display Driver Installation Disk"
+WudfRdDisplayName = "Windows Driver Foundation - User-mode Driver Framework Reflector"
+DeviceName        = "Osmium SuperDisplay Virtual Adapter"

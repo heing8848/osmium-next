@@ -1,0 +1,650 @@
+#!/usr/bin/env node
+/**
+ * Osmium Verification Runner (network-verify.mjs)
+ *
+ * Modes:
+ *   node scripts/network-verify.mjs configuration
+ *   node scripts/network-verify.mjs tailscale
+ *   node scripts/network-verify.mjs diagnostics
+ *   node scripts/network-verify.mjs signaling-relay
+ *   node scripts/network-verify.mjs virtual-display
+ *   node scripts/network-verify.mjs all
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const repoRoot = path.resolve(__dirname, '..');
+const buildCacheDir = path.join(repoRoot, 'native', 'bin', 'x64', 'Verify');
+
+const CSC_PATH = 'C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\MSBuild\\Current\\Bin\\Roslyn\\csc.exe';
+const VCVARS64_PATH = 'C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat';
+const DOTNET_EXE = 'C:\\Program Files\\dotnet\\dotnet.exe';
+const NET8_SHARED_ROOT = 'C:\\Program Files\\dotnet\\shared\\Microsoft.NETCore.App';
+
+function findLatestNet8Dir() {
+  const dirs = fs.readdirSync(NET8_SHARED_ROOT)
+    .filter((d) => d.startsWith('8.'))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  if (dirs.length === 0) {
+    throw new Error(`No .NET 8 shared runtime found under ${NET8_SHARED_ROOT}`);
+  }
+  return path.join(NET8_SHARED_ROOT, dirs[dirs.length - 1]);
+}
+
+function newestMtimeMs(paths) {
+  let max = 0;
+  for (const p of paths) {
+    if (fs.existsSync(p)) {
+      const m = fs.statSync(p).mtimeMs;
+      if (m > max) max = m;
+    }
+  }
+  return max;
+}
+
+function runChecked(exe, args, opts = {}) {
+  try {
+    return execFileSync(exe, args, { stdio: 'pipe', encoding: 'utf8', ...opts });
+  } catch (err) {
+    const stdout = err?.stdout ? `\nSTDOUT:\n${err.stdout}` : '';
+    const stderr = err?.stderr ? `\nSTDERR:\n${err.stderr}` : '';
+    throw new Error(`Command failed: ${exe} ${args.join(' ')}${stdout}${stderr}`);
+  }
+}
+
+function ensureManagedVerifyBinary() {
+  fs.mkdirSync(buildCacheDir, { recursive: true });
+  const dllOut = path.join(buildCacheDir, 'ManagedCoreVerify.dll');
+  const runtimeCfg = path.join(buildCacheDir, 'ManagedCoreVerify.runtimeconfig.json');
+
+  const sources = [
+    path.join(repoRoot, 'scripts', 'VerifyManagedCore.cs'),
+    path.join(repoRoot, 'src', 'Osmium.Core', 'Helpers', 'DpapiStorageHelper.cs'),
+    path.join(repoRoot, 'src', 'Osmium.Core', 'Models', 'NetworkSettings.cs'),
+    path.join(repoRoot, 'src', 'Osmium.Core', 'Network', 'ConnectionDiagnostics.cs'),
+    path.join(repoRoot, 'src', 'Osmium.Core', 'Interop', 'NativeMethods.cs'),
+  ];
+
+  const net8Dir = findLatestNet8Dir();
+  const net8Version = path.basename(net8Dir);
+
+  if (!fs.existsSync(dllOut) || fs.statSync(dllOut).mtimeMs < newestMtimeMs(sources)) {
+    // Reference all managed System.*/Microsoft.*/mscorlib/netstandard facades from .NET 8 shared framework
+    const refs = fs.readdirSync(net8Dir)
+      .filter((f) => f.endsWith('.dll') && !f.endsWith('.Native.dll') && (
+        f.startsWith('System.') ||
+        f.startsWith('Microsoft.Win32.') ||
+        f === 'mscorlib.dll' ||
+        f === 'netstandard.dll'
+      ))
+      .map((f) => `/r:${path.join(net8Dir, f)}`);
+
+    const globalUsings = path.join(buildCacheDir, 'GlobalUsings.g.cs');
+    fs.writeFileSync(
+      globalUsings,
+      'global using System;\nglobal using System.Collections.Generic;\nglobal using System.IO;\nglobal using System.Linq;\nglobal using System.Threading;\nglobal using System.Threading.Tasks;\n',
+      'utf8',
+    );
+
+    const rspPath = path.join(buildCacheDir, 'csc.rsp');
+    const rspLines = [
+      '/nologo',
+      '/nostdlib+',
+      '/target:exe',
+      '/langversion:latest',
+      '/nullable:enable',
+      '/unsafe+',
+      `/out:"${dllOut}"`,
+      ...refs.map((r) => `/r:"${r.slice(3)}"`),
+      ...sources.map((s) => `"${s}"`),
+      `"${globalUsings}"`,
+    ];
+    fs.writeFileSync(rspPath, rspLines.join('\r\n'), 'utf8');
+    runChecked(CSC_PATH, ['/noconfig', `@${rspPath}`]);
+  }
+
+  fs.writeFileSync(
+    runtimeCfg,
+    JSON.stringify(
+      {
+        runtimeOptions: {
+          tfm: 'net8.0',
+          framework: {
+            name: 'Microsoft.NETCore.App',
+            version: net8Version,
+          },
+        },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+
+  return dllOut;
+}
+
+function runManagedVerify(mode) {
+  const dll = ensureManagedVerifyBinary();
+  const out = runChecked(DOTNET_EXE, [dll, mode]);
+  process.stdout.write(out);
+}
+
+function ensureNativeVerifyBinary() {
+  fs.mkdirSync(buildCacheDir, { recursive: true });
+  const releaseBinDir = path.join(repoRoot, 'native', 'bin', 'x64', 'Release');
+  const engineDll = path.join(releaseBinDir, 'OsmiumEngine.dll');
+  const engineLib = path.join(repoRoot, 'native', 'lib', 'x64', 'Release', 'OsmiumEngine.lib');
+  if (!fs.existsSync(engineDll) || !fs.existsSync(engineLib)) {
+    throw new Error(`OsmiumEngine.dll / OsmiumEngine.lib not built yet at ${releaseBinDir}`);
+  }
+
+  const exeOut = path.join(releaseBinDir, 'NativeVerificationTests.exe');
+  const sources = [
+    path.join(repoRoot, 'native', 'osmium-engine', 'tests', 'NativeVerificationTests.cpp'),
+    path.join(repoRoot, 'native', 'osmium-engine', 'src', 'VirtualDisplayManager.cpp'),
+    path.join(repoRoot, 'native', 'osmium-engine', 'src', 'VirtualDisplayManager.h'),
+    path.join(repoRoot, 'native', 'osmium-engine', 'include', 'OsmiumNative.h'),
+    path.join(repoRoot, 'native', 'osmium-engine', 'include', 'OsmiumProtocol.h'),
+    engineDll,
+  ];
+
+  if (!fs.existsSync(exeOut) || fs.statSync(exeOut).mtimeMs < newestMtimeMs(sources)) {
+    const testCpp = path.join(repoRoot, 'native', 'osmium-engine', 'tests', 'NativeVerificationTests.cpp');
+    const vddCpp = path.join(repoRoot, 'native', 'osmium-engine', 'src', 'VirtualDisplayManager.cpp');
+    const drvCpp = path.join(repoRoot, 'native', 'osmium-engine', 'src', 'DriverSetupHelper.cpp');
+    const inc1 = path.join(repoRoot, 'native', 'osmium-engine', 'include');
+    const inc2 = path.join(repoRoot, 'native', 'osmium-engine', 'src');
+    const objDir = buildCacheDir + '\\';
+
+    const batPath = path.join(buildCacheDir, 'build_native_verify.cmd');
+    const batLines = [
+      '@echo off',
+      `cd /d "${buildCacheDir}"`,
+      `call "${VCVARS64_PATH}" >nul`,
+      'if errorlevel 1 exit /b %errorlevel%',
+      `cl.exe /nologo /std:c++20 /EHsc /MT /O2 /utf-8 /I"${inc1}" /I"${inc2}" "${testCpp}" "${vddCpp}" "${drvCpp}" /Fe"${exeOut}" /link "${engineLib}" user32.lib gdi32.lib setupapi.lib newdev.lib cfgmgr32.lib advapi32.lib shell32.lib shlwapi.lib`,
+    ];
+    fs.writeFileSync(batPath, batLines.join('\r\n') + '\r\n', 'utf8');
+    runChecked('cmd.exe', ['/d', '/c', batPath], {
+      env: {
+        ...process.env,
+        PATH: 'C:\\Windows\\System32;C:\\Windows;C:\\Windows\\System32\\Wbem',
+      },
+    });
+  }
+
+  return exeOut;
+}
+
+function runNativeVerify(mode) {
+  const exe = ensureNativeVerifyBinary();
+  const out = runChecked(exe, [mode], {
+    cwd: path.dirname(exe),
+  });
+  process.stdout.write(out);
+}
+
+function verifyCrossPlatformSourceInvariants(mode) {
+  const winTransport = fs.readFileSync(
+    path.join(repoRoot, 'native', 'osmium-engine', 'src', 'OsmiumTransport.cpp'),
+    'utf8',
+  );
+  const androidTransport = fs.readFileSync(
+    path.join(repoRoot, 'mobile', 'android', 'app', 'src', 'main', 'cpp', 'MobileTransport.cpp'),
+    'utf8',
+  );
+  const flutterSettings = fs.readFileSync(
+    path.join(repoRoot, 'mobile', 'lib', 'core', 'models', 'osmium_settings.dart'),
+    'utf8',
+  );
+  const flutterSecure = fs.readFileSync(
+    path.join(repoRoot, 'mobile', 'lib', 'services', 'storage', 'secure_storage_service.dart'),
+    'utf8',
+  );
+
+  if (mode === 'all' || mode === 'tailscale') {
+    if (!winTransport.includes('"ts4"') || !androidTransport.includes('"ts4"')) {
+      throw new Error('Missing ts4 candidate support in Windows or Android native transport');
+    }
+    for (const cellularPrefix of ['rmnet', 'ccmni', 'clat']) {
+      if (!androidTransport.includes(cellularPrefix)) {
+        throw new Error(`Android MobileTransport missing cellular CGNAT exclusion for ${cellularPrefix}`);
+      }
+    }
+    console.log('[PASS] Cross-platform Tailscale invariants (Windows + Android ts4 tier-0 + cellular CGNAT exclusion)');
+  }
+
+  if (mode === 'all' || mode === 'configuration') {
+    const toJsonSlice = flutterSettings.slice(
+      flutterSettings.indexOf('Map<String, dynamic> toJson()'),
+      flutterSettings.indexOf('factory OsmiumSettings.fromJson'),
+    );
+    if (toJsonSlice.includes("'turnPassword'")) {
+      throw new Error('Flutter OsmiumSettings.toJson() must not persist plaintext turnPassword');
+    }
+    if (!flutterSecure.includes('osmium_turn_password_v1')) {
+      throw new Error('Flutter SecureStorageService missing encrypted TURN password storage key');
+    }
+    if (!fs.existsSync(path.join(repoRoot, 'scripts', 'coturn.conf.example'))) {
+      throw new Error('Missing scripts/coturn.conf.example deployment template');
+    }
+    console.log('[PASS] Flutter SecureStorage TURN credential isolation & coturn config template');
+  }
+
+  if (mode === 'all' || mode === 'virtual-display') {
+    const iddInf = path.join(repoRoot, 'native', 'drivers', 'osmium_idd', 'osmium_idd.inf');
+    const iddCpp = path.join(repoRoot, 'native', 'drivers', 'osmium_idd', 'Driver.cpp');
+    if (!fs.existsSync(iddInf) || !fs.existsSync(iddCpp)) {
+      throw new Error('Missing Osmium IDD virtual display driver sources');
+    }
+    console.log('[PASS] Osmium IDD virtual display driver INF & UMDF2 IddCx sources verified');
+  }
+}
+
+// Minimal zero-dependency RFC6455 WebSocket client for testing selfhost-signaling-server.mjs
+class MiniWsClient {
+  constructor(socket) {
+    this.socket = socket;
+    this.buffer = Buffer.alloc(0);
+    this.messages = [];
+    this.waiters = [];
+    this.closed = false;
+
+    socket.on('data', (chunk) => {
+      this.buffer = Buffer.concat([this.buffer, chunk]);
+      this._drainFrames();
+    });
+    socket.on('close', () => {
+      this.closed = true;
+      for (const w of this.waiters.splice(0)) {
+        w.reject(new Error('WebSocket closed'));
+      }
+    });
+  }
+
+  static connect(urlStr) {
+    const u = new URL(urlStr);
+    const port = Number(u.port || 80);
+    const host = u.hostname;
+    const reqPath = (u.pathname || '/') + (u.search || '');
+    const key = crypto.randomBytes(16).toString('base64');
+
+    return new Promise((resolve, reject) => {
+      const sock = net.createConnection({ host, port }, () => {
+        sock.write(
+          `GET ${reqPath} HTTP/1.1\r\n` +
+          `Host: ${host}:${port}\r\n` +
+          `Upgrade: websocket\r\n` +
+          `Connection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: ${key}\r\n` +
+          `Sec-WebSocket-Version: 13\r\n\r\n`,
+        );
+      });
+      sock.once('error', reject);
+
+      let headerBuf = Buffer.alloc(0);
+      const onData = (chunk) => {
+        headerBuf = Buffer.concat([headerBuf, chunk]);
+        const idx = headerBuf.indexOf('\r\n\r\n');
+        if (idx === -1) return;
+        sock.removeListener('data', onData);
+        const statusLine = headerBuf.subarray(0, idx).toString('utf8').split('\r\n')[0];
+        if (!statusLine.includes('101')) {
+          sock.destroy();
+          reject(new Error(`Unexpected WS handshake response: ${statusLine}`));
+          return;
+        }
+        const client = new MiniWsClient(sock);
+        const leftover = headerBuf.subarray(idx + 4);
+        if (leftover.length > 0) {
+          client.buffer = Buffer.concat([client.buffer, leftover]);
+          client._drainFrames();
+        }
+        resolve(client);
+      };
+      sock.on('data', onData);
+    });
+  }
+
+  _drainFrames() {
+    while (this.buffer.length >= 2) {
+      const b0 = this.buffer[0];
+      const b1 = this.buffer[1];
+      const opcode = b0 & 0x0f;
+      const masked = (b1 & 0x80) !== 0;
+      let len = b1 & 0x7f;
+      let offset = 2;
+      if (len === 126) {
+        if (this.buffer.length < 4) return;
+        len = this.buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (len === 127) {
+        if (this.buffer.length < 10) return;
+        len = Number(this.buffer.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskLen = masked ? 4 : 0;
+      if (this.buffer.length < offset + maskLen + len) return;
+      let payload = Buffer.from(this.buffer.subarray(offset + maskLen, offset + maskLen + len));
+      if (masked) {
+        const mask = this.buffer.subarray(offset, offset + 4);
+        for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+      }
+      this.buffer = this.buffer.subarray(offset + maskLen + len);
+
+      if (opcode === 0x8) {
+        this.socket.end();
+        return;
+      }
+      if (opcode === 0x9) {
+        this._sendFrame(0x0a, payload);
+        continue;
+      }
+      const item = opcode === 0x1
+        ? { isBinary: false, json: JSON.parse(payload.toString('utf8')) }
+        : { isBinary: true, bytes: payload };
+      const idx = this.waiters.findIndex((w) => w.predicate(item));
+      if (idx >= 0) {
+        const [w] = this.waiters.splice(idx, 1);
+        clearTimeout(w.timer);
+        w.resolve(item);
+      } else {
+        this.messages.push(item);
+      }
+    }
+  }
+
+  _sendFrame(opcode, payloadBuf) {
+    const mask = crypto.randomBytes(4);
+    const len = payloadBuf.length;
+    let hdr;
+    if (len < 126) {
+      hdr = Buffer.alloc(6);
+      hdr[0] = 0x80 | opcode;
+      hdr[1] = 0x80 | len;
+      mask.copy(hdr, 2);
+    } else {
+      hdr = Buffer.alloc(8);
+      hdr[0] = 0x80 | opcode;
+      hdr[1] = 0x80 | 126;
+      hdr.writeUInt16BE(len, 2);
+      mask.copy(hdr, 4);
+    }
+    const maskedPayload = Buffer.alloc(len);
+    for (let i = 0; i < len; i++) maskedPayload[i] = payloadBuf[i] ^ mask[i & 3];
+    this.socket.write(Buffer.concat([hdr, maskedPayload]));
+  }
+
+  sendJson(obj) {
+    this._sendFrame(0x01, Buffer.from(JSON.stringify(obj), 'utf8'));
+  }
+
+  sendBinary(buf) {
+    this._sendFrame(0x02, buf);
+  }
+
+  nextMatch(predicate, timeoutMs = 4000) {
+    const existingIdx = this.messages.findIndex(predicate);
+    if (existingIdx >= 0) {
+      return Promise.resolve(this.messages.splice(existingIdx, 1)[0]);
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const i = this.waiters.findIndex((w) => w.resolve === resolve);
+        if (i >= 0) this.waiters.splice(i, 1);
+        reject(new Error('Timed out waiting for WebSocket frame'));
+      }, timeoutMs);
+      this.waiters.push({ predicate, resolve, reject, timer });
+    });
+  }
+
+  close() {
+    try {
+      this.socket.destroy();
+    } catch {}
+  }
+}
+
+async function runSignalingAndRelayEndToEndTest() {
+  const serverScript = path.join(repoRoot, 'scripts', 'selfhost-signaling-server.mjs');
+  const child = spawn(
+    process.execPath,
+    [
+      serverScript,
+      '--host', '127.0.0.1',
+      '--port', '0',
+      '--stun-host', 'stun.cn.example.com',
+      '--stun-port', '3478',
+    ],
+    {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+
+  let port = 0;
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Signaling server startup timeout')), 5000);
+    let output = '';
+    child.stdout.on('data', (chunk) => {
+      output += chunk.toString('utf8');
+      const m = output.match(/127\.0\.0\.1:(\d+)/);
+      if (m) {
+        port = Number(m[1]);
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Signaling server exited early (${code}): ${output}`));
+    });
+  });
+
+  let hostWs;
+  let clientWs;
+  let hostRelayWs;
+  let clientRelayWs;
+  try {
+    const baseUrl = `ws://127.0.0.1:${port}`;
+    hostWs = await MiniWsClient.connect(baseUrl);
+    clientWs = await MiniWsClient.connect(baseUrl);
+
+    // 1. Unauthenticated Mainland self-hosted registration (no cloud ltoken required)
+    hostWs.sendJson({
+      type: 'register',
+      deviceId: '123456789',
+      deviceSecret: 'host_secret_1234567890abcdef',
+      deviceName: 'Windows-4Screen-Host',
+      allowRemote: true,
+      clientVersion: '1.3.0',
+      osVersion: 'Windows 11',
+      ltoken: '',
+    });
+    clientWs.sendJson({
+      type: 'register',
+      deviceId: '987654321',
+      deviceSecret: 'client_secret_1234567890abcdef',
+      deviceName: 'Android-Controller',
+      allowRemote: false,
+      clientVersion: '1.3.0',
+      osVersion: 'Android',
+      ltoken: '',
+    });
+
+    const hostReg = (await hostWs.nextMatch((m) => !m.isBinary && m.json.type === 'registered')).json;
+    const clientReg = (await clientWs.nextMatch((m) => !m.isBinary && m.json.type === 'registered')).json;
+    if (hostReg.stunHost !== 'stun.cn.example.com' || clientReg.stunPort !== 3478) {
+      throw new Error('Custom STUN host/port not advertised by self-hosted signaling server');
+    }
+
+    // 2. Connect request -> challenge -> auth -> version -> bridge_candidates -> bridge_ready
+    const sid = 'A1B2C3D4E5F60718293A4B5C6D7E8F90';
+    clientWs.sendJson({
+      type: 'connect_request',
+      sessionId: sid,
+      targetDeviceId: '123456789',
+      clientPublicKey: 'PUBKEY_CLIENT_BASE64',
+      enableEncryption: true,
+      ltoken: '',
+      sameAccountConnect: false,
+      viewOnly: false,
+    });
+
+    const hostIncoming = (await hostWs.nextMatch((m) => !m.isBinary && m.json.type === 'connect_request')).json;
+    if (hostIncoming.sessionId !== sid) throw new Error('Host did not receive connect_request');
+
+    hostWs.sendJson({
+      type: 'connect_challenge',
+      sessionId: sid,
+      targetDeviceId: '987654321',
+      hostName: 'Windows-4Screen-Host',
+      hostPublicKey: 'PUBKEY_HOST_BASE64',
+      hostChallengeNonce: 'NONCE_BASE64',
+      enableEncryption: true,
+    });
+    await clientWs.nextMatch((m) => !m.isBinary && m.json.type === 'connect_challenge');
+
+    clientWs.sendJson({
+      type: 'connect_auth',
+      sessionId: sid,
+      targetDeviceId: '123456789',
+      authTag: 'HMAC_AUTH_TAG_BASE64',
+    });
+    await hostWs.nextMatch((m) => !m.isBinary && m.json.type === 'connect_auth');
+
+    hostWs.sendJson({
+      type: 'connect_auth_verified',
+      sessionId: sid,
+      targetDeviceId: '987654321',
+    });
+    await clientWs.nextMatch((m) => !m.isBinary && m.json.type === 'connect_auth_verified');
+
+    // Version negotiation (exact wire type sent by Windows & Android clients)
+    hostWs.sendJson({ type: 'session_version_report', sessionId: sid, version: '1.3.0' });
+    clientWs.sendJson({ type: 'session_version_report', sessionId: sid, version: '1.3.0' });
+    const verHost = (await hostWs.nextMatch((m) => !m.isBinary && m.json.type === 'version_check_result')).json;
+    const verClient = (await clientWs.nextMatch((m) => !m.isBinary && m.json.type === 'version_check_result')).json;
+    if (!verHost.compatible || !verClient.compatible) {
+      throw new Error('Version negotiation failed on self-hosted signaling server');
+    }
+
+    // Candidate exchange (with Tailscale ts4 + WebRTC SDP offer/answer passthrough check)
+    hostWs.sendJson({
+      type: 'bridge_candidates',
+      sessionId: sid,
+      transportCaps: ['kcp-v1', 'audio-sep-v2'],
+      candidates: [{ ip: '100.88.10.1', port: 51000, type: 'ts4' }],
+      audioCandidates: [],
+    });
+    clientWs.sendJson({
+      type: 'bridge_candidates',
+      sessionId: sid,
+      transportCaps: ['kcp-v1', 'audio-sep-v2'],
+      candidates: [{ ip: '100.88.10.2', port: 52000, type: 'ts4' }],
+      audioCandidates: [],
+    });
+
+    const hostBridge = (await hostWs.nextMatch((m) => !m.isBinary && m.json.type === 'bridge_ready')).json;
+    const clientBridge = (await clientWs.nextMatch((m) => !m.isBinary && m.json.type === 'bridge_ready')).json;
+    if (!hostBridge.relayToken || hostBridge.relayToken !== clientBridge.relayToken) {
+      throw new Error('Relay token mismatch in bridge_ready');
+    }
+
+    // WebRTC TURN SDP signaling passthrough check
+    clientWs.sendJson({
+      type: 'webrtc_offer',
+      sessionId: sid,
+      targetDeviceId: '123456789',
+      sdp: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n',
+    });
+    const offerAtHost = (await hostWs.nextMatch((m) => !m.isBinary && m.json.type === 'webrtc_offer')).json;
+    if (!offerAtHost.sdp.startsWith('v=0')) {
+      throw new Error('webrtc_offer SDP was not forwarded to host');
+    }
+
+    // 3. Connect both peers to /relay and verify binary frame forwarding
+    const token = encodeURIComponent(clientBridge.relayToken);
+    hostRelayWs = await MiniWsClient.connect(
+      `${baseUrl}/relay?sessionId=${sid}&role=host&token=${token}&flow=1`,
+    );
+    clientRelayWs = await MiniWsClient.connect(
+      `${baseUrl}/relay?sessionId=${sid}&role=client&token=${token}&flow=1`,
+    );
+
+    await hostRelayWs.nextMatch((m) => !m.isBinary && m.json.type === 'relay_peer_ready');
+    await clientRelayWs.nextMatch((m) => !m.isBinary && m.json.type === 'relay_peer_ready');
+
+    const samplePayload = Buffer.from([0x04, 0x00, 0xde, 0xad, 0xbe, 0xef, 0x42, 0x99]);
+    hostRelayWs.sendBinary(samplePayload);
+    const relayedToClient = await clientRelayWs.nextMatch((m) => m.isBinary);
+    if (!relayedToClient.bytes.equals(samplePayload)) {
+      throw new Error('Binary media batch corrupted across /relay');
+    }
+    clientRelayWs.sendJson({ type: 'relay_ack', bytes: relayedToClient.bytes.length });
+
+    console.log('[PASS] Self-hosted Signaling + WebRTC SDP passthrough + /relay binary forwarding E2E');
+  } finally {
+    hostRelayWs?.close();
+    clientRelayWs?.close();
+    hostWs?.close();
+    clientWs?.close();
+    child.kill();
+  }
+}
+
+async function main() {
+  const mode = (process.argv[2] || 'all').trim().toLowerCase();
+  const validModes = new Set([
+    'all',
+    'configuration',
+    'tailscale',
+    'diagnostics',
+    'signaling-relay',
+    'virtual-display',
+  ]);
+  if (!validModes.has(mode)) {
+    console.error(`Unknown mode '${mode}'. Expected one of: ${[...validModes].join(', ')}`);
+    process.exit(2);
+  }
+
+  if (mode === 'all' || mode === 'configuration') {
+    runManagedVerify('configuration');
+    verifyCrossPlatformSourceInvariants('configuration');
+    console.log('configuration verification passed');
+  }
+  if (mode === 'all' || mode === 'tailscale') {
+    runManagedVerify('tailscale');
+    verifyCrossPlatformSourceInvariants('tailscale');
+    runNativeVerify('tailscale');
+    console.log('tailscale verification passed');
+  }
+  if (mode === 'all' || mode === 'diagnostics') {
+    runManagedVerify('diagnostics');
+    console.log('diagnostics verification passed');
+  }
+  if (mode === 'all' || mode === 'virtual-display') {
+    runManagedVerify('virtual-display');
+    runNativeVerify('virtual-display');
+    verifyCrossPlatformSourceInvariants('virtual-display');
+    console.log('virtual-display verification passed');
+  }
+  if (mode === 'all' || mode === 'signaling-relay') {
+    await runSignalingAndRelayEndToEndTest();
+    console.log('signaling-relay verification passed');
+  }
+
+  console.log(`NETWORK VERIFY OK (${mode})`);
+}
+
+main().catch((err) => {
+  console.error('[FAIL]', err?.stack || err?.message || err);
+  process.exit(1);
+});

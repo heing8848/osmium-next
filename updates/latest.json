@@ -1,0 +1,15 @@
+{
+  "version": "next-1.10",
+  "buildNumber": 20,
+  "releasedAt": "2026-12-03",
+  "notes": "Osmium next-1.10 更新内容：\n1. 彻底修复 USB/IP 虚拟声卡与虚拟麦克风无声根因：移除被 usbip2_ude.sys 内核拦截的 altSetting 门控，并打通主传输音频降级通道与 SDL3 音频流绑定，实机验证电脑↔电脑、手机↔电脑双向声音与麦克风完全恢复。\n2. 全面升级文件传输稳定性与生态体验：根治多通道传输中途卡死（消除双层 ARQ 重传风暴与 KCP 突发拥塞），Android 端支持点击已接收文件直接调用系统应用打开，新增系统分享面板 AirDrop 式单/多文件直发电脑，Windows 端新增资源管理器右键“通过 Osmium 发送到设备”及可配置默认接收目录。\n3. 升级双向实时剪贴板同步（文本与图片，PC↔PC、手机↔PC 均自动同步且防回环），设备预览卡右上角新增连接方式标签（LAN / Tailscale / IPv6 / P2P / 中继），桌面端连接默认全屏且被控端自动最小化。\n4. 手机端全新升级：新增游戏场景及 UU 远程风格多点触控 WASD 摇杆与悬浮虚拟按键编辑器、用户自定义组合键、大幅精简的悬浮球快捷面板。",
+  "windows": {
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.10/Osmium-next-1.10-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.10/Osmium-next-1.10-Windows-Setup.exe"
+  },
+  "android": {
+    "versionCode": 20,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.10/Osmium-next-1.10-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.10/Osmium-next-1.10-Android.apk"
+  }
+}

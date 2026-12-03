@@ -1,0 +1,826 @@
+<Window
+    x:Class="Osmium.App.Views.RemoteSessionWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Osmium.App.Controls"
+    Title="Osmium">
+
+    <controls:CursorLockGrid x:Name="RootSessionGrid">
+        <Grid.RowDefinitions>
+            <RowDefinition x:Name="TopBarRow" Height="46" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Grid x:Name="VideoStageGrid"
+              Grid.Row="1"
+              Background="#0B0D12"
+              AllowDrop="True"
+              DragOver="VideoStageGrid_DragOver"
+              Drop="VideoStageGrid_Drop">
+
+            <SwapChainPanel x:Name="VideoSwapChainPanel"
+                            HorizontalAlignment="Stretch"
+                            VerticalAlignment="Stretch"
+                            IsHitTestVisible="False" />
+
+            <controls:CursorLockGrid x:Name="VideoInputSurface"
+                                     Background="#01000000"
+                                     ManipulationMode="None"
+                                     IsTabStop="True"
+                                     UseSystemFocusVisuals="False"
+                                     PointerEntered="VideoInputSurface_PointerEntered"
+                                     PointerPressed="VideoInputSurface_PointerPressed"
+                                     PointerReleased="VideoInputSurface_PointerReleased"
+                                     PointerMoved="VideoInputSurface_PointerMoved"
+                                     PointerWheelChanged="VideoInputSurface_PointerWheelChanged"
+                                     PointerExited="VideoInputSurface_PointerExited" />
+
+            <Border x:Name="WaitingVideoOverlay"
+                    Background="#CC0B0D12"
+                    IsHitTestVisible="False">
+                <StackPanel HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Spacing="14">
+                    <ProgressRing x:Name="WaitingProgressRing" IsActive="True" Width="34" Height="34"
+                                  HorizontalAlignment="Center" />
+                    <TextBlock x:Name="WaitingVideoText"
+                               Foreground="#E6EDF7"
+                               FontSize="14"
+                               FontWeight="SemiBold"
+                               HorizontalAlignment="Center" />
+                </StackPanel>
+            </Border>
+
+
+            <Border x:Name="TopToastBanner"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Top"
+                    Margin="0,14,0,0"
+                    Padding="14,7"
+                    CornerRadius="18"
+                    Background="#E0141821"
+                    BorderBrush="#33FFFFFF"
+                    BorderThickness="1"
+                    Opacity="0"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="TopToastTranslate" Y="-72" />
+                </Border.RenderTransform>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon FontFamily="{StaticResource FluentIconsFont}"
+                              Glyph="&#xE48D;"
+                              FontSize="15"
+                              Foreground="#60CDFF" />
+                    <TextBlock x:Name="TopToastText"
+                               Foreground="#F3F7FC"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+            </Border>
+
+
+            <Border x:Name="OsdOverlayBorder"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Margin="0,0,14,14"
+                    Padding="12,10"
+                    MinWidth="292"
+                    MaxWidth="380"
+                    CornerRadius="12"
+                    Background="#D60D121C"
+                    BorderBrush="#36FFFFFF"
+                    BorderThickness="1"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False">
+                <Grid IsHitTestVisible="False">
+                    <StackPanel x:Name="OsdShadowPanel" Visibility="Collapsed" IsHitTestVisible="False" />
+                    <StackPanel x:Name="OsdTextPanel"
+                                Spacing="4"
+                                IsHitTestVisible="False">
+                        <Grid IsHitTestVisible="False">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Ellipse x:Name="OsdHealthDot" Width="8" Height="8" Fill="#22C55E" VerticalAlignment="Center" />
+                                <TextBlock x:Name="OsdConnTypeText"
+                                           FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Foreground="#FFF8FAFC"
+                                           IsHitTestVisible="False" />
+                            </StackPanel>
+                            <TextBlock x:Name="OsdDurationText"
+                                       Grid.Column="1"
+                                       FontSize="11"
+                                       FontFamily="Consolas"
+                                       Foreground="#FF94A3B8"
+                                       VerticalAlignment="Center"
+                                       IsHitTestVisible="False" />
+                        </Grid>
+
+                        <Border Height="1" Background="#1FFFFFFF" Margin="0,2,0,2" />
+
+                        <Grid ColumnSpacing="8" IsHitTestVisible="False">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Background="#1AFFFFFF" CornerRadius="7" Padding="7,5">
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="延迟 RTT" FontSize="10" Foreground="#FF94A3B8" />
+                                    <TextBlock x:Name="OsdLatencyText"
+                                               FontSize="12.5"
+                                               FontFamily="Consolas"
+                                               FontWeight="SemiBold"
+                                               Foreground="#FF4ADE80"
+                                               IsHitTestVisible="False" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="1" Background="#1AFFFFFF" CornerRadius="7" Padding="7,5">
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="帧率 FPS" FontSize="10" Foreground="#FF94A3B8" />
+                                    <TextBlock x:Name="OsdFpsText"
+                                               FontSize="12.5"
+                                               FontFamily="Consolas"
+                                               FontWeight="SemiBold"
+                                               Foreground="#FF60CDFF"
+                                               IsHitTestVisible="False" />
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Background="#1AFFFFFF" CornerRadius="7" Padding="7,5">
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="实时码率" FontSize="10" Foreground="#FF94A3B8" />
+                                    <TextBlock x:Name="OsdBitrateText"
+                                               FontSize="12.5"
+                                               FontFamily="Consolas"
+                                               FontWeight="SemiBold"
+                                               Foreground="#FFF8FAFC"
+                                               IsHitTestVisible="False" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <TextBlock x:Name="OsdNativeResText"
+                                   FontSize="11"
+                                   FontFamily="Consolas"
+                                   Foreground="#FFE2E8F0"
+                                   IsHitTestVisible="False" />
+                        <TextBlock x:Name="OsdStreamResText"
+                                   FontSize="11"
+                                   FontFamily="Consolas"
+                                   Foreground="#FFCBD5E1"
+                                   Visibility="Collapsed"
+                                   IsHitTestVisible="False" />
+                        <TextBlock x:Name="OsdDecodeText"
+                                   FontSize="11"
+                                   FontFamily="Consolas"
+                                   Foreground="#FFCBD5E1"
+                                   Visibility="Collapsed"
+                                   IsHitTestVisible="False" />
+                        <TextBlock x:Name="OsdPacketLossText"
+                                   FontSize="11"
+                                   FontFamily="Consolas"
+                                   Foreground="#FFCBD5E1"
+                                   Visibility="Collapsed"
+                                   IsHitTestVisible="False" />
+                        <TextBlock x:Name="OsdCodecText"
+                                   FontSize="11"
+                                   FontFamily="Consolas"
+                                   Foreground="#FFCBD5E1"
+                                   Visibility="Collapsed"
+                                   IsHitTestVisible="False" />
+                        <TextBlock x:Name="OsdVirtualDevicesText"
+                                   FontSize="11"
+                                   Foreground="#FFCBD5E1"
+                                   Visibility="Collapsed"
+                                   TextWrapping="Wrap"
+                                   IsHitTestVisible="False" />
+                        <TextBlock x:Name="OsdMouseText"
+                                   FontSize="11"
+                                   Foreground="#FFCBD5E1"
+                                   Visibility="Collapsed"
+                                   TextWrapping="Wrap"
+                                   IsHitTestVisible="False" />
+                        <TextBlock x:Name="OsdPeerText"
+                                   FontSize="10.5"
+                                   FontFamily="Consolas"
+                                   Foreground="#FF94A3B8"
+                                   Visibility="Collapsed"
+                                   TextWrapping="Wrap"
+                                   IsHitTestVisible="False" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+
+            <Border x:Name="FileTransferPanel"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Margin="0,12,12,12"
+                    Width="390"
+                    MaxHeight="520"
+                    CornerRadius="12"
+                    Background="#F0161B26"
+                    BorderBrush="#33FFFFFF"
+                    BorderThickness="1"
+                    Visibility="Collapsed">
+                <Grid Padding="14">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="文件传输"
+                                       Foreground="#F8FAFC"
+                                       FontSize="15"
+                                       FontWeight="SemiBold" />
+                            <TextBlock Text="4 线程并发 · 无大小上限 · 支持文件夹与拖放"
+                                       Foreground="#94A3B8"
+                                       FontSize="11.5" />
+                        </StackPanel>
+                        <Button Grid.Column="1"
+                                Content="✕"
+                                Width="28"
+                                Height="28"
+                                Padding="0"
+                                CornerRadius="6"
+                                Background="#20FFFFFF"
+                                Foreground="#E2E8F0"
+                                BorderThickness="0"
+                                Click="CloseFileTransferPanel_Click" />
+                    </Grid>
+
+                    <StackPanel Grid.Row="1"
+                                Orientation="Horizontal"
+                                Spacing="8"
+                                Margin="0,0,0,10">
+                        <Button x:Name="SendFilesBtn"
+                                Content="发送文件"
+                                Height="30"
+                                Padding="12,0"
+                                CornerRadius="6"
+                                Background="#2563EB"
+                                Foreground="#FFFFFF"
+                                BorderThickness="0"
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                Click="SendFilesBtn_Click" />
+                        <Button x:Name="SendFolderBtn"
+                                Content="发送文件夹"
+                                Height="30"
+                                Padding="12,0"
+                                CornerRadius="6"
+                                Background="#28FFFFFF"
+                                Foreground="#F1F5F9"
+                                BorderThickness="0"
+                                FontSize="12"
+                                Click="SendFolderBtn_Click" />
+                        <Button x:Name="OpenDownloadDirBtn"
+                                Content="接收目录"
+                                Height="30"
+                                Padding="12,0"
+                                CornerRadius="6"
+                                Background="#20FFFFFF"
+                                Foreground="#CBD5E1"
+                                BorderThickness="0"
+                                FontSize="12"
+                                Click="OpenDownloadDirBtn_Click" />
+                    </StackPanel>
+
+                    <ScrollViewer Grid.Row="2"
+                                  MaxHeight="380"
+                                  VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="FileTransferEmptyHint"
+                                       Text="暂无传输任务。点击上方按钮选择文件/文件夹，或直接将文件/文件夹拖放到远程画面中开始传输。"
+                                       Foreground="#94A3B8"
+                                       FontSize="12"
+                                       TextWrapping="Wrap"
+                                       Margin="2,10,2,10" />
+                            <StackPanel x:Name="FileTransferListPanel" Spacing="8" />
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+
+            <Border x:Name="FullscreenTopHoverTrigger"
+                    Height="6"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Top"
+                    Background="Transparent"
+                    Visibility="Collapsed"
+                    PointerEntered="FullscreenTopHoverTrigger_PointerEntered" />
+        </Grid>
+
+
+        <Grid x:Name="AppTitleBar"
+              Grid.Row="0"
+              Height="46"
+              Padding="12,0,138,0"
+              Background="#01000000"
+              PointerEntered="AppTitleBar_PointerEntered"
+              PointerExited="AppTitleBar_PointerExited">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+
+            <Border x:Name="TitleBarBottomDivider"
+                    Grid.Column="0"
+                    Grid.ColumnSpan="3"
+                    Height="1"
+                    VerticalAlignment="Bottom"
+                    HorizontalAlignment="Stretch"
+                    Margin="-12,0,-160,0"
+                    Background="{ThemeResource OsmiumDividerBrush}"
+                    IsHitTestVisible="False" />
+
+
+            <StackPanel x:Name="BrandChipHost"
+                        Grid.Column="0"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        VerticalAlignment="Center"
+                        Margin="4,0,14,0"
+                        IsHitTestVisible="False">
+                <controls:OsmiumLogoControl Width="17" Height="17" />
+                <TextBlock x:Name="RemoteHostTitleText"
+                           FontSize="12.5"
+                           FontWeight="SemiBold"
+                           MaxWidth="220"
+                           TextTrimming="CharacterEllipsis"
+                           TextWrapping="NoWrap"
+                           VerticalAlignment="Center" />
+            </StackPanel>
+
+
+            <Grid x:Name="BrowserTabsArea"
+                  Grid.Column="1"
+                  HorizontalAlignment="Left"
+                  VerticalAlignment="Top"
+                  Margin="0,0,10,0">
+                <ScrollViewer x:Name="DisplayTabsScrollViewer"
+                              HorizontalScrollMode="Auto"
+                              HorizontalScrollBarVisibility="Hidden"
+                              VerticalScrollMode="Disabled"
+                              VerticalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="DisplayTabsPanel"
+                                Orientation="Horizontal"
+                                Spacing="0"
+                                VerticalAlignment="Top" />
+                </ScrollViewer>
+            </Grid>
+
+
+            <StackPanel x:Name="RightMenuToolbar"
+                        Grid.Column="2"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        Height="32"
+                        VerticalAlignment="Top"
+                        HorizontalAlignment="Right"
+                        Margin="0,0,6,0">
+
+                <Border x:Name="HostLockedPillBorder"
+                        Visibility="Collapsed"
+                        CornerRadius="6"
+                        Padding="8,3"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource OsmiumBadgeDangerBg}">
+                    <TextBlock x:Name="HostLockedPill"
+                               FontSize="11.5"
+                               FontWeight="SemiBold"
+                               Foreground="{ThemeResource OsmiumBadgeDangerFg}"
+                               VerticalAlignment="Center" />
+                </Border>
+
+                <Button x:Name="UnlockWithSavedPasswordBtn"
+                        Visibility="Collapsed"
+                        Height="28"
+                        Padding="10,0"
+                        CornerRadius="6"
+                        VerticalAlignment="Center"
+                        Background="#2563EB"
+                        Foreground="#FFFFFF"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        UseSystemFocusVisuals="False"
+                        Click="UnlockWithSavedPasswordBtn_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE8D7;" FontSize="12" Foreground="#FFFFFF" VerticalAlignment="Center" />
+                        <TextBlock x:Name="UnlockWithSavedPasswordText"
+                                   Text="一键解锁"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   Foreground="#FFFFFF"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="StatsHudToolbarButton"
+                        Height="28"
+                        Padding="9,0"
+                        CornerRadius="6"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource OsmiumSubtlePillBrush}"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        UseSystemFocusVisuals="False"
+                        ToolTipService.ToolTip="实时网络与串流监测面板 (Ctrl+Alt+O)"
+                        Click="StatsHudToolbarButton_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="RootBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  Foreground="{TemplateBinding Foreground}"
+                                                  Content="{TemplateBinding Content}"
+                                                  ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Ellipse x:Name="StatsHudDot"
+                                 Width="7"
+                                 Height="7"
+                                 Fill="#22C55E"
+                                 VerticalAlignment="Center" />
+                        <TextBlock x:Name="StatsHudPillText"
+                                   Text="-- ms · -- fps"
+                                   FontSize="11.5"
+                                   FontFamily="Consolas"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="RemoteUsbToolbarButton"
+                        Height="28"
+                        Padding="10,0"
+                        CornerRadius="6"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource OsmiumSubtlePillBrush}"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        UseSystemFocusVisuals="False"
+                        ToolTipService.ToolTip="远程 USB 设备映射与原生 USB/IP 直通"
+                        Click="RemoteUsbToolbarButton_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="RootBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  Foreground="{TemplateBinding Foreground}"
+                                                  Content="{TemplateBinding Content}"
+                                                  ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE88E;"
+                                  FontSize="13"
+                                  VerticalAlignment="Center" />
+                        <TextBlock Text="远程 USB"
+                                   FontSize="12"
+                                   FontWeight="Medium"
+                                   VerticalAlignment="Center" />
+                        <Border x:Name="RemoteUsbBadgeBorder"
+                                Visibility="Collapsed"
+                                CornerRadius="8"
+                                Padding="5,0"
+                                Height="16"
+                                Background="#10B981"
+                                VerticalAlignment="Center">
+                            <TextBlock x:Name="RemoteUsbBadgeText"
+                                       Foreground="#FFFFFF"
+                                       FontSize="10.5"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="FileTransferToolbarButton"
+                        Height="28"
+                        Padding="10,0"
+                        CornerRadius="6"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource OsmiumSubtlePillBrush}"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        UseSystemFocusVisuals="False"
+                        Click="FileTransferToolbarButton_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="RootBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  Foreground="{TemplateBinding Foreground}"
+                                                  Content="{TemplateBinding Content}"
+                                                  ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <FontIcon FontFamily="{StaticResource FluentIconsFont}"
+                                  Glyph="&#xF4C8;"
+                                  FontSize="14"
+                                  VerticalAlignment="Center" />
+                        <TextBlock x:Name="FileTransferBtnText"
+                                   Text="文件传输"
+                                   FontSize="12"
+                                   FontWeight="Medium"
+                                   VerticalAlignment="Center" />
+                        <Border x:Name="FileTransferBadgeBorder"
+                                Visibility="Collapsed"
+                                CornerRadius="8"
+                                Padding="5,0"
+                                Height="16"
+                                Background="#2563EB"
+                                VerticalAlignment="Center">
+                            <TextBlock x:Name="FileTransferBadgeText"
+                                       Foreground="#FFFFFF"
+                                       FontSize="10.5"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="SessionMenuButton"
+                        Height="28"
+                        Padding="10,0"
+                        CornerRadius="6"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource OsmiumSubtlePillBrush}"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        UseSystemFocusVisuals="False">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="RootBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  Foreground="{TemplateBinding Foreground}"
+                                                  Content="{TemplateBinding Content}"
+                                                  ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <FontIcon FontFamily="{StaticResource FluentIconsFont}"
+                                  Glyph="&#xEABB;"
+                                  FontSize="14"
+                                  VerticalAlignment="Center" />
+                        <TextBlock x:Name="SessionMenuBtnText"
+                                   FontSize="12"
+                                   FontWeight="Medium"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="SessionMenuFlyout"
+                                    Placement="BottomEdgeAlignedRight"
+                                    Opened="SessionMenuFlyout_Opened"
+                                    Closed="SettingsFlyout_Closed">
+                            <MenuFlyout.MenuFlyoutPresenterStyle>
+                                <Style TargetType="MenuFlyoutPresenter">
+                                    <Setter Property="CornerRadius" Value="8" />
+                                    <Setter Property="MinWidth" Value="228" />
+                                    <Setter Property="Padding" Value="0,4" />
+                                </Style>
+                            </MenuFlyout.MenuFlyoutPresenterStyle>
+
+                            <MenuFlyoutSubItem x:Name="MenuSubDisplay">
+                                <MenuFlyoutSubItem.Icon>
+                                    <FontIcon FontFamily="{StaticResource FluentIconsFont}" Glyph="&#xF35A;" />
+                                </MenuFlyoutSubItem.Icon>
+                            </MenuFlyoutSubItem>
+
+                            <MenuFlyoutSeparator />
+
+                            <MenuFlyoutSubItem x:Name="MenuSubQuality">
+                                <MenuFlyoutSubItem.Icon>
+                                    <FontIcon FontFamily="{StaticResource FluentIconsFont}" Glyph="&#xF84D;" />
+                                </MenuFlyoutSubItem.Icon>
+                                <MenuFlyoutItem x:Name="HostNativeResMenuItem" IsEnabled="False" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutSubItem x:Name="MenuSubResolution" />
+                                <MenuFlyoutSubItem x:Name="MenuSubFps" />
+                                <MenuFlyoutItem x:Name="SessionBitrateMenuItem" Click="SessionBitrateMenuItem_Click" />
+                                <MenuFlyoutSeparator />
+                                <ToggleMenuFlyoutItem x:Name="HdrMenuItem" Click="HdrMenuItem_Click" />
+                                <ToggleMenuFlyoutItem x:Name="Yuv444MenuItem" Click="Yuv444MenuItem_Click" />
+                                <ToggleMenuFlyoutItem x:Name="VsyncMenuItem" Click="VsyncMenuItem_Click" />
+                            </MenuFlyoutSubItem>
+
+                            <MenuFlyoutSubItem x:Name="MenuSubAiEnhance" Text="本地 AI 画质增强">
+                                <MenuFlyoutSubItem.Icon>
+                                    <FontIcon FontFamily="{StaticResource FluentIconsFont}" Glyph="&#xF191;" />
+                                </MenuFlyoutSubItem.Icon>
+                                <RadioMenuFlyoutItem x:Name="AiEnhanceEngineOffItem"
+                                                     Text="关闭（原生画面直出）"
+                                                     GroupName="AiEnhanceEngineGroup"
+                                                     Tag="0"
+                                                     Click="AiEnhanceEngine_Click" />
+                                <RadioMenuFlyoutItem x:Name="AiEnhanceEngineGpuItem"
+                                                     Text="本地 GPU 加速（超分 + CAS锐化 + 光流插帧）"
+                                                     GroupName="AiEnhanceEngineGroup"
+                                                     Tag="1"
+                                                     Click="AiEnhanceEngine_Click" />
+                                <RadioMenuFlyoutItem x:Name="AiEnhanceEngineCpuItem"
+                                                     Text="本地 CPU 引擎（无独显 / 兼容模式）"
+                                                     GroupName="AiEnhanceEngineGroup"
+                                                     Tag="2"
+                                                     Click="AiEnhanceEngine_Click" />
+                                <MenuFlyoutSeparator />
+                                <ToggleMenuFlyoutItem x:Name="AiEnhanceUpscaleItem"
+                                                      Text="超分与边缘清晰度重建 (FSR-EASU)"
+                                                      Click="AiEnhanceFeatureToggle_Click" />
+                                <ToggleMenuFlyoutItem x:Name="AiEnhanceFrameInterpItem"
+                                                      Text="光流插帧与平滑流畅度 (2x 补帧 · 零额外延迟)"
+                                                      Click="AiEnhanceFeatureToggle_Click" />
+                                <ToggleMenuFlyoutItem x:Name="AiEnhanceDenoiseItem"
+                                                      Text="低码率智能去噪与抗块效应"
+                                                      Click="AiEnhanceFeatureToggle_Click" />
+                                <MenuFlyoutSubItem x:Name="MenuSubAiSharpen" Text="智能锐化强度 (FidelityFX CAS)">
+                                    <RadioMenuFlyoutItem x:Name="AiSharpen0Item" Text="关闭 (0%)" GroupName="AiSharpenGroup" Tag="0" Click="AiEnhanceSharpen_Click" />
+                                    <RadioMenuFlyoutItem x:Name="AiSharpen30Item" Text="柔和 (30%)" GroupName="AiSharpenGroup" Tag="30" Click="AiEnhanceSharpen_Click" />
+                                    <RadioMenuFlyoutItem x:Name="AiSharpen55Item" Text="清晰 (55%)" GroupName="AiSharpenGroup" Tag="55" Click="AiEnhanceSharpen_Click" />
+                                    <RadioMenuFlyoutItem x:Name="AiSharpen85Item" Text="锐利 (85%)" GroupName="AiSharpenGroup" Tag="85" Click="AiEnhanceSharpen_Click" />
+                                </MenuFlyoutSubItem>
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="预设：文字办公超清（GPU 超分+锐化）" Tag="text" Click="AiEnhancePreset_Click" />
+                                <MenuFlyoutItem Text="预设：影音/游戏丝滑（GPU 超分+2x光流插帧）" Tag="smooth" Click="AiEnhancePreset_Click" />
+                                <MenuFlyoutItem Text="预设：弱网低码率修复（GPU 去噪+清晰度+插帧）" Tag="lowbw" Click="AiEnhancePreset_Click" />
+                            </MenuFlyoutSubItem>
+
+                            <MenuFlyoutSubItem x:Name="MenuSubMouse">
+                                <MenuFlyoutSubItem.Icon>
+                                    <FontIcon FontFamily="{StaticResource FluentIconsFont}" Glyph="&#xE48D;" />
+                                </MenuFlyoutSubItem.Icon>
+                                <RadioMenuFlyoutItem x:Name="MouseModeControllerMenuItem"
+                                                     GroupName="MouseModeGroup"
+                                                     Tag="0"
+                                                     Click="MouseModeMenuItem_Click" />
+                                <RadioMenuFlyoutItem x:Name="MouseModeVirtualMenuItem"
+                                                     GroupName="MouseModeGroup"
+                                                     Tag="1"
+                                                     Click="MouseModeMenuItem_Click" />
+                                <RadioMenuFlyoutItem x:Name="MouseModeSmartMenuItem"
+                                                     GroupName="MouseModeGroup"
+                                                     Tag="2"
+                                                     Click="MouseModeMenuItem_Click" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem x:Name="ReleaseCursorLockMenuItem"
+                                                KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+M"
+                                                Click="ReleaseCursorLockItem_Click" />
+                            </MenuFlyoutSubItem>
+
+                            <MenuFlyoutSubItem x:Name="MenuSubAudio">
+                                <MenuFlyoutSubItem.Icon>
+                                    <FontIcon FontFamily="{StaticResource FluentIconsFont}" Glyph="&#xEB43;" />
+                                </MenuFlyoutSubItem.Icon>
+                                <ToggleMenuFlyoutItem x:Name="MuteRemoteAudioMenuItem"
+                                                      Click="MuteRemoteAudioMenuItem_Click" />
+                                <MenuFlyoutSeparator />
+                                <ToggleMenuFlyoutItem x:Name="VirtualSpeakerMenuItem"
+                                                      Click="VirtualAudioMenuItem_Click" />
+                                <ToggleMenuFlyoutItem x:Name="VirtualMicMenuItem" Click="VirtualAudioMenuItem_Click" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutSubItem x:Name="MenuSubLocalMic" />
+                            </MenuFlyoutSubItem>
+
+                            <MenuFlyoutSubItem x:Name="MenuSubClipboardTransfer">
+                                <MenuFlyoutSubItem.Icon>
+                                    <FontIcon FontFamily="{StaticResource FluentIconsFont}" Glyph="&#xF4C8;" />
+                                </MenuFlyoutSubItem.Icon>
+                                <MenuFlyoutItem x:Name="OpenFileTransferPanelMenuItem"
+                                                Click="FileTransferToolbarButton_Click" />
+                                <MenuFlyoutSeparator />
+                                <ToggleMenuFlyoutItem x:Name="SharedClipboardMenuItem"
+                                                      Click="SharedClipboardMenuItem_Click" />
+                                <ToggleMenuFlyoutItem x:Name="FileTransferMenuItem" Click="FileTransferMenuItem_Click" />
+                                <MenuFlyoutItem x:Name="TransferStatusMenuItem"
+                                                IsEnabled="False"
+                                                Visibility="Collapsed" />
+                            </MenuFlyoutSubItem>
+
+                            <MenuFlyoutSubItem x:Name="MenuSubTools">
+                                <MenuFlyoutSubItem.Icon>
+                                    <FontIcon FontFamily="{StaticResource FluentIconsFont}" Glyph="&#xF588;" />
+                                </MenuFlyoutSubItem.Icon>
+                                <MenuFlyoutItem x:Name="CtrlAltDelMenuItem"
+                                                Text="Ctrl+Alt+Del"
+                                                Click="SendCtrlAltDel_Click" />
+                                <MenuFlyoutItem x:Name="SendSavedPasswordMenuItem"
+                                                Text="一键输入已保存的解锁密码"
+                                                Click="UnlockWithSavedPasswordBtn_Click" />
+                                <MenuFlyoutItem x:Name="AutoPasswordSettingsMenuItem"
+                                                Text="自动输入密码设置（本地保存）"
+                                                Click="AutoPasswordSettingsMenuItem_Click" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem x:Name="TaskManagerMenuItem"
+                                                Click="OpenTaskManager_Click" />
+                                <MenuFlyoutItem x:Name="RemoteUsbMenuItem"
+                                                Text="远程 USB 设备挂载 / 直通"
+                                                Click="RemoteUsbToolbarButton_Click" />
+                                <MenuFlyoutItem x:Name="PrivacyScreenMenuItem"
+                                                Visibility="Collapsed"
+                                                Click="PrivacyScreenMenuItem_Click" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutSubItem x:Name="MenuSubDrivers">
+                                    <MenuFlyoutItem x:Name="HostDriverStatusMenuItem" IsEnabled="False" />
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutItem x:Name="RemoteInstallDriversMenuItem"
+                                                    Click="RemoteInstallDrivers_Click" />
+                                    <MenuFlyoutItem x:Name="RemoteUninstallDriversMenuItem"
+                                                    Click="RemoteUninstallDrivers_Click" />
+                                </MenuFlyoutSubItem>
+                            </MenuFlyoutSubItem>
+
+                            <MenuFlyoutSubItem x:Name="MenuSubMore">
+                                <MenuFlyoutSubItem.Icon>
+                                    <FontIcon FontFamily="{StaticResource FluentIconsFont}" Glyph="&#xEE5E;" />
+                                </MenuFlyoutSubItem.Icon>
+                                <ToggleMenuFlyoutItem x:Name="OsdToggleMenuItem"
+                                                      KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+O"
+                                                      Click="OsdToggleMenuItem_Click" />
+                                <MenuFlyoutSubItem x:Name="MenuSubOsdDetail">
+                                    <RadioMenuFlyoutItem x:Name="OsdDetailCompactMenuItem"
+                                                         GroupName="OsdDetailGroup"
+                                                         Tag="0"
+                                                         Click="OsdDetailMenuItem_Click" />
+                                    <RadioMenuFlyoutItem x:Name="OsdDetailStandardMenuItem"
+                                                         GroupName="OsdDetailGroup"
+                                                         Tag="1"
+                                                         Click="OsdDetailMenuItem_Click" />
+                                    <RadioMenuFlyoutItem x:Name="OsdDetailDetailedMenuItem"
+                                                         GroupName="OsdDetailGroup"
+                                                         Tag="2"
+                                                         Click="OsdDetailMenuItem_Click" />
+                                </MenuFlyoutSubItem>
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem x:Name="ViewDebugInfoMenuItem" Click="ViewDebugInfo_Click" />
+                                <MenuFlyoutItem x:Name="CopyDebugInfoMenuItem" Click="CopyDebugInfo_Click" />
+                            </MenuFlyoutSubItem>
+
+                            <MenuFlyoutSeparator />
+
+                            <MenuFlyoutItem x:Name="FullscreenMenuItem"
+                                            KeyboardAcceleratorTextOverride="F11"
+                                            Click="FullscreenBtn_Click">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon FontFamily="{StaticResource FluentIconsFont}" Glyph="&#xF66F;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+
+                            <MenuFlyoutSeparator />
+
+                            <MenuFlyoutItem x:Name="DisconnectMenuItem"
+                                            Foreground="{ThemeResource OsmiumBadgeDangerFg}"
+                                            KeyboardAcceleratorTextOverride="Ctrl+Alt+Shift+Q"
+                                            Click="DisconnectBtn_Click">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xE7E8;" Foreground="{ThemeResource OsmiumBadgeDangerFg}" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+            </StackPanel>
+        </Grid>
+    </controls:CursorLockGrid>
+</Window>

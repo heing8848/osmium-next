@@ -1,0 +1,1029 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <xsd:schema id="root" xmlns="" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:msdata="urn:schemas-microsoft-com:xml-msdata">
+    <xsd:import namespace="http://www.w3.org/XML/1998/namespace" />
+    <xsd:element name="root" msdata:IsDataSet="true">
+      <xsd:complexType>
+        <xsd:choice maxOccurs="unbounded">
+          <xsd:element name="metadata">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" />
+              </xsd:sequence>
+              <xsd:attribute name="name" use="required" type="xsd:string" />
+              <xsd:attribute name="type" type="xsd:string" />
+              <xsd:attribute name="mimetype" type="xsd:string" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="assembly">
+            <xsd:complexType>
+              <xsd:attribute name="alias" type="xsd:string" />
+              <xsd:attribute name="name" type="xsd:string" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="data">
+            <xsd:complexType>
+              <xsd:sequence>
+                <xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" />
+                <xsd:element name="comment" type="xsd:string" minOccurs="0" msdata:Ordinal="2" />
+              </xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" msdata:Ordinal="1" />
+              <xsd:attribute name="type" type="xsd:string" msdata:Ordinal="3" />
+              <xsd:attribute name="mimetype" type="xsd:string" msdata:Ordinal="4" />
+              <xsd:attribute ref="xml:space" />
+            </xsd:complexType>
+          </xsd:element>
+          <xsd:element name="resheader">
+            <xsd:complexType>
+              <xsd:sequence><xsd:element name="value" type="xsd:string" minOccurs="0" msdata:Ordinal="1" /></xsd:sequence>
+              <xsd:attribute name="name" type="xsd:string" use="required" />
+            </xsd:complexType>
+          </xsd:element>
+        </xsd:choice>
+      </xsd:complexType>
+    </xsd:element>
+  </xsd:schema>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value></resheader>
+  <data name="Nav_SectionThisDevice" xml:space="preserve"><value>My Device</value></data>
+  <data name="Nav_SectionRemoteAssist" xml:space="preserve"><value>Remote Assist</value></data>
+  <data name="Nav_ConnectWorkspace" xml:space="preserve"><value>Start Assist</value></data>
+  <data name="Nav_HostControl" xml:space="preserve"><value>Capture &amp; Security</value></data>
+  <data name="Nav_GamepadMapper" xml:space="preserve"><value>Gamepad Mapper</value></data>
+  <data name="Nav_Settings" xml:space="preserve"><value>Settings</value></data>
+  <data name="Title_HostStreaming" xml:space="preserve"><value>Remote Session Active</value></data>
+  <data name="Status_Online" xml:space="preserve"><value>Online</value></data>
+  <data name="Status_Offline" xml:space="preserve"><value>Offline</value></data>
+  <data name="Status_Streaming" xml:space="preserve"><value>Streaming</value></data>
+  <data name="Home_MenuGoAssist" xml:space="preserve"><value>Open Remote Assist</value></data>
+  <data name="Home_MenuEnableRemote" xml:space="preserve"><value>Allow Remote Access</value></data>
+  <data name="Home_MenuDisableRemote" xml:space="preserve"><value>Disable Remote Access</value></data>
+  <data name="Home_MenuReconnect" xml:space="preserve"><value>Reconnect Device</value></data>
+  <data name="Home_DisconnectBtn" xml:space="preserve"><value>Disconnect</value></data>
+  <data name="Dock_ViewOnlyOn" xml:space="preserve"><value>View Only</value></data>
+  <data name="Dock_InteractiveOn" xml:space="preserve"><value>Full Control</value></data>
+  <data name="Dock_AudioOn" xml:space="preserve"><value>Audio On</value></data>
+  <data name="Dock_AudioMuted" xml:space="preserve"><value>Muted</value></data>
+  <data name="Dock_CapturePolicy" xml:space="preserve"><value>Capture Policy</value></data>
+  <data name="Dock_RemoteAssist" xml:space="preserve"><value>Remote Assist</value></data>
+  <data name="Flyout_ToggleApproval" xml:space="preserve"><value>Toggle Confirmation Prompt</value></data>
+  <data name="Home_QuickLaunch" xml:space="preserve"><value>Quick Launch</value></data>
+  <data name="Home_AddAssistShortcut" xml:space="preserve"><value>Start Remote Assist</value></data>
+  <data name="Home_HostControllingOverlay" xml:space="preserve"><value>Being Controlled</value></data>
+  <data name="Assist_PageTitle" xml:space="preserve"><value>Remote Assist</value></data>
+  <data name="Assist_ThisDevice" xml:space="preserve"><value>This Device</value></data>
+  <data name="Assist_AllowRemote" xml:space="preserve"><value>Allow Remote Assist</value></data>
+  <data name="Assist_MyDeviceId" xml:space="preserve"><value>Device ID</value></data>
+  <data name="Assist_VerifyMethod" xml:space="preserve"><value>Verification:</value></data>
+  <data name="Assist_OptTemp" xml:space="preserve"><value>Temporary Code Direct</value></data>
+  <data name="Assist_OptTempConfirm" xml:space="preserve"><value>Code + Local Confirm</value></data>
+  <data name="Assist_OptFixed" xml:space="preserve"><value>Fixed Safety Code</value></data>
+  <data name="Assist_CodePrefix" xml:space="preserve"><value>Code: </value></data>
+  <data name="Assist_CopyShare" xml:space="preserve"><value>Copy &amp; Share</value></data>
+  <data name="Assist_PartnerHeader" xml:space="preserve"><value>Control Partner Device</value></data>
+  <data name="Assist_PartnerId" xml:space="preserve"><value>Partner Device ID</value></data>
+  <data name="Assist_PartnerIdPlaceholder" xml:space="preserve"><value>Enter Device ID</value></data>
+  <data name="Assist_PartnerCode" xml:space="preserve"><value>Access Code</value></data>
+  <data name="Assist_PartnerCodePlaceholder" xml:space="preserve"><value>Enter Access Code</value></data>
+  <data name="Assist_ConnectBtn" xml:space="preserve"><value>Connect</value></data>
+  <data name="Assist_ConnectCooldownFmt" xml:space="preserve"><value>Wait {0}s</value></data>
+  <data name="Assist_RecentTitle" xml:space="preserve"><value>Recent Connections</value></data>
+  <data name="Assist_ClearHistory" xml:space="preserve"><value>Clear</value></data>
+  <data name="Assist_NoRecent" xml:space="preserve"><value>No recent connections</value></data>
+  <data name="Assist_EndSession" xml:space="preserve"><value>End Session</value></data>
+  <data name="Assist_Connecting" xml:space="preserve"><value>Connecting...</value></data>
+  <data name="Assist_ShareClipboardFmt" xml:space="preserve"><value>Osmium ID: {0} | Access Code: {1}</value></data>
+  <data name="Host_PrimaryTag" xml:space="preserve"><value> - Primary</value></data>
+  <data name="Host_DefaultDisplay" xml:space="preserve"><value>Primary Display</value></data>
+  <data name="Host_DisplayItemNamedFmt" xml:space="preserve"><value>Display {0} - {1} - {2}×{3} @ {4}Hz{5}</value></data>
+  <data name="Host_DisplayItemSimpleFmt" xml:space="preserve"><value>Display {0} - {1}×{2} @ {3}Hz{4}</value></data>
+  <data name="Host_SecVideo" xml:space="preserve"><value>Capture &amp; Encoding</value></data>
+  <data name="Host_SecSecurity" xml:space="preserve"><value>Access &amp; Security</value></data>
+  <data name="Host_SecPermissions" xml:space="preserve"><value>Audio &amp; Permissions</value></data>
+  <data name="Host_RowDisplay" xml:space="preserve"><value>Captured Display</value></data>
+  <data name="Host_RowMaxRes" xml:space="preserve"><value>Max Output Resolution</value></data>
+  <data name="Host_ResNative" xml:space="preserve"><value>Native Display Resolution</value></data>
+  <data name="Host_LimitVideoRates" xml:space="preserve"><value>Limit Remote Frame Rate and Bitrate</value></data>
+  <data name="Host_RowMaxFps" xml:space="preserve"><value>Max Frame Rate Cap</value></data>
+  <data name="Host_RowMaxBitrate" xml:space="preserve"><value>Max Bitrate Cap</value></data>
+  <data name="Host_RowCodec" xml:space="preserve"><value>Preferred Video Codec</value></data>
+  <data name="Host_CodecAuto" xml:space="preserve"><value>Auto</value></data>
+  <data name="Host_RowEncoderMode" xml:space="preserve"><value>Encoder Mode</value></data>
+  <data name="Host_EncAuto" xml:space="preserve"><value>Auto</value></data>
+  <data name="Host_EncHw" xml:space="preserve"><value>Force Hardware</value></data>
+  <data name="Host_EncSw" xml:space="preserve"><value>Force Software</value></data>
+  <data name="Host_RowAlias" xml:space="preserve"><value>Device Display Name</value></data>
+  <data name="Host_RowCodePolicy" xml:space="preserve"><value>Temporary Code Refresh Policy</value></data>
+  <data name="Host_PolicyManual" xml:space="preserve"><value>Manual Only</value></data>
+  <data name="Host_PolicyAfterSession" xml:space="preserve"><value>Reset Immediately on Remote Connect</value></data>
+  <data name="Host_PolicyOnStartup" xml:space="preserve"><value>On App Startup</value></data>
+  <data name="Host_RowFixedSwitch" xml:space="preserve"><value>Enable Fixed Safety Code</value></data>
+  <data name="Host_RowFixedBox" xml:space="preserve"><value>Fixed Safety Code</value></data>
+  <data name="Host_FixedPlaceholder" xml:space="preserve"><value>Min 4 characters</value></data>
+  <data name="Host_RowAudio" xml:space="preserve"><value>Stream System Audio</value></data>
+  <data name="Host_RowInput" xml:space="preserve"><value>Allow Remote Input Control</value></data>
+  <data name="Host_RowCursor" xml:space="preserve"><value>Capture Local Cursor</value></data>
+  <data name="Host_AllowPrivacyScreen" xml:space="preserve"><value>Allow Remote Privacy Screen</value></data>
+  <data name="Host_PrivacyScreenExitHint" xml:space="preserve"><value>Press Ctrl+Alt+Shift+P on this PC to exit the privacy screen</value></data>
+  <data name="Host_PrivacyWallpaper" xml:space="preserve"><value>Privacy Screen Wallpaper</value></data>
+  <data name="Host_PrivacyWallpaperChoose" xml:space="preserve"><value>Choose Image</value></data>
+  <data name="Host_PrivacyWallpaperChange" xml:space="preserve"><value>Change Image</value></data>
+  <data name="Host_PrivacyWallpaperReset" xml:space="preserve"><value>Reset to Black</value></data>
+  <data name="Host_PrivacyWallpaperError" xml:space="preserve"><value>Couldn't import the image. Choose a JPG, PNG, or BMP file no larger than 64 MB.</value></data>
+  <data name="Session_EnablePrivacyScreen" xml:space="preserve"><value>Enable Privacy Screen</value></data>
+  <data name="Session_DisablePrivacyScreen" xml:space="preserve"><value>Disable Privacy Screen</value></data>
+  <data name="Session_PrivacyScreenUnavailable" xml:space="preserve"><value>The host couldn't enable the privacy screen</value></data>
+  <data name="Settings_PageTitle" xml:space="preserve"><value>Settings</value></data>
+  <data name="Tab_General" xml:space="preserve"><value>General</value></data>
+  <data name="Tab_Video" xml:space="preserve"><value>Video</value></data>
+  <data name="Tab_AudioInput" xml:space="preserve"><value>Audio &amp; Input</value></data>
+  <data name="Tab_Network" xml:space="preserve"><value>Network</value></data>
+  <data name="Tab_About" xml:space="preserve"><value>About</value></data>
+  <data name="Set_Language" xml:space="preserve"><value>Language</value></data>
+  <data name="Set_LangAuto" xml:space="preserve"><value>System Default</value></data>
+  <data name="Set_LangZh" xml:space="preserve"><value>简体中文</value></data>
+  <data name="Set_LangEn" xml:space="preserve"><value>English</value></data>
+  <data name="Set_Theme" xml:space="preserve"><value>Appearance</value></data>
+  <data name="Set_ThemeLight" xml:space="preserve"><value>Light</value></data>
+  <data name="Set_ThemeDark" xml:space="preserve"><value>Dark</value></data>
+  <data name="Set_ThemeSystem" xml:space="preserve"><value>System Default</value></data>
+  <data name="Set_UiMode" xml:space="preserve"><value>Startup Window Mode</value></data>
+  <data name="Set_UiWindowed" xml:space="preserve"><value>Windowed</value></data>
+  <data name="Set_UiMaximized" xml:space="preserve"><value>Maximized</value></data>
+  <data name="Set_UiFullscreen" xml:space="preserve"><value>Fullscreen</value></data>
+  <data name="Set_KeepAwake" xml:space="preserve"><value>Prevent Computer Sleep</value></data>
+  <data name="Set_KeepAwakeDesc" xml:space="preserve"><value>Sleep prevents incoming remote access</value></data>
+  <data name="Set_CloseToTray" xml:space="preserve"><value>Hide to System Tray on Close</value></data>
+  <data name="Set_HideToTrayOnMinimize" xml:space="preserve"><value>Hide Directly to System Tray on Minimize</value></data>
+  <data name="Set_AutoStart" xml:space="preserve"><value>Launch at Windows Startup</value></data>
+  <data name="Set_AutoStartDesc" xml:space="preserve"><value>Automatically start Osmium when signing in to Windows</value></data>
+  <data name="Tray_OpenMain" xml:space="preserve"><value>Open Osmium</value></data>
+  <data name="Tray_AutoStart" xml:space="preserve"><value>Launch at Startup</value></data>
+  <data name="Tray_DisconnectHost" xml:space="preserve"><value>Disconnect Current Session</value></data>
+  <data name="Tray_Exit" xml:space="preserve"><value>Exit Osmium</value></data>
+  <data name="Tray_TooltipControlling" xml:space="preserve"><value>Osmium - Remote Control Active</value></data>
+  <data name="Set_ResTitle" xml:space="preserve"><value>Resolution</value></data>
+  <data name="Set_ResAutoHost" xml:space="preserve"><value>Follow Host Native Resolution</value></data>
+  <data name="Set_ResNativeLabel" xml:space="preserve"><value>Display {0} - {1}×{2}</value></data>
+  <data name="Set_ResCustomLabel" xml:space="preserve"><value>Custom - {0}×{1}</value></data>
+  <data name="Set_FpsTitle" xml:space="preserve"><value>Frame Rate Limit</value></data>
+  <data name="Set_FpsNativeLabel" xml:space="preserve"><value>{0} FPS - Native</value></data>
+  <data name="Set_CustomBtn" xml:space="preserve"><value>Custom</value></data>
+  <data name="Set_CustomResWidth" xml:space="preserve"><value>Width - 256 - 8192</value></data>
+  <data name="Set_CustomResHeight" xml:space="preserve"><value>Height - 144 - 4320</value></data>
+  <data name="Set_BitrateTitle" xml:space="preserve"><value>Video Bitrate</value></data>
+  <data name="Set_ResetRec" xml:space="preserve"><value>Recommended {0} Mbps</value></data>
+  <data name="Set_AutoBitrate" xml:space="preserve"><value>Auto-Adjust Bitrate</value></data>
+  <data name="Set_UnlockBitrate" xml:space="preserve"><value>Unlock Ultra Bitrate</value></data>
+  <data name="Set_UnlockBitrateDesc" xml:space="preserve"><value>Recommended for Gigabit or 10GbE LAN environments</value></data>
+  <data name="Set_WindowMode" xml:space="preserve"><value>Stream Window Mode</value></data>
+  <data name="Set_WinFullscreen" xml:space="preserve"><value>Exclusive Fullscreen</value></data>
+  <data name="Set_WinBorderless" xml:space="preserve"><value>Borderless Windowed</value></data>
+  <data name="Set_WinWindowed" xml:space="preserve"><value>Windowed</value></data>
+  <data name="Set_Vsync" xml:space="preserve"><value>Vertical Sync</value></data>
+  <data name="Set_FramePacing" xml:space="preserve"><value>Frame Pacing</value></data>
+  <data name="Set_FramePacingDesc" xml:space="preserve"><value>Reduce micro-stutter when V-Sync is active</value></data>
+  <data name="Set_Codec" xml:space="preserve"><value>Video Codec</value></data>
+  <data name="Set_Decoder" xml:space="preserve"><value>Video Decoder</value></data>
+  <data name="Set_DecAuto" xml:space="preserve"><value>Auto</value></data>
+  <data name="Set_DecHw" xml:space="preserve"><value>Force Hardware</value></data>
+  <data name="Set_DecSw" xml:space="preserve"><value>Force Software</value></data>
+  <data name="Set_EncodeGpu" xml:space="preserve"><value>Encoding GPU</value></data>
+  <data name="Set_EncodeGpuDesc" xml:space="preserve"><value>Select the GPU used for host hardware encoding; automatically falls back if unavailable or unsupported</value></data>
+  <data name="Set_DecodeGpu" xml:space="preserve"><value>Decoding GPU</value></data>
+  <data name="Set_DecodeGpuDesc" xml:space="preserve"><value>Select the GPU used for client hardware decoding and rendering; automatically falls back if unavailable or unsupported</value></data>
+  <data name="Set_GpuAuto" xml:space="preserve"><value>Auto (Recommended)</value></data>
+  <data name="Set_GpuNoHwEncodeSuffix" xml:space="preserve"><value> (No HW Encode, Fallback)</value></data>
+  <data name="Set_GpuNoHwDecodeSuffix" xml:space="preserve"><value> (No HW Decode, Fallback)</value></data>
+  <data name="Set_GpuUnavailableNamedFmt" xml:space="preserve"><value>{0} (Unavailable, Fallback)</value></data>
+  <data name="Set_GpuUnavailableGeneric" xml:space="preserve"><value>Selected GPU (Unavailable, Fallback)</value></data>
+  <data name="Set_Hdr" xml:space="preserve"><value>Enable HDR 10-bit</value></data>
+  <data name="Set_HdrDesc" xml:space="preserve"><value>Effective only when Windows HDR is enabled on the host</value></data>
+  <data name="Set_Yuv444" xml:space="preserve"><value>Enable YUV 4:4:4 Chroma</value></data>
+  <data name="Set_PerfOverlay" xml:space="preserve"><value>Show Performance HUD by Default</value></data>
+  <data name="Set_Tailscale" xml:space="preserve"><value>Prefer Tailscale networking</value></data>
+  <data name="Set_TailscaleDesc" xml:space="preserve"><value>Both devices must use the same tailnet; Tailscale DERP can relay when direct routing fails</value></data>
+  <data name="Set_SignalingServer" xml:space="preserve"><value>Custom signaling server</value></data>
+  <data name="Set_SignalingServerDesc" xml:space="preserve"><value>Enter a wss:// URL; reconnects automatically when no remote session is active</value></data>
+  <data name="Set_StunServers" xml:space="preserve"><value>STUN servers</value></data>
+  <data name="Set_StunServersDesc" xml:space="preserve"><value>One per line, for example stun:stun.example.com:3478; leave empty for defaults</value></data>
+  <data name="Set_TurnServers" xml:space="preserve"><value>TURN relay servers</value></data>
+  <data name="Set_TurnServersDesc" xml:space="preserve"><value>One per line; restricted networks should use turns:turn.example.com:443?transport=tcp</value></data>
+  <data name="Set_TurnUsername" xml:space="preserve"><value>TURN username</value></data>
+  <data name="Set_TurnPassword" xml:space="preserve"><value>TURN password</value></data>
+  <data name="Set_TurnPasswordDesc" xml:space="preserve"><value>Stored encrypted and never written to logs</value></data>
+  <data name="Set_NetworkDiagnostics" xml:space="preserve"><value>Record connection diagnostics</value></data>
+  <data name="Set_NetworkDiagnosticsDesc" xml:space="preserve"><value>Show ICE candidate counts and connection stage in session debug details</value></data>
+  <data name="Set_NetworkInvalidUrl" xml:space="preserve"><value>Invalid server URL; check the scheme, host and port</value></data>
+  <data name="Set_NetworkTurnCredentials" xml:space="preserve"><value>TURN servers require both a username and password</value></data>
+  <data name="Session_RouteTailscale" xml:space="preserve"><value>Tailscale Mesh</value></data>
+  <data name="Set_BypassProxy" xml:space="preserve"><value>Bypass local proxy</value></data>
+  <data name="Set_RelayOnly" xml:space="preserve"><value>Cloud relay only</value></data>
+  <data name="Set_ConnWarn" xml:space="preserve"><value>Show Connection Warnings</value></data>
+  <data name="Set_ConfWarn" xml:space="preserve"><value>Show Configuration Warnings</value></data>
+  <data name="Set_AudioChannels" xml:space="preserve"><value>Audio Channels</value></data>
+  <data name="Set_AudioStereo" xml:space="preserve"><value>Stereo 2.0</value></data>
+  <data name="Set_Audio51" xml:space="preserve"><value>5.1 Surround</value></data>
+  <data name="Set_Audio71" xml:space="preserve"><value>7.1 Surround</value></data>
+  <data name="Set_MuteHost" xml:space="preserve"><value>Mute Host Local Speakers</value></data>
+  <data name="Set_MuteFocus" xml:space="preserve"><value>Mute When Unfocused</value></data>
+  <data name="Set_SysKeys" xml:space="preserve"><value>Capture System Keys</value></data>
+  <data name="Set_SysKeysOff" xml:space="preserve"><value>Off</value></data>
+  <data name="Set_SysKeysFull" xml:space="preserve"><value>Fullscreen Only</value></data>
+  <data name="Set_SysKeysAlways" xml:space="preserve"><value>Always</value></data>
+  <data name="Set_AbsMouse" xml:space="preserve"><value>Absolute Mouse Mode</value></data>
+  <data name="Set_AbsTouch" xml:space="preserve"><value>Direct Touchscreen Mode</value></data>
+  <data name="Set_SwapMouse" xml:space="preserve"><value>Swap Mouse Buttons</value></data>
+  <data name="Set_ReverseScroll" xml:space="preserve"><value>Reverse Scroll Direction</value></data>
+  <data name="Set_MultiGamepad" xml:space="preserve"><value>Multi-Controller Support</value></data>
+  <data name="Set_SwapFace" xml:space="preserve"><value>Swap A/B and X/Y Face Buttons</value></data>
+  <data name="Set_GamepadMouse" xml:space="preserve"><value>Hold Start for Gamepad Mouse</value></data>
+  <data name="Set_BgGamepad" xml:space="preserve"><value>Capture Gamepad in Background</value></data>
+  <data name="Set_ServerUrl" xml:space="preserve"><value>Server URL</value></data>
+  <data name="Set_SaveReconnect" xml:space="preserve"><value>Save &amp; Reconnect</value></data>
+  <data name="Set_AutoConnect" xml:space="preserve"><value>Auto-Connect on Startup</value></data>
+  <data name="Set_UdpPort" xml:space="preserve"><value>STUN Port Override</value></data>
+  <data name="Set_UdpPortDesc" xml:space="preserve"><value>0 = use STUN port advertised by signaling server</value></data>
+  <data name="Set_Mtu" xml:space="preserve"><value>UDP Packet Size</value></data>
+  <data name="Set_EnableEncryption" xml:space="preserve"><value>Encrypted Transport</value></data>
+  <data name="Set_EnableEncryptionDesc" xml:space="preserve"><value>Encrypt traffic end to end with AES-256-GCM; both host and controller must use the same setting</value></data>
+  <data name="Set_DisableEncryptionWarnTitle" xml:space="preserve"><value>Disable Encrypted Transport Warning</value></data>
+  <data name="Set_DisableEncryptionWarnBody" xml:space="preserve"><value>Warning: Disabling encryption sends remote video, audio, and keyboard or mouse input in plaintext over the network, where it can be intercepted or tampered with. Only use this on a fully trusted local network, and both host and controller must disable encryption to connect. Are you sure you want to disable encrypted transport?</value></data>
+  <data name="Set_DisableEncryptionConfirm" xml:space="preserve"><value>Disable Anyway</value></data>
+  <data name="Settings_CustomResLabel" xml:space="preserve"><value>Custom Resolution</value></data>
+  <data name="Settings_CustomFpsLabel" xml:space="preserve"><value>Custom Frame Rate</value></data>
+  <data name="Settings_LangRestartNotice" xml:space="preserve"><value>Language saved, restarting Osmium to apply changes...</value></data>
+  <data name="Settings_LangRestartPendingTitle" xml:space="preserve"><value>Restart After Remote Session</value></data>
+  <data name="Settings_LangRestartPendingMsg" xml:space="preserve"><value>A remote session is currently active. Your language choice has been saved and Osmium will exit and restart automatically after the remote session ends.</value></data>
+  <data name="Gamepad_HeaderTitle" xml:space="preserve"><value>Gamepad Mapper</value></data>
+  <data name="Gamepad_RefreshBtn" xml:space="preserve"><value>Refresh</value></data>
+  <data name="Gamepad_RowSelect" xml:space="preserve"><value>Controller</value></data>
+  <data name="Gamepad_TypeStd" xml:space="preserve"><value>Standard</value></data>
+  <data name="Gamepad_TypeRaw" xml:space="preserve"><value>Raw Joystick</value></data>
+  <data name="Gamepad_MetaFmt" xml:space="preserve"><value>GUID: {0} - Buttons: {1} - Axes: {2} - Hats: {3}</value></data>
+  <data name="Gamepad_ApplyBtn" xml:space="preserve"><value>Apply</value></data>
+  <data name="Gamepad_ApplyOk" xml:space="preserve"><value>Mapping applied</value></data>
+  <data name="Gamepad_ApplyFail" xml:space="preserve"><value>Invalid SDL mapping string</value></data>
+  <data name="Dialog_IncomingTitle" xml:space="preserve"><value>Incoming Remote Control Request</value></data>
+  <data name="Dialog_IncomingBody" xml:space="preserve"><value>Device &quot;{0}&quot; - {1} wants to control this PC.&#x0a;Source IP: {2}&#x0a;&#x0a;Allow connection?</value></data>
+  <data name="Dialog_Allow" xml:space="preserve"><value>Allow</value></data>
+  <data name="Dialog_Deny" xml:space="preserve"><value>Deny</value></data>
+  <data name="Dialog_Ok" xml:space="preserve"><value>OK</value></data>
+  <data name="Dialog_Cancel" xml:space="preserve"><value>Cancel</value></data>
+  <data name="Dialog_Close" xml:space="preserve"><value>Close</value></data>
+  <data name="Conn_InvalidId" xml:space="preserve"><value>Please enter a valid target Device ID</value></data>
+  <data name="Conn_EmptyCode" xml:space="preserve"><value>Please enter an access code</value></data>
+  <data name="Conn_Offline" xml:space="preserve"><value>Device is offline; please check network or server URL</value></data>
+  <data name="Conn_CooldownWait" xml:space="preserve"><value>Please wait {0}s before connecting again</value></data>
+  <data name="Conn_Probing" xml:space="preserve"><value>Detecting network path...</value></data>
+  <data name="Conn_BindFailed" xml:space="preserve"><value>Unable to bind local transport port</value></data>
+  <data name="Conn_Requesting" xml:space="preserve"><value>Connecting to {0}...</value></data>
+  <data name="Conn_Rejected" xml:space="preserve"><value>Connection rejected {0}: {1}</value></data>
+  <data name="Conn_EncryptionMismatch" xml:space="preserve"><value>Encryption setting mismatch: both host and controller must enable or disable encrypted transport</value></data>
+  <data name="Conn_VerifyingAuth" xml:space="preserve"><value>Verifying access code...</value></data>
+  <data name="Conn_CheckingVersion" xml:space="preserve"><value>Checking version compatibility with server...</value></data>
+  <data name="Conn_VersionIncompatible" xml:space="preserve"><value>Incompatible versions: {0}</value></data>
+  <data name="Conn_VersionTimeout" xml:space="preserve"><value>Version compatibility check timed out</value></data>
+  <data name="Conn_BridgeTimeout" xml:space="preserve"><value>Timed out establishing connection bridge</value></data>
+  <data name="Conn_Punching" xml:space="preserve"><value>Establishing direct channel...</value></data>
+  <data name="Conn_PunchFailed" xml:space="preserve"><value>Failed to establish connection (direct and cloud relay unavailable)</value></data>
+  <data name="Conn_VerifyingDirect" xml:space="preserve"><value>Direct channel active, verifying access code...</value></data>
+  <data name="Conn_InvalidCode" xml:space="preserve"><value>Incorrect access code</value></data>
+  <data name="Conn_AuthTimeout" xml:space="preserve"><value>Verification timed out</value></data>
+  <data name="Conn_Starting" xml:space="preserve"><value>Verified, starting remote desktop...</value></data>
+  <data name="Conn_SessionEnded" xml:space="preserve"><value>Session ended</value></data>
+  <data name="Conn_Timeout" xml:space="preserve"><value>Connection timed out or canceled</value></data>
+  <data name="Tab_CaptureSecurity" xml:space="preserve"><value>Capture &amp; Security</value></data>
+  <data name="Assist_ConnectingTitle" xml:space="preserve"><value>Connecting to Remote Device</value></data>
+  <data name="Assist_CancelBtn" xml:space="preserve"><value>Cancel</value></data>
+  <data name="Assist_TargetLabel" xml:space="preserve"><value>Target device: {0}</value></data>
+  <data name="Assist_CopiedBtn" xml:space="preserve"><value>Copied ✓</value></data>
+  <data name="Assist_ErrorTitle" xml:space="preserve"><value>Connection Failed</value></data>
+  <data name="Assist_OkBtn" xml:space="preserve"><value>OK</value></data>
+  <data name="Gamepad_VisualTitle" xml:space="preserve"><value>Visual Controller Mapper &amp; Live Tester</value></data>
+  <data name="Gamepad_BindHintIdle" xml:space="preserve"><value>Click any button, D-pad, trigger, or stick on the diagram to customize its binding</value></data>
+  <data name="Gamepad_BindListening" xml:space="preserve"><value>Listening for [{0}] — press any controller button or move a stick...</value></data>
+  <data name="Gamepad_CancelBindBtn" xml:space="preserve"><value>Cancel</value></data>
+  <data name="Gamepad_ClearBindBtn" xml:space="preserve"><value>Clear Binding</value></data>
+  <data name="Gamepad_PresetXboxBtn" xml:space="preserve"><value>Reset Default</value></data>
+  <data name="Gamepad_QuickSettingsTitle" xml:space="preserve"><value>Controller Behavior</value></data>
+  <data name="Gamepad_AdvancedRawLabel" xml:space="preserve"><value>Generated Mapping</value></data>
+  <data name="Gamepad_NoPadTip" xml:space="preserve"><value>No controller detected. Connect a controller and click Refresh to test or remap.</value></data>
+  <data name="Gamepad_BoundFmt" xml:space="preserve"><value>Bound [{0}] to {1}</value></data>
+  <data name="Gamepad_ClearedFmt" xml:space="preserve"><value>Cleared binding for [{0}]</value></data>
+  <data name="Gamepad_ResetDialogTitle" xml:space="preserve"><value>Default Layout Restored</value></data>
+  <data name="Gamepad_ResetOk" xml:space="preserve"><value>Reset to standard controller layout</value></data>
+  <data name="Gamepad_SwapBadge" xml:space="preserve"><value>A/B &amp; X/Y face swap active</value></data>
+  <data name="Gamepad_Part_A" xml:space="preserve"><value>Button A</value></data>
+  <data name="Gamepad_Part_B" xml:space="preserve"><value>Button B</value></data>
+  <data name="Gamepad_Part_X" xml:space="preserve"><value>Button X</value></data>
+  <data name="Gamepad_Part_Y" xml:space="preserve"><value>Button Y</value></data>
+  <data name="Gamepad_Part_LB" xml:space="preserve"><value>Left Bumper LB</value></data>
+  <data name="Gamepad_Part_RB" xml:space="preserve"><value>Right Bumper RB</value></data>
+  <data name="Gamepad_Part_LT" xml:space="preserve"><value>Left Trigger LT</value></data>
+  <data name="Gamepad_Part_RT" xml:space="preserve"><value>Right Trigger RT</value></data>
+  <data name="Gamepad_Part_Back" xml:space="preserve"><value>View / Back</value></data>
+  <data name="Gamepad_Part_Guide" xml:space="preserve"><value>Guide</value></data>
+  <data name="Gamepad_Part_Start" xml:space="preserve"><value>Menu / Start</value></data>
+  <data name="Gamepad_Part_LS" xml:space="preserve"><value>Left Stick Click L3</value></data>
+  <data name="Gamepad_Part_RS" xml:space="preserve"><value>Right Stick Click R3</value></data>
+  <data name="Gamepad_Part_LX" xml:space="preserve"><value>Left Stick X Axis</value></data>
+  <data name="Gamepad_Part_LY" xml:space="preserve"><value>Left Stick Y Axis</value></data>
+  <data name="Gamepad_Part_RX" xml:space="preserve"><value>Right Stick X Axis</value></data>
+  <data name="Gamepad_Part_RY" xml:space="preserve"><value>Right Stick Y Axis</value></data>
+  <data name="Gamepad_Part_Up" xml:space="preserve"><value>D-Pad Up</value></data>
+  <data name="Gamepad_Part_Down" xml:space="preserve"><value>D-Pad Down</value></data>
+  <data name="Gamepad_Part_Left" xml:space="preserve"><value>D-Pad Left</value></data>
+  <data name="Gamepad_Part_Right" xml:space="preserve"><value>D-Pad Right</value></data>
+  <data name="Host_RowDrivers" xml:space="preserve"><value>Virtual Peripheral Drivers</value></data>
+  <data name="Host_DriversReady" xml:space="preserve"><value>USB/IP virtual mouse and audio drivers ready</value></data>
+  <data name="Host_DriversMissing" xml:space="preserve"><value>USB/IP virtual peripheral driver not installed</value></data>
+  <data name="Host_DriversInstallBtn" xml:space="preserve"><value>Install Driver</value></data>
+  <data name="Host_DriversReinstallBtn" xml:space="preserve"><value>Repair / Reinstall</value></data>
+  <data name="Host_DriversUninstallBtn" xml:space="preserve"><value>Uninstall Driver</value></data>
+  <data name="Host_DriversUninstallTitle" xml:space="preserve"><value>Uninstall Virtual Driver</value></data>
+  <data name="Host_DriversUninstallConfirm" xml:space="preserve"><value>Remove USB/IP virtual peripheral driver and Driver Store packages from this PC?</value></data>
+  <data name="Host_RowSystemService" xml:space="preserve"><value>System Input Service</value></data>
+  <data name="Host_SystemServiceReady" xml:space="preserve"><value>Running</value></data>
+  <data name="Host_SystemServiceMissing" xml:space="preserve"><value>Not enabled</value></data>
+  <data name="Host_SystemServiceInstallBtn" xml:space="preserve"><value>Enable Service</value></data>
+  <data name="Host_SystemServiceReinstallBtn" xml:space="preserve"><value>Repair / Reinstall</value></data>
+  <data name="Host_SystemServiceUninstallBtn" xml:space="preserve"><value>Uninstall Service</value></data>
+  <data name="Host_SystemServiceUninstallTitle" xml:space="preserve"><value>Uninstall System Input Service</value></data>
+  <data name="Host_SystemServiceUninstallConfirm" xml:space="preserve"><value>Without this service, standard-privilege remote control cannot interact with elevated windows or UAC prompts. Continue?</value></data>
+  <data name="Home_SystemServicePrompt" xml:space="preserve"><value>System input service is not enabled; remote control may stop responding on elevated windows</value></data>
+  <data name="Home_SystemServiceEnableBtn" xml:space="preserve"><value>Enable Now</value></data>
+  <data name="Host_RowAllowDriverMgmt" xml:space="preserve"><value>Allow remote virtual driver install / uninstall</value></data>
+  <data name="Host_RowAllowDriverMgmtDesc" xml:space="preserve"><value>Allow connected controller to deploy or remove virtual drivers on this host</value></data>
+  <data name="Host_RowRequireDriverConfirm" xml:space="preserve"><value>Require local confirmation before remote driver change</value></data>
+  <data name="Host_RowRequireDriverConfirmDesc" xml:space="preserve"><value>Show an explicit confirmation dialog on this PC before approving remote driver install/uninstall</value></data>
+  <data name="Dialog_DriverConfirmTitle" xml:space="preserve"><value>Remote Driver Security Prompt</value></data>
+  <data name="Dialog_DriverActionInstall" xml:space="preserve"><value>install</value></data>
+  <data name="Dialog_DriverActionUninstall" xml:space="preserve"><value>uninstall</value></data>
+  <data name="Dialog_DriverConfirmBodyFmt" xml:space="preserve"><value>Remote controller "{0}" requests to {1} virtual peripheral drivers on this PC. Allow?</value></data>
+  <data name="Dialog_DefaultPeerName" xml:space="preserve"><value>Remote Peer</value></data>
+  <data name="Common_On" xml:space="preserve"><value>On</value></data>
+  <data name="Common_Off" xml:space="preserve"><value>Off</value></data>
+  <data name="Startup_ErrorCaption" xml:space="preserve"><value>Osmium Startup Error</value></data>
+  <data name="Startup_ErrorTitleFmt" xml:space="preserve"><value>Osmium failed to start - {0}</value></data>
+  <data name="Startup_CrashLogSavedFmt" xml:space="preserve"><value>Crash log saved to:</value></data>
+  <data name="Crash_ErrorCaption" xml:space="preserve"><value>Osmium Error</value></data>
+  <data name="Crash_ErrorTitleFmt" xml:space="preserve"><value>Osmium encountered an error ({0})</value></data>
+  <data name="Update_WindowTitle" xml:space="preserve"><value>What's new</value></data>
+  <data name="Update_TitleFmt" xml:space="preserve"><value>Osmium {0} is available</value></data>
+  <data name="Update_NoNotes" xml:space="preserve"><value>A new version is available.</value></data>
+  <data name="Update_DownloadInstaller" xml:space="preserve"><value>Download installer</value></data>
+  <data name="Update_DownloadPortable" xml:space="preserve"><value>Download portable ZIP</value></data>
+  <data name="Update_Close" xml:space="preserve"><value>Close</value></data>
+  <data name="Session_DefaultHostTitle" xml:space="preserve"><value>Remote Device</value></data>
+  <data name="Session_WaitingVideo" xml:space="preserve"><value>Starting remote desktop stream...</value></data>
+  <data name="Session_PipelineInitFailed" xml:space="preserve"><value>Failed to initialize WinUI 3 D3D11 video pipeline</value></data>
+  <data name="Session_MenuTooltip" xml:space="preserve"><value>Control Menu</value></data>
+  <data name="Session_MenuTitle" xml:space="preserve"><value>Remote Control &amp; Session</value></data>
+  <data name="Session_ViewResTitle" xml:space="preserve"><value>View Resolution</value></data>
+  <data name="Session_NativeResUnknown" xml:space="preserve"><value>Host native resolution: --</value></data>
+  <data name="Session_NativeResFmt" xml:space="preserve"><value>Host native resolution: {0} × {1}</value></data>
+  <data name="Session_ScaleNativeFmt" xml:space="preserve"><value>100% Native Quality - {0}×{1}</value></data>
+  <data name="Session_ScalePercentFmt" xml:space="preserve"><value>{0}% Downscale - {1}×{2}</value></data>
+  <data name="Session_ScaleBoxFmt" xml:space="preserve"><value>≤ {0}×{1} Aspect Fit - {2}×{3}</value></data>
+  <data name="Session_FpsColorTitle" xml:space="preserve"><value>Frame Rate &amp; Color</value></data>
+  <data name="Session_HdrHeader" xml:space="preserve"><value>HDR 10-bit</value></data>
+  <data name="Session_HdrRequiresHostHint" xml:space="preserve"><value>Enable Windows HDR on the host first to use HDR10</value></data>
+  <data name="Session_Yuv444Header" xml:space="preserve"><value>YUV 4:4:4 Chroma</value></data>
+  <data name="Session_VsyncHeader" xml:space="preserve"><value>Vertical Sync</value></data>
+  <data name="Session_MouseModeTitle" xml:space="preserve"><value>Mouse Mode</value></data>
+  <data name="Session_MouseController" xml:space="preserve"><value>Controller Mouse</value></data>
+  <data name="Session_MouseVirtual" xml:space="preserve"><value>Host Mouse</value></data>
+  <data name="Session_MouseSmart" xml:space="preserve"><value>Smart Mouse</value></data>
+  <data name="Session_MouseSmartLocked" xml:space="preserve"><value>Smart - Locked</value></data>
+  <data name="Session_MouseVirtualPaused" xml:space="preserve"><value>Virtual - Click to Lock</value></data>
+  <data name="Session_UseControllerMouse" xml:space="preserve"><value>Use Controller Mouse</value></data>
+  <data name="Session_UseVirtualMouse" xml:space="preserve"><value>Use Host Mouse</value></data>
+  <data name="Session_SmartMode" xml:space="preserve"><value>Smart Mode</value></data>
+  <data name="Session_ReleaseCursorLock" xml:space="preserve"><value>Release Mouse Lock</value></data>
+  <data name="Session_AudioTitle" xml:space="preserve"><value>Virtual Audio Peripherals</value></data>
+  <data name="Session_VirtualSpeaker" xml:space="preserve"><value>Virtual Speaker</value></data>
+  <data name="Session_VirtualMic" xml:space="preserve"><value>Virtual Microphone</value></data>
+  <data name="Session_LocalMicHeader" xml:space="preserve"><value>Local Capture Microphone</value></data>
+  <data name="Session_MicDefaultFmt" xml:space="preserve"><value>{0} - System Default</value></data>
+  <data name="Session_NoLocalMic" xml:space="preserve"><value>No local microphone detected</value></data>
+  <data name="Session_DriversTitle" xml:space="preserve"><value>Host Virtual Driver Management</value></data>
+  <data name="Session_DriverChecking" xml:space="preserve"><value>Checking host driver status...</value></data>
+  <data name="Session_DriverUsbReady" xml:space="preserve"><value>USB/IP virtual peripheral driver ready</value></data>
+  <data name="Session_DriverUsbMissing" xml:space="preserve"><value>USB/IP virtual peripheral driver not installed</value></data>
+  <data name="Session_DriverPolicyEnabled" xml:space="preserve"><value>Remote driver management enabled</value></data>
+  <data name="Session_DriverPolicyDisabled" xml:space="preserve"><value>Host policy disabled remote install/uninstall</value></data>
+  <data name="Session_RemoteInstallDriver" xml:space="preserve"><value>Install Remote Driver</value></data>
+  <data name="Session_RemoteReinstallDriver" xml:space="preserve"><value>Repair / Reinstall Driver</value></data>
+  <data name="Session_RemoteUninstallDriver" xml:space="preserve"><value>Uninstall Remote Driver</value></data>
+  <data name="Session_OsdTitle" xml:space="preserve"><value>Performance HUD</value></data>
+  <data name="Session_OsdToggleHeader" xml:space="preserve"><value>Show bottom-right click-through HUD</value></data>
+  <data name="Session_OsdDetailHeader" xml:space="preserve"><value>HUD Detail Level</value></data>
+  <data name="Session_OsdCompact" xml:space="preserve"><value>Compact</value></data>
+  <data name="Session_OsdStandard" xml:space="preserve"><value>Standard</value></data>
+  <data name="Session_OsdDetailed" xml:space="preserve"><value>Detailed</value></data>
+  <data name="Session_SysControlTitle" xml:space="preserve"><value>System Control</value></data>
+  <data name="Session_ScreenLocked" xml:space="preserve"><value>Screen Locked</value></data>
+  <data name="Session_TaskManagerBtn" xml:space="preserve"><value>Task Manager</value></data>
+  <data name="Session_WindowControlTitle" xml:space="preserve"><value>Session Window</value></data>
+  <data name="Session_ToggleFullscreenTooltip" xml:space="preserve"><value>Toggle Fullscreen</value></data>
+  <data name="Session_FullscreenEnter" xml:space="preserve"><value>Fullscreen</value></data>
+  <data name="Session_FullscreenExit" xml:space="preserve"><value>Exit Fullscreen</value></data>
+  <data name="Session_DisconnectBtn" xml:space="preserve"><value>Disconnect Remote</value></data>
+  <data name="Session_DisconnectTooltip" xml:space="preserve"><value>Exit remote control</value></data>
+  <data name="Session_DebugInfoTitle" xml:space="preserve"><value>Live Connection &amp; Network Diagnostics</value></data>
+  <data name="Session_CopyBtn" xml:space="preserve"><value>Copy</value></data>
+  <data name="Session_EndedByHost" xml:space="preserve"><value>Host ended the session</value></data>
+  <data name="Session_EndedFmt" xml:space="preserve"><value>Disconnected: {0}</value></data>
+  <data name="Session_ToastLinkInterruptedFmt" xml:space="preserve"><value>Network interrupted, reconnecting… ({0}s)</value></data>
+  <data name="Session_ToastLinkRestored" xml:space="preserve"><value>Connection restored</value></data>
+  <data name="Session_LinkLostReason" xml:space="preserve"><value>network interrupted for over 20 seconds</value></data>
+  <data name="Session_ToastCursorCaptured" xml:space="preserve"><value>Cursor locked to host virtual mouse - Press Ctrl+Alt+Shift+M to release</value></data>
+  <data name="Session_ToastDriverInstallSent" xml:space="preserve"><value>Requested remote virtual driver install...</value></data>
+  <data name="Session_ToastDriverUninstallSent" xml:space="preserve"><value>Requested remote virtual driver uninstall...</value></data>
+  <data name="Session_ToastDebugCopied" xml:space="preserve"><value>Diagnostics copied to clipboard</value></data>
+  <data name="Session_NoticeSasSent" xml:space="preserve"><value>Sent Ctrl + Alt + Del to host</value></data>
+  <data name="Session_NoticeSasNeedsAdmin" xml:space="preserve"><value>Ctrl+Alt+Del requires host admin or service privilege</value></data>
+  <data name="Session_NoticeTaskMgrOpened" xml:space="preserve"><value>Opened Task Manager on host</value></data>
+  <data name="Session_NoticeDriverInstalled" xml:space="preserve"><value>Virtual peripheral driver installed on host</value></data>
+  <data name="Session_NoticeDriverInstallFailed" xml:space="preserve"><value>Host virtual peripheral driver install failed or UAC denied</value></data>
+  <data name="Session_NoticeDriverUninstalled" xml:space="preserve"><value>Virtual peripheral driver uninstalled on host</value></data>
+  <data name="Session_NoticeDriverUninstallFailed" xml:space="preserve"><value>Host virtual peripheral driver uninstall failed</value></data>
+  <data name="Session_NoticeDriverMgmtDisabled" xml:space="preserve"><value>Host disabled remote virtual driver management</value></data>
+  <data name="Session_NoticeDriverMgmtDenied" xml:space="preserve"><value>Host user declined remote driver operation</value></data>
+  <data name="Session_RouteLan" xml:space="preserve"><value>LAN Direct</value></data>
+  <data name="Session_RouteIpv6" xml:space="preserve"><value>IPv6 Direct</value></data>
+  <data name="Session_RouteDirect" xml:space="preserve"><value>Direct</value></data>
+  <data name="Session_OsdConnTypeFmt" xml:space="preserve"><value>Connection: {0}</value></data>
+  <data name="Session_OsdLatencyFmt" xml:space="preserve"><value>Latency: {0} ms</value></data>
+  <data name="Session_OsdNativeResFmt" xml:space="preserve"><value>Host Res: {0} × {1}</value></data>
+  <data name="Session_OsdStreamResFmt" xml:space="preserve"><value>Stream Res: {0} × {1}</value></data>
+  <data name="Session_OsdFpsFmt" xml:space="preserve"><value>FPS: {0}</value></data>
+  <data name="Session_OsdBitrateFmt" xml:space="preserve"><value>Bitrate: {0} Mbps</value></data>
+  <data name="Session_OsdDurationFmt" xml:space="preserve"><value>Duration: {0}</value></data>
+  <data name="Session_OsdPacketLossSimpleFmt" xml:space="preserve"><value>Loss: {0}% - Drops {1}</value></data>
+  <data name="Session_OsdPacketLossDetailedFmt" xml:space="preserve"><value>Loss: {0}% - {1}/{2} - Drops {3}</value></data>
+  <data name="Session_OsdDecodeFmt" xml:space="preserve"><value>Decode: {0} ms</value></data>
+  <data name="Session_OsdCodecFmt" xml:space="preserve"><value>Codec: {0} / {1} - {2} {3}</value></data>
+  <data name="Session_OsdMouseVirtual" xml:space="preserve"><value>Host Virtual Mouse</value></data>
+  <data name="Session_OsdMouseSmartVirtual" xml:space="preserve"><value>Smart Virtual</value></data>
+  <data name="Session_OsdMouseSmartController" xml:space="preserve"><value>Smart Controller</value></data>
+  <data name="Session_OsdMouseController" xml:space="preserve"><value>Controller Mouse</value></data>
+  <data name="Session_OsdMouseFmt" xml:space="preserve"><value>Mouse Mode: {0}</value></data>
+  <data name="Session_OsdPeerFmt" xml:space="preserve"><value>Peer: {0}</value></data>
+  <data name="Session_LocalAutoPort" xml:space="preserve"><value>Assigning...</value></data>
+  <data name="Session_DbgLineRouteFmt" xml:space="preserve"><value>Connection : {0}</value></data>
+  <data name="Session_DbgLineLocalFmt" xml:space="preserve"><value>Local      : {0}</value></data>
+  <data name="Session_DbgLinePeerFmt" xml:space="preserve"><value>Peer       : {0}</value></data>
+  <data name="Session_DbgLineSigHostFmt" xml:space="preserve"><value>Signaling  : {0} - {1}</value></data>
+  <data name="Session_DbgLineSigUriFmt" xml:space="preserve"><value>Server URI : {0}</value></data>
+  <data name="Session_DbgLineNativeFmt" xml:space="preserve"><value>Host Res   : {0} × {1}</value></data>
+  <data name="Session_DbgLineStreamFmt" xml:space="preserve"><value>Stream Res : {0} × {1}</value></data>
+  <data name="Session_DbgLinePerfFmt" xml:space="preserve"><value>Render/Delay : {0} FPS - RTT {1} ms - Decode {2} ms</value></data>
+  <data name="Session_DbgLineFpsPathFmt" xml:space="preserve"><value>Frame rate : Request {0} / Host target {1} / Receive {2} FPS - Host {3} / Client {4} Hz - VSync {5}</value></data>
+  <data name="Session_DbgLineBitrateFmt" xml:space="preserve"><value>Bitrate    : requested {0} / host target {1} / measured {2} Mbps</value></data>
+  <data name="Session_DbgLineDurationFmt" xml:space="preserve"><value>Duration   : {0}</value></data>
+  <data name="Session_DbgLineLossFmt" xml:space="preserve"><value>Loss/Drop  : {0}% - Lost {1} / Recv {2} - Drops {3}</value></data>
+  <data name="Session_DbgLineCodecFmt" xml:space="preserve"><value>Codecs     : {0} - {1} - {2} - {3}</value></data>
+  <data name="Session_DbgLinePeripheralFmt" xml:space="preserve"><value>Input/Audio: Mode {0} - Locked={1} - VirtualSpk={2} - VirtualMic={3}</value></data>
+  <data name="Nav_Account" xml:space="preserve"><value>Account</value></data>
+  <data name="Session_WhoControllingWhomFmt" xml:space="preserve"><value>{0} is controlling {1}</value></data>
+  <data name="Conn_AccountRequired" xml:space="preserve"><value>Only signed-in unlocked accounts can initiate remote control; being controlled does not require signing in</value></data>
+  <data name="Conn_BlacklistedByHost" xml:space="preserve"><value>The host account has blacklisted your account; connection refused</value></data>
+  <data name="Conn_CaptchaRequired" xml:space="preserve"><value>Please complete the security verification to continue</value></data>
+  <data name="Conn_CaptchaCancelled" xml:space="preserve"><value>Security verification cancelled</value></data>
+  <data name="Peer_ConnectAction" xml:space="preserve"><value>Remote Control</value></data>
+  <data name="Peer_ViewOnlyAction" xml:space="preserve"><value>View Only</value></data>
+  <data name="Peer_CopyIdAction" xml:space="preserve"><value>Copy Device ID</value></data>
+  <data name="Peer_BlacklistControllerBtn" xml:space="preserve"><value>Blacklist Controller</value></data>
+  <data name="Peer_MetaOs" xml:space="preserve"><value>Operating System</value></data>
+  <data name="Peer_MetaIp" xml:space="preserve"><value>Last Login IP</value></data>
+  <data name="Peer_MetaLastActive" xml:space="preserve"><value>Last Active Time</value></data>
+  <data name="Acc_CaptchaWindowTitle" xml:space="preserve"><value>Security Verification</value></data>
+  <data name="Acc_CaptchaHint" xml:space="preserve"><value>Please complete the verification below to continue</value></data>
+  <data name="Acc_CaptchaOpenBrowser" xml:space="preserve"><value>Open in Browser</value></data>
+  <data name="Acc_CaptchaLoadError" xml:space="preserve"><value>Embedded verification view failed to load; please click Open in Browser</value></data>
+  <data name="Acc_CaptchaSubmitting" xml:space="preserve"><value>Verification received; validating...</value></data>
+  <data name="Acc_CaptchaBrowserOpened" xml:space="preserve"><value>Verification opened in default browser; waiting for completion</value></data>
+  <data name="Acc_PageTitle" xml:space="preserve"><value>Account &amp; Security</value></data>
+  <data name="Acc_DefaultUser" xml:space="preserve"><value>Remote User</value></data>
+  <data name="Acc_RowAuthMode" xml:space="preserve"><value>Action Type</value></data>
+  <data name="Acc_ModeLogin" xml:space="preserve"><value>Sign In</value></data>
+  <data name="Acc_ModeRegister" xml:space="preserve"><value>Create Account</value></data>
+  <data name="Acc_ModeReset" xml:space="preserve"><value>Reset Password</value></data>
+  <data name="Acc_RowEmail" xml:space="preserve"><value>Email Address</value></data>
+  <data name="Acc_EmailPlaceholder" xml:space="preserve"><value>Enter email address</value></data>
+  <data name="Acc_NewEmailHeader" xml:space="preserve"><value>New Email Address</value></data>
+  <data name="Acc_RowUsername" xml:space="preserve"><value>Username</value></data>
+  <data name="Acc_UsernamePlaceholder" xml:space="preserve"><value>Auto-generated or custom username</value></data>
+  <data name="Acc_RandomNameBtn" xml:space="preserve"><value>Generate</value></data>
+  <data name="Acc_RowPassword" xml:space="preserve"><value>Password</value></data>
+  <data name="Acc_PasswordPlaceholder" xml:space="preserve"><value>Enter at least 8 characters</value></data>
+  <data name="Acc_RowConfirmPassword" xml:space="preserve"><value>Confirm Password</value></data>
+  <data name="Acc_ConfirmPasswordPlaceholder" xml:space="preserve"><value>Re-enter password</value></data>
+  <data name="Acc_RowOtp" xml:space="preserve"><value>Email Verification Code</value></data>
+  <data name="Acc_OtpPlaceholder" xml:space="preserve"><value>6-digit verification code</value></data>
+  <data name="Acc_SendOtpBtn" xml:space="preserve"><value>Send Code</value></data>
+  <data name="Acc_RowSubmitAction" xml:space="preserve"><value>Submit</value></data>
+  <data name="Acc_SubmitLogin" xml:space="preserve"><value>Sign In Now</value></data>
+  <data name="Acc_SubmitRegister" xml:space="preserve"><value>Register &amp; Sign In</value></data>
+  <data name="Acc_SubmitReset" xml:space="preserve"><value>Reset Password</value></data>
+  <data name="Acc_TabProfile" xml:space="preserve"><value>Profile &amp; Security</value></data>
+  <data name="Acc_TabDevices" xml:space="preserve"><value>Logged-in Devices</value></data>
+  <data name="Acc_TabHistory" xml:space="preserve"><value>30-Day Login History</value></data>
+  <data name="Acc_RowAvatar" xml:space="preserve"><value>Avatar</value></data>
+  <data name="Acc_ChangeAvatarBtn" xml:space="preserve"><value>Change Avatar</value></data>
+  <data name="Acc_SaveBtn" xml:space="preserve"><value>Save</value></data>
+  <data name="Acc_ChangeEmailBtn" xml:space="preserve"><value>Change Email</value></data>
+  <data name="Acc_RowAccountLock" xml:space="preserve"><value>Account Security Lock</value></data>
+  <data name="Acc_StatusNormal" xml:space="preserve"><value>Active</value></data>
+  <data name="Acc_StatusLocked" xml:space="preserve"><value>Locked</value></data>
+  <data name="Acc_LockBtn" xml:space="preserve"><value>Lock Account</value></data>
+  <data name="Acc_UnlockBtn" xml:space="preserve"><value>Unlock Account</value></data>
+  <data name="Acc_RowBlacklist" xml:space="preserve"><value>Remote Control Blacklist</value></data>
+  <data name="Acc_ManageBlacklistBtn" xml:space="preserve"><value>Manage Blacklist</value></data>
+  <data name="Acc_BlacklistEmpty" xml:space="preserve"><value>No blacklisted accounts</value></data>
+  <data name="Acc_UnblockBtn" xml:space="preserve"><value>Unblock</value></data>
+  <data name="Acc_RowSessionActions" xml:space="preserve"><value>Session &amp; Account</value></data>
+  <data name="Acc_LogoutBtn" xml:space="preserve"><value>Sign Out</value></data>
+  <data name="Acc_LogoutRevokeAllCheck" xml:space="preserve"><value>Also sign out of all other devices</value></data>
+  <data name="Acc_DeleteAccountBtn" xml:space="preserve"><value>Delete Account</value></data>
+  <data name="Acc_RemoveDeviceBtn" xml:space="preserve"><value>Remove Device</value></data>
+  <data name="Acc_HistoryEmpty" xml:space="preserve"><value>No login records in the last 30 days</value></data>
+  <data name="Acc_OtpSentFmt" xml:space="preserve"><value>Verification code sent to {0}; valid for 10 minutes</value></data>
+  <data name="Acc_MsgLoginSuccess" xml:space="preserve"><value>Signed in successfully</value></data>
+  <data name="Acc_MsgRegisterSuccess" xml:space="preserve"><value>Account created and signed in</value></data>
+  <data name="Acc_MsgResetSuccess" xml:space="preserve"><value>Password reset successfully; please sign in with your new password</value></data>
+  <data name="Acc_MsgProfileUpdated" xml:space="preserve"><value>Profile updated</value></data>
+  <data name="Acc_MsgEmailUpdated" xml:space="preserve"><value>Email address updated</value></data>
+  <data name="Acc_ErrInvalidEmail" xml:space="preserve"><value>Please enter a valid email address</value></data>
+  <data name="Acc_ErrPasswordLength" xml:space="preserve"><value>Password must be between 8 and 128 characters</value></data>
+  <data name="Acc_ErrPasswordMismatch" xml:space="preserve"><value>Passwords do not match</value></data>
+  <data name="Acc_ErrEnterOtpFirst" xml:space="preserve"><value>Please enter the 6-digit email verification code</value></data>
+  <data name="Acc_ErrLocked" xml:space="preserve"><value>Account is currently locked; please unlock it first</value></data>
+  <data name="Acc_ErrInvalidCredentials" xml:space="preserve"><value>Incorrect email or password</value></data>
+  <data name="Acc_ErrEmailRegistered" xml:space="preserve"><value>This email address is already registered</value></data>
+  <data name="Acc_ErrAccountNotFound" xml:space="preserve"><value>No account found for this email address</value></data>
+  <data name="Acc_ErrOtpExpired" xml:space="preserve"><value>Verification code has expired or does not exist; please request a new code</value></data>
+  <data name="Acc_ErrOtpInvalid" xml:space="preserve"><value>Incorrect verification code</value></data>
+  <data name="Acc_ErrOtpAttempts" xml:space="preserve"><value>Too many failed verification attempts; please request a new code</value></data>
+  <data name="Acc_ErrOtpCooldown" xml:space="preserve"><value>Verification code requested too frequently; please wait before retrying</value></data>
+  <data name="Acc_ErrCaptchaFailed" xml:space="preserve"><value>Security human verification failed or expired; please try again</value></data>
+  <data name="Acc_ErrGeetestNotConfigured" xml:space="preserve"><value>Security verification is temporarily unavailable; please try again later</value></data>
+  <data name="Acc_ErrSmtpNotConfigured" xml:space="preserve"><value>Email verification service is temporarily unavailable; please try again later</value></data>
+  <data name="Acc_ErrDeviceLimit" xml:space="preserve"><value>A single account can sign in on up to 1000 devices; please remove an unused device first</value></data>
+  <data name="Acc_ErrInvalidAvatar" xml:space="preserve"><value>Avatar image is invalid or exceeds the size limit</value></data>
+  <data name="Acc_ErrInvalidUsername" xml:space="preserve"><value>Please enter a valid username</value></data>
+  <data name="Acc_ErrAuthRequired" xml:space="preserve"><value>Session expired; please sign in again</value></data>
+  <data name="Acc_ErrRateLimited" xml:space="preserve"><value>Too many requests; please try again shortly</value></data>
+  <data name="Acc_ErrGeneric" xml:space="preserve"><value>Request failed; please try again</value></data>
+  <data name="Acc_StepProgressFmt" xml:space="preserve"><value>Step {0} of {1}</value></data>
+  <data name="Acc_StepAccount" xml:space="preserve"><value>Account Email</value></data>
+  <data name="Acc_StepVerify" xml:space="preserve"><value>Verification</value></data>
+  <data name="Acc_StepPassword" xml:space="preserve"><value>Password</value></data>
+  <data name="Acc_StepSetPassword" xml:space="preserve"><value>Set Password</value></data>
+  <data name="Acc_StepNewPassword" xml:space="preserve"><value>New Password</value></data>
+  <data name="Acc_WizardNextBtn" xml:space="preserve"><value>Next</value></data>
+  <data name="Acc_WizardBackBtn" xml:space="preserve"><value>Back</value></data>
+  <data name="Acc_WizardSendAndNextBtn" xml:space="preserve"><value>Send Code and Continue</value></data>
+  <data name="Acc_WizardResendBtn" xml:space="preserve"><value>Resend</value></data>
+  <data name="Acc_WizardChangeBtn" xml:space="preserve"><value>Change</value></data>
+  <data name="Acc_WizardCurrentEmail" xml:space="preserve"><value>Current Email</value></data>
+  <data name="Acc_WizardNewEmail" xml:space="preserve"><value>New Email</value></data>
+  <data name="Acc_ErrSmtpSendFailed" xml:space="preserve"><value>Failed to send verification email; please try again later</value></data>
+  <data name="Acc_ErrServiceBusy" xml:space="preserve"><value>Cloud service is temporarily unavailable; please try again later</value></data>
+  <data name="Acc_ErrNetwork" xml:space="preserve"><value>Network connection failed; please check your connection</value></data>
+  <data name="Conn_TargetOffline" xml:space="preserve"><value>Target device is currently offline</value></data>
+  <data name="Conn_TargetRemoteDisabled" xml:space="preserve"><value>Target device has disabled remote control</value></data>
+  <data name="Conn_SelfConnect" xml:space="preserve"><value>Cannot connect to this device itself</value></data>
+  <data name="Conn_RejectedCode" xml:space="preserve"><value>Connection rejected - {0}</value></data>
+  <data name="Assist_LoginRequiredHint" xml:space="preserve"><value>Sign in to initiate remote control</value></data>
+  <data name="Assist_GoLoginBtn" xml:space="preserve"><value>Sign In</value></data>
+  <data name="Tab_Devices" xml:space="preserve"><value>Devices</value></data>
+  <data name="Set_ShowSidebarDevices" xml:space="preserve"><value>Show same-account devices in sidebar</value></data>
+  <data name="Set_ShowSidebarDevicesDesc" xml:space="preserve"><value>Display other devices signed into the same account in the left sidebar</value></data>
+  <data name="Set_DevicesSectionTitle" xml:space="preserve"><value>Signed-In Account Devices</value></data>
+  <data name="Set_DevicesLoginPromptTitle" xml:space="preserve"><value>Not Signed In</value></data>
+  <data name="Set_DevicesLoginPromptDesc" xml:space="preserve"><value>Sign in to your Osmium account to manage sidebar visibility and sign out devices</value></data>
+  <data name="Set_DevicesEmpty" xml:space="preserve"><value>No signed-in devices found for this account</value></data>
+  <data name="Set_DeviceThisTag" xml:space="preserve"><value>This Device</value></data>
+  <data name="Set_DeviceSidebarToggleLabel" xml:space="preserve"><value>Sidebar</value></data>
+  <data name="Set_DeviceSignOutBtn" xml:space="preserve"><value>Sign Out</value></data>
+  <data name="Set_DeviceSignOutTitle" xml:space="preserve"><value>Sign Out Device</value></data>
+  <data name="Set_DeviceSignOutBodyFmt" xml:space="preserve"><value>Sign out {0} from your account? It will need to sign in again to access account features.</value></data>
+  <data name="Set_DeviceSignOutSelfBodyFmt" xml:space="preserve"><value>Sign out this device {0} from your account?</value></data>
+  <data name="Set_DeviceSignOutSuccess" xml:space="preserve"><value>Device signed out successfully</value></data>
+  <data name="Acc_WizardHaveOtpBtn" xml:space="preserve"><value>Have a code? Enter directly</value></data>
+  <data name="Acc_OtpSendCooldownFmt" xml:space="preserve"><value>Send Code - {0}s</value></data>
+  <data name="Acc_OtpResendCooldownFmt" xml:space="preserve"><value>Resend - {0}s</value></data>
+  <data name="Acc_ModeLoginDesc" xml:space="preserve"><value>Sign in with your existing email and password</value></data>
+  <data name="Acc_ModeRegisterDesc" xml:space="preserve"><value>Create a new Osmium account with email verification</value></data>
+  <data name="Acc_ModeResetDesc" xml:space="preserve"><value>Reset your account password via email verification</value></data>
+  <data name="Set_DeviceRenameBtn" xml:space="preserve"><value>Rename</value></data>
+  <data name="Set_DeviceRenameTitle" xml:space="preserve"><value>Rename Device</value></data>
+  <data name="Set_DeviceRenameHeader" xml:space="preserve"><value>Custom Device Name</value></data>
+  <data name="Set_DeviceRenameHintFmt" xml:space="preserve"><value>Original name - {0} - Up to 24 characters</value></data>
+  <data name="Set_DeviceClearRenameBtn" xml:space="preserve"><value>Clear Rename</value></data>
+  <data name="Set_DeviceRenameSuccess" xml:space="preserve"><value>Device name updated</value></data>
+  <data name="Set_DeviceRenameCleared" xml:space="preserve"><value>Restored default device name</value></data>
+  <data name="Host_AlertConnectedTitle" xml:space="preserve"><value>Remote Control Connected</value></data>
+  <data name="Host_AlertConnectedBodyFmt" xml:space="preserve"><value>{0} is now remotely controlling this computer</value></data>
+  <data name="Session_ClipboardTransferTitle" xml:space="preserve"><value>Clipboard &amp; File Transfer</value></data>
+  <data name="Session_SharedClipboardHeader" xml:space="preserve"><value>Shared Clipboard (Controller → Host)</value></data>
+  <data name="Session_FileTransferHeader" xml:space="preserve"><value>File Transfer (Copy &amp; Paste)</value></data>
+  <data name="Session_ToastSharedClipboardOn" xml:space="preserve"><value>Shared clipboard enabled (Controller → Host)</value></data>
+  <data name="Session_ToastSharedClipboardOff" xml:space="preserve"><value>Shared clipboard disabled</value></data>
+  <data name="Session_ToastFileTransferOn" xml:space="preserve"><value>File transfer enabled; copy and paste files directly</value></data>
+  <data name="Session_ToastFileTransferOff" xml:space="preserve"><value>File transfer disabled</value></data>
+  <data name="Session_ToastHostFileTransferDisabled" xml:space="preserve"><value>File transfer is disabled in Host settings</value></data>
+  <data name="Session_ToastClipboardTooLargeFmt" xml:space="preserve"><value>Clipboard content exceeds max sync size ({0} MB)</value></data>
+  <data name="Session_FileSendingFmt" xml:space="preserve"><value>Sending to host: {0} ({1}%)</value></data>
+  <data name="Session_FileReceivingFmt" xml:space="preserve"><value>Receiving from host: {0} ({1}%)</value></data>
+  <data name="Session_FileSentReadyFmt" xml:space="preserve"><value>Sent {0} item(s) to host; press Ctrl+V on host to paste</value></data>
+  <data name="Session_FileReceivedReadyFmt" xml:space="preserve"><value>Received {0} item(s) from host; press Ctrl+V locally to paste</value></data>
+  <data name="Session_ToastFileTooLargeFmt" xml:space="preserve"><value>Selected files exceed max transfer size ({0} MB)</value></data>
+  <data name="Session_ToastFileDirectionBlocked" xml:space="preserve"><value>Blocked by current file transfer direction setting</value></data>
+  <data name="Session_ToastFileTransferFailed" xml:space="preserve"><value>File transfer failed; please copy and try again</value></data>
+  <data name="Set_SecClipboardTransfer" xml:space="preserve"><value>Clipboard &amp; File Transfer</value></data>
+  <data name="Set_SharedClipboardDefault" xml:space="preserve"><value>Enable shared clipboard by default</value></data>
+  <data name="Set_SharedClipboardDefaultDesc" xml:space="preserve"><value>One-way sync of controller clipboard to host; can be toggled anytime in the session menu</value></data>
+  <data name="Set_SharedClipboardImages" xml:space="preserve"><value>Sync clipboard images</value></data>
+  <data name="Set_SharedClipboardImagesDesc" xml:space="preserve"><value>Sync screenshots and images in addition to plain text when shared clipboard is active</value></data>
+  <data name="Set_SharedClipboardMaxSize" xml:space="preserve"><value>Max clipboard sync size</value></data>
+  <data name="Set_FileTransferDefault" xml:space="preserve"><value>Enable file transfer by default</value></data>
+  <data name="Set_FileTransferDefaultDesc" xml:space="preserve"><value>Copy and paste files directly between controller and host; can be toggled in the session menu</value></data>
+  <data name="Set_FileTransferDirection" xml:space="preserve"><value>File transfer direction</value></data>
+  <data name="Set_FileDirBidirectional" xml:space="preserve"><value>Bidirectional (Copy &amp; Paste)</value></data>
+  <data name="Set_FileDirCtrlToHost" xml:space="preserve"><value>Controller → Host only</value></data>
+  <data name="Set_FileDirHostToCtrl" xml:space="preserve"><value>Host → Controller only</value></data>
+  <data name="Set_FileTransferMaxSize" xml:space="preserve"><value>Max single transfer size</value></data>
+  <data name="Set_FileTransferClearCache" xml:space="preserve"><value>Clear file transfer temp cache</value></data>
+  <data name="Set_FileTransferClearCacheDesc" xml:space="preserve"><value>Remove staged temporary files created during copy/paste file transfers</value></data>
+  <data name="Set_ClearCacheBtn" xml:space="preserve"><value>Clear Now</value></data>
+  <data name="Set_FileTransferCacheClearedFmt" xml:space="preserve"><value>Cleared file transfer cache ({0} MB freed)</value></data>
+  <data name="Set_FileTransferCacheEmpty" xml:space="preserve"><value>No temporary file transfer cache to clear</value></data>
+  <data name="Host_RowAllowFileTransfer" xml:space="preserve"><value>Allow controller file transfer</value></data>
+  <data name="Host_RowAllowFileTransferDesc" xml:space="preserve"><value>Allow copying and pasting files between controller and this computer during remote sessions</value></data>
+  <data name="Host_SecAlerts" xml:space="preserve"><value>Host Connection Alerts</value></data>
+  <data name="Host_RowNotifyOnConnect" xml:space="preserve"><value>Show Windows notification on remote connect</value></data>
+  <data name="Host_RowNotifyOnConnectDesc" xml:space="preserve"><value>Display a native Windows bottom-right toast alert when a controller connects to this computer</value></data>
+  <data name="Host_RowFlashTaskbarOnConnect" xml:space="preserve"><value>Highlight taskbar button red on remote connect</value></data>
+  <data name="Host_RowFlashTaskbarOnConnectDesc" xml:space="preserve"><value>Keep Osmium's taskbar button highlighted in solid red until you manually focus the window once or disconnect</value></data>
+  <data name="Conn_BlockedWhileHost" xml:space="preserve"><value>Cannot control other devices while this computer is being remotely controlled</value></data>
+  <data name="Session_RouteRelay" xml:space="preserve"><value>Cloud Relay</value></data>
+  <data name="Conn_ConnectingRelay" xml:space="preserve"><value>Connecting to Cloud Relay…</value></data>
+  <data name="Conn_RelayFailed" xml:space="preserve"><value>Could not connect to Cloud Relay</value></data>
+  <data name="Conn_SwitchingRelay" xml:space="preserve"><value>Direct connection unavailable, switching to Cloud Relay...</value></data>
+  <data name="Conn_PunchRetryingFmt" xml:space="preserve"><value>Retrying direct connection ({0}/{1})...</value></data>
+  <data name="Conn_VerifyingRelay" xml:space="preserve"><value>Cloud relay active, verifying access code...</value></data>
+  <data name="Session_ControlCenter" xml:space="preserve"><value>Control Center</value></data>
+  <data name="Session_MenuDisplay" xml:space="preserve"><value>Display</value></data>
+  <data name="Session_MenuQuality" xml:space="preserve"><value>Quality</value></data>
+  <data name="Session_MenuResolution" xml:space="preserve"><value>Resolution &amp; Scale</value></data>
+  <data name="Session_MenuFps" xml:space="preserve"><value>Frame Rate</value></data>
+  <data name="Session_HdrUnavailableShort" xml:space="preserve"><value>Unavailable</value></data>
+  <data name="Session_MenuMouse" xml:space="preserve"><value>Mouse &amp; Input</value></data>
+  <data name="Session_MenuAudio" xml:space="preserve"><value>Audio</value></data>
+  <data name="Session_MenuTools" xml:space="preserve"><value>Tools &amp; Drivers</value></data>
+  <data name="Session_MenuMore" xml:space="preserve"><value>More</value></data>
+  <data name="Session_ViewDebugInfo" xml:space="preserve"><value>View Diagnostics...</value></data>
+  <data name="Session_CopyDebugInfo" xml:space="preserve"><value>Copy Diagnostics</value></data>
+  <data name="Session_SwitchedDisplayFmt" xml:space="preserve"><value>Switched to display {0}</value></data>
+  <data name="Session_PrimaryDisplayTag" xml:space="preserve"><value>Primary</value></data>
+  <data name="Session_NoDisplays" xml:space="preserve"><value>No displays detected</value></data>
+  <data name="Acc_ModeQrLogin" xml:space="preserve"><value>QR Code Sign-In</value></data>
+  <data name="Acc_ModeQrLoginDesc" xml:space="preserve"><value>Scan with Osmium mobile app to sign in securely</value></data>
+  <data name="Acc_QrWaitingScan" xml:space="preserve"><value>Scan with Osmium mobile app</value></data>
+  <data name="Acc_QrScanned" xml:space="preserve"><value>Scanned — complete verification on phone</value></data>
+  <data name="Acc_QrAwaitingConfirm" xml:space="preserve"><value>Confirm sign-in on your phone</value></data>
+  <data name="Acc_QrExpired" xml:space="preserve"><value>QR code expired</value></data>
+  <data name="Acc_QrCancelled" xml:space="preserve"><value>Sign-in cancelled</value></data>
+  <data name="Acc_QrRefreshBtn" xml:space="preserve"><value>Refresh</value></data>
+  <data name="Acc_ErrQrExpired" xml:space="preserve"><value>QR code expired; please refresh</value></data>
+  <data name="Acc_ErrQrInvalid" xml:space="preserve"><value>QR sign-in session is invalid; please refresh</value></data>
+  <data name="Acc_ErrQrCooldown" xml:space="preserve"><value>Please wait before confirming sign-in</value></data>
+  <data name="Acc_ErrQrCancelled" xml:space="preserve"><value>QR sign-in was cancelled</value></data>
+  <data name="Acc_HistoryQrTag" xml:space="preserve"><value>QR</value></data>
+  <data name="Acc_HistoryQrExtTag" xml:space="preserve"><value>External QR</value></data>
+  <data name="Host_RowAllowRemotePower" xml:space="preserve"><value>Allow remote power control from same account</value></data>
+  <data name="Host_RowAllowRemotePowerDesc" xml:space="preserve"><value>Allow devices signed into the exact same account to wake (WoL), restart, or shut down this PC; Wake-on-LAN must also be enabled in motherboard BIOS</value></data>
+  <data name="Host_ConfigureWolBtn" xml:space="preserve"><value>Configure WoL</value></data>
+  <data name="Host_ConfigureWolTitle" xml:space="preserve"><value>Configure Windows Wake-on-LAN</value></data>
+  <data name="Host_ConfigureWolConfirm" xml:space="preserve"><value>Administrator permission is required to enable Wake-on-LAN on your network adapter and disable Windows Fast Startup (which can prevent remote wake). Please also make sure Wake-on-LAN is enabled in your motherboard BIOS.</value></data>
+  <data name="Host_ConfigureWolSuccess" xml:space="preserve"><value>Windows Wake-on-LAN configuration completed. Make sure Wake-on-LAN is enabled in your motherboard BIOS to wake this PC remotely from same-account devices.</value></data>
+  <data name="Host_ConfigureWolFailed" xml:space="preserve"><value>Automatic configuration did not complete (administrator permission may have been denied or the NIC driver does not expose this option). You can also enable Wake on Magic Packet manually in Device Manager.</value></data>
+  <data name="Host_WolStatusReady" xml:space="preserve"><value>WoL Ready</value></data>
+  <data name="Host_WolStatusNeedsConfig" xml:space="preserve"><value>WoL Needs Setup</value></data>
+  <data name="Host_WolNoNicFound" xml:space="preserve"><value>No physical NIC detected</value></data>
+  <data name="Power_DockLabel" xml:space="preserve"><value>Power</value></data>
+  <data name="Power_ActionWake" xml:space="preserve"><value>Wake Up (WoL)</value></data>
+  <data name="Power_ActionRestart" xml:space="preserve"><value>Restart</value></data>
+  <data name="Power_ActionShutdown" xml:space="preserve"><value>Shut Down</value></data>
+  <data name="Power_TargetNotEnabledHint" xml:space="preserve"><value>Remote power control is disabled on target PC</value></data>
+  <data name="Power_TargetNoMacHint" xml:space="preserve"><value>No NIC MAC address recorded for target PC</value></data>
+  <data name="Power_ConfirmRestartTitle" xml:space="preserve"><value>Confirm Remote Restart</value></data>
+  <data name="Power_ConfirmRestartBodyFmt" xml:space="preserve"><value>Restart "{0}" now? The target computer will force-restart in about 3 seconds and unsaved work may be lost.</value></data>
+  <data name="Power_ConfirmShutdownTitle" xml:space="preserve"><value>Confirm Remote Shutdown</value></data>
+  <data name="Power_ConfirmShutdownBodyFmt" xml:space="preserve"><value>Shut down "{0}" now? The target computer will force-shut down in about 3 seconds and unsaved work may be lost.</value></data>
+  <data name="Power_WakeAlreadyOnlineFmt" xml:space="preserve"><value>"{0}" is already online.</value></data>
+  <data name="Power_WakeSentWithRelayFmt" xml:space="preserve"><value>Wake signal sent to "{0}" (via local network and {1} online helper device(s)). Please allow 15-60 seconds for it to start up.</value></data>
+  <data name="Power_WakeSentLanOnlyFmt" xml:space="preserve"><value>Wake signal sent to "{0}" on your local network. To wake across networks, another online PC signed into your account on the target network is needed.</value></data>
+  <data name="Power_RestartSentFmt" xml:space="preserve"><value>Restart command delivered to "{0}". It will restart in about {1} seconds.</value></data>
+  <data name="Power_ShutdownSentFmt" xml:space="preserve"><value>Shutdown command delivered to "{0}". It will shut down in about {1} seconds.</value></data>
+  <data name="Power_ErrDeviceOffline" xml:space="preserve"><value>Target computer is currently offline</value></data>
+  <data name="Power_ErrSelfTarget" xml:space="preserve"><value>Cannot run remote power command on the current device</value></data>
+  <data name="Power_ErrDisabled" xml:space="preserve"><value>Remote power control is not enabled on the target computer</value></data>
+  <data name="Power_ErrUnsupported" xml:space="preserve"><value>Target device does not support remote power control or has no recorded NIC MAC address</value></data>
+  <data name="Power_ErrCooldown" xml:space="preserve"><value>Power command sent too frequently; please wait a few seconds</value></data>
+  <data name="Set_ServiceAutoStart" xml:space="preserve"><value>Register as system service (start before Windows sign-in)</value></data>
+  <data name="Set_ServiceAutoStartDesc" xml:space="preserve"><value>Run Osmium host automatically at boot via Windows Service before signing in, enabling lock-screen remote access and Wake-on-LAN readiness</value></data>
+  <data name="Set_ServiceAutoStartConfirmTitle" xml:space="preserve"><value>Enable Pre-Sign-In Service Auto-Start</value></data>
+  <data name="Set_ServiceAutoStartConfirmBody" xml:space="preserve"><value>Administrator permission is required to register Osmium as a Windows system service. Once enabled, your PC will come online automatically at the lock screen before sign-in and hand over smoothly after you sign in.</value></data>
+  <data name="Set_ServiceAutoStartEnableBtn" xml:space="preserve"><value>Register &amp; Enable</value></data>
+  <data name="Set_ServiceAutoStartFailedTitle" xml:space="preserve"><value>Service Auto-Start Setup Failed</value></data>
+  <data name="Set_ServiceAutoStartFailedBody" xml:space="preserve"><value>Unable to register or update the Windows service. Please make sure administrator permission was granted and try again.</value></data>
+  <data name="Host_RestoreWolBtn" xml:space="preserve"><value>Uninstall WoL</value></data>
+  <data name="Host_RestoreWolTitle" xml:space="preserve"><value>Restore Wake-on-LAN Settings</value></data>
+  <data name="Host_RestoreWolConfirm" xml:space="preserve"><value>Administrator permission is required to restore your network adapter Wake-on-LAN and Windows Fast Startup settings to their original state and disable remote power control.</value></data>
+  <data name="Host_RestoreWolSuccess" xml:space="preserve"><value>Remote power system configuration has been uninstalled and all Wake-on-LAN and Windows Fast Startup settings have been restored to their original state.</value></data>
+  <data name="Host_RestoreWolFailed" xml:space="preserve"><value>Could not restore all system settings (administrator permission may have been denied). Please try again with administrator permission.</value></data>
+  <data name="Host_DisablePowerRestorePrompt" xml:space="preserve"><value>Windows Wake-on-LAN and Fast Startup settings were previously configured on this PC. Would you like to restore all of them to their original state now?</value></data>
+  <data name="Host_DisablePowerKeepWolBtn" xml:space="preserve"><value>Keep System Settings</value></data>
+  <data name="Acc_WaitHoursMinsFmt" xml:space="preserve"><value>{0}h {1}m</value></data>
+  <data name="Acc_WaitHoursFmt" xml:space="preserve"><value>{0}h</value></data>
+  <data name="Acc_WaitMinsFmt" xml:space="preserve"><value>{0}m</value></data>
+  <data name="Acc_WaitSecsFmt" xml:space="preserve"><value>{0}s</value></data>
+  <data name="Acc_ErrUsernameCooldown" xml:space="preserve"><value>Username can only be changed once per hour; please try again later</value></data>
+  <data name="Acc_ErrUsernameCooldownFmt" xml:space="preserve"><value>Username can only be changed once per hour; please try again in {0}</value></data>
+  <data name="Acc_ErrAvatarCooldown" xml:space="preserve"><value>Avatar can only be changed once per hour; please try again later</value></data>
+  <data name="Acc_ErrAvatarCooldownFmt" xml:space="preserve"><value>Avatar can only be changed once per hour; please try again in {0}</value></data>
+  <data name="Acc_ErrEmailCooldown" xml:space="preserve"><value>Email can only be changed once every 24 hours; please try again later</value></data>
+  <data name="Acc_ErrEmailCooldownFmt" xml:space="preserve"><value>Email can only be changed once every 24 hours; please try again in {0}</value></data>
+  <data name="Acc_ErrPasswordResetCooldown" xml:space="preserve"><value>Password can only be reset once every 24 hours; please try again later</value></data>
+  <data name="Acc_ErrPasswordResetCooldownFmt" xml:space="preserve"><value>Password can only be reset once every 24 hours; please try again in {0}</value></data>
+  <data name="Acc_OAuthSectionTitle" xml:space="preserve"><value>Or continue with</value></data>
+  <data name="Acc_OAuthGoogleBtn" xml:space="preserve"><value>Google</value></data>
+  <data name="Acc_OAuthQqBtn" xml:space="preserve"><value>QQ</value></data>
+  <data name="Acc_OAuthWechatBtn" xml:space="preserve"><value>WeChat</value></data>
+  <data name="Acc_OAuthDialogTitleFmt" xml:space="preserve"><value>Sign in with {0}</value></data>
+  <data name="Acc_OAuthWaitingDescFmt" xml:space="preserve"><value>Please complete {0} sign-in in your opened browser window.</value></data>
+  <data name="Acc_OAuthBrowserTip" xml:space="preserve"><value>You will be signed in automatically once authorization completes. Please keep this window open.</value></data>
+  <data name="Acc_OAuthReopenBrowserBtn" xml:space="preserve"><value>Reopen Browser</value></data>
+  <data name="Acc_OAuthCancelled" xml:space="preserve"><value>Sign-in cancelled</value></data>
+  <data name="Acc_OAuthNeedEmailPwdToast" xml:space="preserve"><value>Signed in. Please link an email address and set a login password to secure your account.</value></data>
+  <data name="Acc_OAuthNeedPwdToast" xml:space="preserve"><value>Signed in. Please set a login password to secure your account.</value></data>
+  <data name="Acc_EmailUnbound" xml:space="preserve"><value>Not linked</value></data>
+  <data name="Acc_AddEmailBtn" xml:space="preserve"><value>Link Email</value></data>
+  <data name="Acc_BindEmailHeader" xml:space="preserve"><value>Email Address</value></data>
+  <data name="Acc_MsgEmailAddedNeedPwd" xml:space="preserve"><value>Email linked. Please continue to set a login password.</value></data>
+  <data name="Acc_ProfileIncompleteTitle" xml:space="preserve"><value>Complete your account security setup</value></data>
+  <data name="Acc_ProfileIncompleteNoEmailDesc" xml:space="preserve"><value>To keep your account secure, please link an email address and set a login password. Once completed, you can use remote power control and edit your profile.</value></data>
+  <data name="Acc_ProfileIncompleteNoPasswordDesc" xml:space="preserve"><value>To keep your account secure, please set a login password. Once set, you can use remote power control and edit your profile.</value></data>
+  <data name="Acc_RowSetPassword" xml:space="preserve"><value>Login Password</value></data>
+  <data name="Acc_SetPasswordBtn" xml:space="preserve"><value>Set Password</value></data>
+  <data name="Acc_SetPasswordNeedEmailDesc" xml:space="preserve"><value>Link an email address first to receive a verification code</value></data>
+  <data name="Acc_SetPasswordReadyDesc" xml:space="preserve"><value>Create a login password to protect your account and devices</value></data>
+  <data name="Acc_SetPasswordStep0Hint" xml:space="preserve"><value>A 6-digit verification code will be sent to your linked email to verify your identity before setting a password.</value></data>
+  <data name="Acc_MsgPasswordSetSuccess" xml:space="preserve"><value>Login password set. Your account security setup is complete.</value></data>
+  <data name="Acc_ErrProfileIncomplete" xml:space="preserve"><value>Please link an email address and set a login password first</value></data>
+  <data name="Acc_ErrEmailRequired" xml:space="preserve"><value>Please link an email address first</value></data>
+  <data name="Acc_ErrPasswordAlreadySet" xml:space="preserve"><value>A login password is already set for this account</value></data>
+  <data name="Acc_ErrOAuthInvalidProvider" xml:space="preserve"><value>Unsupported sign-in method</value></data>
+  <data name="Acc_ErrOAuthExpired" xml:space="preserve"><value>Authorization timed out; please try again</value></data>
+  <data name="Acc_ErrOAuthFailed" xml:space="preserve"><value>Sign-in was not completed; please try again</value></data>
+  <data name="Acc_ErrOAuthNotConfigured" xml:space="preserve"><value>This sign-in method is currently unavailable; please try again later or sign in with email</value></data>
+  <data name="Power_ProfileIncompleteHint" xml:space="preserve"><value>Requires a linked email and login password</value></data>
+  <data name="Acc_AuthServiceUnavailableTitle" xml:space="preserve"><value>Account service unavailable</value></data>
+  <data name="Acc_AuthServiceUnavailableDesc" xml:space="preserve"><value>Unable to reach the server right now. Sign-in is unavailable until connection is restored.</value></data>
+  <data name="Acc_RetryBtn" xml:space="preserve"><value>Retry</value></data>
+  <data name="Acc_OAuthBindingsHeader" xml:space="preserve"><value>Third-Party Sign-In Accounts</value></data>
+  <data name="Acc_OAuthBindingsLoading" xml:space="preserve"><value>Loading linked accounts…</value></data>
+  <data name="Acc_OAuthBindingsLoadFailed" xml:space="preserve"><value>Unable to load linked accounts right now; please retry</value></data>
+  <data name="Acc_OAuthBoundStatus" xml:space="preserve"><value>Linked</value></data>
+  <data name="Acc_OAuthUnboundStatus" xml:space="preserve"><value>Not linked</value></data>
+  <data name="Acc_OAuthBindBtn" xml:space="preserve"><value>Link</value></data>
+  <data name="Acc_OAuthUnbindBtn" xml:space="preserve"><value>Unlink</value></data>
+  <data name="Acc_OAuthBindDialogTitleFmt" xml:space="preserve"><value>Link {0} Account</value></data>
+  <data name="Acc_OAuthBindWaitingDescFmt" xml:space="preserve"><value>Please complete {0} authorization in your opened browser window.</value></data>
+  <data name="Acc_OAuthBindBrowserTip" xml:space="preserve"><value>Your account will be linked automatically once authorization completes. Please keep this window open.</value></data>
+  <data name="Acc_OAuthBindCancelled" xml:space="preserve"><value>Linking cancelled</value></data>
+  <data name="Acc_MsgOAuthBoundFmt" xml:space="preserve"><value>{0} account linked. You can now sign in with {0}.</value></data>
+  <data name="Acc_OAuthUnbindConfirmTitle" xml:space="preserve"><value>Unlink Account</value></data>
+  <data name="Acc_OAuthUnbindConfirmBodyFmt" xml:space="preserve"><value>Unlink your {0} account? You will no longer be able to sign in with {0}.</value></data>
+  <data name="Acc_MsgOAuthUnboundFmt" xml:space="preserve"><value>{0} account unlinked</value></data>
+  <data name="Acc_ErrOAuthAlreadyBound" xml:space="preserve"><value>This account is already linked to another Osmium account</value></data>
+  <data name="Acc_ErrOAuthProviderAlreadyBound" xml:space="preserve"><value>This sign-in method is already linked to your account</value></data>
+  <data name="Tab_RemotePower" xml:space="preserve"><value>Remote Power</value></data>
+  <data name="Power_SecLocalTitle" xml:space="preserve"><value>This PC Remote Power</value></data>
+  <data name="Power_SecEnvTitle" xml:space="preserve"><value>Network Adapter &amp; Wake Environment</value></data>
+  <data name="Power_ProfileWarningDesc" xml:space="preserve"><value>To protect your device, please link an email address and set a login password before enabling remote power control.</value></data>
+  <data name="Power_RowWolConfigTitle" xml:space="preserve"><value>Windows Wake-on-LAN Setup</value></data>
+  <data name="Power_RowNicInfoTitle" xml:space="preserve"><value>Detected Network Adapter</value></data>
+  <data name="Power_RowBiosTipTitle" xml:space="preserve"><value>Remote Wake Notes</value></data>
+  <data name="Power_RowBiosTipDesc" xml:space="preserve"><value>Remote wake requires Wake-on-LAN or PCIe wake enabled in your motherboard BIOS. Across different networks, another online device signed into the same account on the target LAN is needed to relay the wake signal. Enabling system service auto-start under General is also recommended so you can connect right from the lock screen.</value></data>
+  <data name="Acc_TabRemoteHistory" xml:space="preserve"><value>30-Day Remote History</value></data>
+  <data name="Acc_RemoteHistoryEmpty" xml:space="preserve"><value>No remote control records in the last 30 days</value></data>
+  <data name="Acc_RemoteRoleSameAccount" xml:space="preserve"><value>Same Account</value></data>
+  <data name="Acc_RemoteRoleController" xml:space="preserve"><value>Outgoing</value></data>
+  <data name="Acc_RemoteRoleHost" xml:space="preserve"><value>Incoming</value></data>
+  <data name="Acc_RemoteViewOnlyTag" xml:space="preserve"><value>View Only</value></data>
+  <data name="Acc_RemoteInProgress" xml:space="preserve"><value>In Progress</value></data>
+  <data name="Acc_DurationMinsSecsFmt" xml:space="preserve"><value>{0}m {1}s</value></data>
+  <data name="Nav_QuickLaunch" xml:space="preserve"><value>Quick Launch</value></data>
+  <data name="Host_RowAllowQuickLaunch" xml:space="preserve"><value>Allow Quick Launch</value></data>
+  <data name="Host_RowAllowQuickLaunchDesc" xml:space="preserve"><value>Allow devices signed into the same account to browse folders, add apps, and start remote sessions when launched</value></data>
+  <data name="Host_AlertQuickLaunchTitle" xml:space="preserve"><value>Quick Launch Triggered</value></data>
+  <data name="Host_AlertQuickLaunchLocalBodyFmt" xml:space="preserve"><value>Launched "{0}" locally via Quick Launch</value></data>
+  <data name="Host_AlertQuickLaunchRemoteBodyFmt" xml:space="preserve"><value>{0} launched "{1}" on this computer</value></data>
+  <data name="QL_PageTitle" xml:space="preserve"><value>Quick Launch</value></data>
+  <data name="QL_AddAppBtn" xml:space="preserve"><value>Add App</value></data>
+  <data name="QL_FilterAllDevices" xml:space="preserve"><value>All Computers</value></data>
+  <data name="QL_ThisPcTag" xml:space="preserve"><value>This PC</value></data>
+  <data name="QL_LoggedOutTitle" xml:space="preserve"><value>Sign in required</value></data>
+  <data name="QL_LoggedOutDesc" xml:space="preserve"><value>Quick Launch works across computers signed into the same account. Sign in to add and sync your launcher icons.</value></data>
+  <data name="QL_GoLoginBtn" xml:space="preserve"><value>Sign In</value></data>
+  <data name="QL_Loading" xml:space="preserve"><value>Loading apps...</value></data>
+  <data name="QL_EmptyTitle" xml:space="preserve"><value>No apps added yet</value></data>
+  <data name="QL_EmptyDesc" xml:space="preserve"><value>Click "Add App" above to pick a same-account computer with Quick Launch enabled and select an executable directory.</value></data>
+  <data name="QL_MenuLaunchRemote" xml:space="preserve"><value>Launch &amp; Remote Control</value></data>
+  <data name="QL_MenuLaunchLocal" xml:space="preserve"><value>Launch Locally</value></data>
+  <data name="QL_MenuDelete" xml:space="preserve"><value>Remove</value></data>
+  <data name="QL_DeleteTitle" xml:space="preserve"><value>Remove Quick Launch App</value></data>
+  <data name="QL_DeleteConfirmFmt" xml:space="preserve"><value>Remove "{0}" from Quick Launch? This will not delete any files on the target computer.</value></data>
+  <data name="QL_SelfDevicePrompt" xml:space="preserve"><value>This app is located on the current computer, so remote control cannot connect to itself. Tap this icon from your phone or another PC on the same account to stream it, or launch it locally now.</value></data>
+  <data name="QL_LaunchingTitleFmt" xml:space="preserve"><value>Launching {0}</value></data>
+  <data name="QL_StageChecking" xml:space="preserve"><value>Verifying device status, permissions, and executable...</value></data>
+  <data name="QL_StageWaitingForeground" xml:space="preserve"><value>Verified. Starting app and waiting for foreground window...</value></data>
+  <data name="QL_StageStartingRemote" xml:space="preserve"><value>App window is in the foreground. Starting remote control...</value></data>
+  <data name="QL_AddDialogTitle" xml:space="preserve"><value>Add Quick Launch App</value></data>
+  <data name="QL_NoEligibleHostDesc" xml:space="preserve"><value>No online same-account computers have Quick Launch enabled yet. Enable "Allow Quick Launch" above or in Settings on your target PC first.</value></data>
+  <data name="QL_SelectHostLabel" xml:space="preserve"><value>Target Computer (online same-account PCs with Quick Launch enabled)</value></data>
+  <data name="QL_SelectDirLabel" xml:space="preserve"><value>Select Directory or Executable on Target PC</value></data>
+  <data name="QL_PathPlaceholder" xml:space="preserve"><value>Browse or enter a folder or .exe path</value></data>
+  <data name="QL_DrivesBtn" xml:space="preserve"><value>Drives</value></data>
+  <data name="QL_UpBtn" xml:space="preserve"><value>Up</value></data>
+  <data name="QL_BrowseBtn" xml:space="preserve"><value>Open</value></data>
+  <data name="QL_ValidateBtn" xml:space="preserve"><value>Validate</value></data>
+  <data name="QL_SelectExeCandidateLabel" xml:space="preserve"><value>Multiple executables found in this folder. Pick one to use:</value></data>
+  <data name="QL_MultiExeFoundFmt" xml:space="preserve"><value>Found {0} executables in this folder. Select one below to extract its icon.</value></data>
+  <data name="QL_ValidatingPath" xml:space="preserve"><value>Validating path and reading app icon...</value></data>
+  <data name="QL_ValidateSuccess" xml:space="preserve"><value>Verified. App icon extracted automatically.</value></data>
+  <data name="QL_AppNameLabel" xml:space="preserve"><value>Display Name</value></data>
+  <data name="QL_ConfirmAddBtn" xml:space="preserve"><value>Add</value></data>
+  <data name="QL_StepSelectHost" xml:space="preserve"><value>Select PC</value></data>
+  <data name="QL_StepSelectDir" xml:space="preserve"><value>Choose Folder</value></data>
+  <data name="QL_StepConfirm" xml:space="preserve"><value>Confirm</value></data>
+  <data name="QL_StepNextBtn" xml:space="preserve"><value>Next</value></data>
+  <data name="QL_StepBackBtn" xml:space="preserve"><value>Back</value></data>
+  <data name="QL_ErrEnterPath" xml:space="preserve"><value>Please select or enter a folder or executable path first.</value></data>
+  <data name="QL_ErrLocalHosting" xml:space="preserve"><value>This PC is currently hosting a remote session and cannot start a quick launch.</value></data>
+  <data name="QL_ErrNotOwnDevice" xml:space="preserve"><value>Target computer does not belong to your account.</value></data>
+  <data name="QL_ErrDeviceOffline" xml:space="preserve"><value>Target computer is currently offline.</value></data>
+  <data name="QL_ErrDisabled" xml:space="preserve"><value>Quick Launch is disabled on the target computer.</value></data>
+  <data name="QL_ErrRemoteDisabled" xml:space="preserve"><value>Remote control is disabled on the target computer.</value></data>
+  <data name="QL_ErrHostBusy" xml:space="preserve"><value>Target computer is currently in another remote session.</value></data>
+  <data name="QL_ErrDirNotFound" xml:space="preserve"><value>The specified directory does not exist on the target computer.</value></data>
+  <data name="QL_ErrBinaryNotFound" xml:space="preserve"><value>No valid executable binary (.exe) was found at the target path.</value></data>
+  <data name="QL_ErrExitedEarly" xml:space="preserve"><value>The program exited before its window reached the foreground.</value></data>
+  <data name="QL_ErrForegroundTimeout" xml:space="preserve"><value>Timed out waiting for the program window to reach the foreground.</value></data>
+  <data name="QL_ErrAccessDenied" xml:space="preserve"><value>Access denied while reading the target folder.</value></data>
+  <data name="QL_ErrLimitExceeded" xml:space="preserve"><value>Maximum Quick Launch app limit reached (100 apps).</value></data>
+  <data name="QL_ErrGeneric" xml:space="preserve"><value>Operation failed. Please check the network and target computer status.</value></data>
+  <data name="Acc_ModeLoginKey" xml:space="preserve"><value>Sign in with Login Key</value></data>
+  <data name="Acc_ModeLoginKeyDesc" xml:space="preserve"><value>Use a generated login key to sign in quickly without password or 2FA</value></data>
+  <data name="Acc_LoginKeyDialogDesc" xml:space="preserve"><value>Enter a login key created on your desktop or mobile Osmium app.</value></data>
+  <data name="Acc_LoginKeyInputLabel" xml:space="preserve"><value>Login Key</value></data>
+  <data name="Acc_LoginKeyInputPlaceholder" xml:space="preserve"><value>Enter login key starting with osmk_</value></data>
+  <data name="Acc_RowTwoFa" xml:space="preserve"><value>Two-Factor Authentication (2FA)</value></data>
+  <data name="Acc_RowTwoFaDesc" xml:space="preserve"><value>Require a 6-digit authenticator code when signing in with email and password</value></data>
+  <data name="Acc_TwoFaEnabled" xml:space="preserve"><value>Enabled</value></data>
+  <data name="Acc_TwoFaDisabled" xml:space="preserve"><value>Disabled</value></data>
+  <data name="Acc_EnableTwoFaBtn" xml:space="preserve"><value>Enable 2FA</value></data>
+  <data name="Acc_RemoveTwoFaBtn" xml:space="preserve"><value>Remove 2FA</value></data>
+  <data name="Acc_EnableTwoFaTitle" xml:space="preserve"><value>Enable Two-Factor Authentication</value></data>
+  <data name="Acc_RemoveTwoFaTitle" xml:space="preserve"><value>Remove Two-Factor Authentication</value></data>
+  <data name="Acc_TwoFaVerifyPasswordDesc" xml:space="preserve"><value>Verify your account password before setting up 2FA.</value></data>
+  <data name="Acc_RemoveTwoFaDesc" xml:space="preserve"><value>Verify your account password to disable 2FA on this account.</value></data>
+  <data name="Acc_TwoFaScanQrDesc" xml:space="preserve"><value>Scan the QR code below with your authenticator app or enter the secret manually, then enter the 6-digit code.</value></data>
+  <data name="Acc_TwoFaSecretLabel" xml:space="preserve"><value>Manual Setup Key</value></data>
+  <data name="Acc_TwoFaLoginTitle" xml:space="preserve"><value>Two-Factor Authentication</value></data>
+  <data name="Acc_TwoFaLoginDesc" xml:space="preserve"><value>Enter the 6-digit code from your authenticator app to finish signing in.</value></data>
+  <data name="Acc_TwoFaCodeLabel" xml:space="preserve"><value>6-Digit Code</value></data>
+  <data name="Acc_TwoFaCodePlaceholder" xml:space="preserve"><value>Enter 6-digit code</value></data>
+  <data name="Acc_TwoFaVerifyBtn" xml:space="preserve"><value>Verify &amp; Sign In</value></data>
+  <data name="Acc_ConfirmEnableBtn" xml:space="preserve"><value>Confirm &amp; Enable</value></data>
+  <data name="Acc_CopyBtn" xml:space="preserve"><value>Copy</value></data>
+  <data name="Acc_CopiedBtn" xml:space="preserve"><value>Copied</value></data>
+  <data name="Acc_CopyAndCloseBtn" xml:space="preserve"><value>Copy &amp; Close</value></data>
+  <data name="Acc_RemoveBtn" xml:space="preserve"><value>Remove</value></data>
+  <data name="Acc_Loading" xml:space="preserve"><value>Loading...</value></data>
+  <data name="Acc_RowLoginKeys" xml:space="preserve"><value>Login Keys</value></data>
+  <data name="Acc_RowLoginKeysDesc" xml:space="preserve"><value>Create high-entropy keys for quick passwordless sign-in across devices</value></data>
+  <data name="Acc_ManageLoginKeysBtn" xml:space="preserve"><value>Manage Keys</value></data>
+  <data name="Acc_CreateLoginKeyBtn" xml:space="preserve"><value>Create Key</value></data>
+  <data name="Acc_LoginKeysEmpty" xml:space="preserve"><value>No login keys yet. Click below to create one.</value></data>
+  <data name="Acc_LoginKeyNameLabel" xml:space="preserve"><value>Key Name</value></data>
+  <data name="Acc_LoginKeyNamePlaceholder" xml:space="preserve"><value>e.g. Work PC, Backup Key</value></data>
+  <data name="Acc_LoginKeyDefaultName" xml:space="preserve"><value>Login Key</value></data>
+  <data name="Acc_LoginKeySendOtpDescFmt" xml:space="preserve"><value>Creating a login key requires a 6-digit code sent to your email ({0}).</value></data>
+  <data name="Acc_LoginKeyMetaUsedFmt" xml:space="preserve"><value>Created {0} - Last used {1}</value></data>
+  <data name="Acc_LoginKeyMetaUnusedFmt" xml:space="preserve"><value>Created {0} - Never used</value></data>
+  <data name="Acc_LoginKeyCreatedTitle" xml:space="preserve"><value>Login Key Created</value></data>
+  <data name="Acc_LoginKeyCreatedOnceHint" xml:space="preserve"><value>Copy and store this login key securely now. You will not be able to view the full key again after closing.</value></data>
+  <data name="Acc_MsgTwoFaEnabled" xml:space="preserve"><value>Two-factor authentication enabled.</value></data>
+  <data name="Acc_MsgTwoFaRemoved" xml:space="preserve"><value>Two-factor authentication removed.</value></data>
+  <data name="Acc_MsgLoginKeyCopied" xml:space="preserve"><value>Login key copied to clipboard.</value></data>
+  <data name="Acc_ErrEnterTwoFaCode" xml:space="preserve"><value>Please enter the 6-digit authenticator code.</value></data>
+  <data name="Acc_ErrTwoFaInvalid" xml:space="preserve"><value>Incorrect 2FA code. Please try again.</value></data>
+  <data name="Acc_ErrTwoFaExpired" xml:space="preserve"><value>2FA session expired. Please sign in again.</value></data>
+  <data name="Acc_ErrTwoFaAlreadyEnabled" xml:space="preserve"><value>Two-factor authentication is already enabled.</value></data>
+  <data name="Acc_ErrTwoFaNotEnabled" xml:space="preserve"><value>Two-factor authentication is not enabled.</value></data>
+  <data name="Acc_ErrLoginKeyInvalid" xml:space="preserve"><value>Invalid or revoked login key.</value></data>
+  <data name="Acc_ErrLoginKeyLimit" xml:space="preserve"><value>Maximum limit of 10 login keys reached.</value></data>
+  <data name="Acc_ErrVersionUnsupported" xml:space="preserve"><value>This client version is no longer supported. Please update Osmium.</value></data>
+  <data name="About_RowVersion" xml:space="preserve"><value>Version</value></data>
+  <data name="About_RowBuild" xml:space="preserve"><value>Build</value></data>
+  <data name="About_RowCheckUpdate" xml:space="preserve"><value>Check for updates</value></data>
+  <data name="About_CheckUpdateBtn" xml:space="preserve"><value>Check</value></data>
+  <data name="About_CheckingUpdate" xml:space="preserve"><value>Checking…</value></data>
+  <data name="About_UpdateFound" xml:space="preserve"><value>Update available</value></data>
+  <data name="About_UpToDate" xml:space="preserve"><value>Up to date</value></data>
+  <data name="About_CheckUpdateFailed" xml:space="preserve"><value>Check failed. Try again later.</value></data>
+  <data name="About_PlatformsSupported" xml:space="preserve"><value>Available Now</value></data>
+  <data name="About_PlatformsUpcoming" xml:space="preserve"><value>Coming Soon</value></data>
+  <data name="About_PlatformLinuxLabel" xml:space="preserve"><value>Linux (Ubuntu, Debian, etc.)</value></data>
+  <data name="Acc_RowRecoveryEmail" xml:space="preserve"><value>Recovery Email</value></data>
+  <data name="Acc_RowRecoveryEmailDesc" xml:space="preserve"><value>Reset password or sign in when locked out</value></data>
+  <data name="Acc_RecoveryEmailUnset" xml:space="preserve"><value>Not set</value></data>
+  <data name="Acc_AddRecoveryEmailBtn" xml:space="preserve"><value>Add</value></data>
+  <data name="Acc_ChangeRecoveryEmailBtn" xml:space="preserve"><value>Change</value></data>
+  <data name="Acc_RemoveRecoveryEmailBtn" xml:space="preserve"><value>Remove</value></data>
+  <data name="Acc_RecoveryEmailAddTitle" xml:space="preserve"><value>Add Recovery Email</value></data>
+  <data name="Acc_RecoveryEmailChangeTitle" xml:space="preserve"><value>Change Recovery Email</value></data>
+  <data name="Acc_RecoveryEmailRemoveTitle" xml:space="preserve"><value>Remove Recovery Email</value></data>
+  <data name="Acc_RecoveryEmailHeader" xml:space="preserve"><value>Recovery Email</value></data>
+  <data name="Acc_RecoveryEmailPlaceholder" xml:space="preserve"><value>Enter recovery email</value></data>
+  <data name="Acc_ConfirmEmailHeader" xml:space="preserve"><value>Confirm Email</value></data>
+  <data name="Acc_ConfirmCurrentEmailHeader" xml:space="preserve"><value>Current Email</value></data>
+  <data name="Acc_ConfirmEmailHintFmt" xml:space="preserve"><value>Recipient: {0}</value></data>
+  <data name="Acc_ConfirmPrimaryEmailHintFmt" xml:space="preserve"><value>Current email: {0}</value></data>
+  <data name="Acc_ConfirmEmailPlaceholder" xml:space="preserve"><value>Enter full email</value></data>
+  <data name="Acc_MsgRecoveryEmailUpdated" xml:space="preserve"><value>Recovery email updated.</value></data>
+  <data name="Acc_MsgRecoveryEmailRemoved" xml:space="preserve"><value>Recovery email removed.</value></data>
+  <data name="Acc_RecoveryTitle" xml:space="preserve"><value>Account Recovery</value></data>
+  <data name="Acc_RecoveryStep0Desc" xml:space="preserve"><value>Enter your account or recovery email</value></data>
+  <data name="Acc_RecoveryLookupBtn" xml:space="preserve"><value>Continue</value></data>
+  <data name="Acc_RecoveryChannelHeader" xml:space="preserve"><value>Verification Email</value></data>
+  <data name="Acc_RecoveryChannelPrimaryFmt" xml:space="preserve"><value>Primary Email ({0})</value></data>
+  <data name="Acc_RecoveryChannelRecoveryFmt" xml:space="preserve"><value>Recovery Email ({0})</value></data>
+  <data name="Acc_RecoveryActionHeader" xml:space="preserve"><value>Action</value></data>
+  <data name="Acc_RecoveryActionReset" xml:space="preserve"><value>Reset Password</value></data>
+  <data name="Acc_RecoveryActionLogin" xml:space="preserve"><value>Sign In</value></data>
+  <data name="Acc_RecoveryConfirmBtn" xml:space="preserve"><value>Sign In</value></data>
+  <data name="Acc_UnlockChannelHeader" xml:space="preserve"><value>Verification Email</value></data>
+  <data name="Acc_ErrEmailMismatch" xml:space="preserve"><value>Email address does not match.</value></data>
+  <data name="Acc_ErrRecoveryEmailNotSet" xml:space="preserve"><value>No recovery email set.</value></data>
+  <data name="Acc_ErrRecoveryEmailUsed" xml:space="preserve"><value>This email is already in use.</value></data>
+  <data name="Acc_ErrRecoveryEmailSameAsPrimary" xml:space="preserve"><value>Recovery email must differ from primary email.</value></data>
+  <data name="Acc_ErrRecoverySessionExpired" xml:space="preserve"><value>Session expired. Please try again.</value></data>
+  <data name="Acc_ErrEmailConfirmAttempts" xml:space="preserve"><value>Too many incorrect attempts. Try again later.</value></data>
+  <data name="Acc_ErrRecoveryEmailCooldown" xml:space="preserve"><value>Recovery email can only be changed once every 24 hours.</value></data>
+  <data name="Acc_ErrRecoveryEmailCooldownFmt" xml:space="preserve"><value>Try changing recovery email again in {0}.</value></data>
+  <data name="Set_HostLockWindowTitle" xml:space="preserve"><value>Lock window during remote control</value></data>
+  <data name="Set_HostLockWindowDesc" xml:space="preserve"><value>Clear the main window while controlled, showing only session info and a disconnect button; disables closing and minimizing</value></data>
+  <data name="RemoteLock_Title" xml:space="preserve"><value>Remote Control Active</value></data>
+  <data name="RemoteLock_ControllerLabel" xml:space="preserve"><value>Controller</value></data>
+  <data name="RemoteLock_ModeLabel" xml:space="preserve"><value>Mode</value></data>
+  <data name="RemoteLock_DurationLabel" xml:space="preserve"><value>Duration</value></data>
+  <data name="RemoteLock_DisconnectBtn" xml:space="preserve"><value>Disconnect</value></data>
+  <data name="RemoteLock_ModeFull" xml:space="preserve"><value>Full Control</value></data>
+  <data name="RemoteLock_ModeViewOnly" xml:space="preserve"><value>View Only</value></data>
+  <data name="Host_RowVirtualDisplay" xml:space="preserve"><value>Auto-enable Virtual Primary Display on remote sessions</value></data>
+  <data name="Host_RowVirtualDisplayDesc" xml:space="preserve"><value>Attach an extra virtual primary screen when connected while keeping all physical monitors extended with preserved relative layout and scaling; restores cleanly on disconnect</value></data>
+  <data name="Host_VddDriverReady" xml:space="preserve"><value>Virtual Display Driver: Ready</value></data>
+  <data name="Host_VddDriverMissing" xml:space="preserve"><value>Virtual Display Driver: Not installed</value></data>
+  <data name="Session_VddToggle" xml:space="preserve"><value>Virtual Primary Display (SuperDisplay Mode)</value></data>
+  <data name="Session_VddDpiMenu" xml:space="preserve"><value>Virtual Display System Scaling (DPI)</value></data>
+  <data name="Session_VddOrientationMenu" xml:space="preserve"><value>Virtual Display Orientation</value></data>
+  <data name="Session_VddResolutionMenu" xml:space="preserve"><value>Virtual Display Resolution</value></data>
+  <data name="Session_VddOrientLandscape" xml:space="preserve"><value>Landscape (0°)</value></data>
+  <data name="Session_VddOrientPortrait" xml:space="preserve"><value>Portrait (90°)</value></data>
+  <data name="Session_VddOrientLandscapeFlip" xml:space="preserve"><value>Landscape Flipped (180°)</value></data>
+  <data name="Session_VddOrientPortraitFlip" xml:space="preserve"><value>Portrait Flipped (270°)</value></data>
+  <data name="Session_NoticeVddActive" xml:space="preserve"><value>Virtual primary display enabled; physical monitors preserved in extended mode</value></data>
+  <data name="Session_NoticeVddRestored" xml:space="preserve"><value>Virtual display detached; original physical monitor layout restored</value></data>
+  <data name="Session_NoticeVddDriverMissing" xml:space="preserve"><value>Osmium IDD virtual display driver is not installed on the host</value></data>
+  <data name="Session_NoticeVddDenied" xml:space="preserve"><value>Virtual display cannot be toggled in View-Only mode</value></data>
+  <data name="Session_NoticeVddFailed" xml:space="preserve"><value>Failed to apply virtual display configuration on host</value></data>
+  <data name="Session_VddResMatchClientFmt" xml:space="preserve"><value>Match Client Screen ({0}×{1})</value></data>
+  <data name="Session_VddDpiMatchClientFmt" xml:space="preserve"><value>Match Client Scaling ({0}%)</value></data>
+  <data name="Session_VddOrientAuto" xml:space="preserve"><value>Follow Client Orientation (Auto Rotate)</value></data>
+  <data name="Session_MuteRemoteAudio" xml:space="preserve"><value>Mute Remote Audio</value></data>
+  <data name="Session_NoticeAudioDriverUnavailable" xml:space="preserve"><value>Virtual audio driver not ready on host; install drivers in Control Center → Tools</value></data>
+  <data name="Session_FileTransferBtn" xml:space="preserve"><value>Files</value></data>
+  <data name="Session_OpenFileTransferPanel" xml:space="preserve"><value>Open File Transfer Manager…</value></data>
+  <data name="Set_FileMaxUnlimited" xml:space="preserve"><value>Unlimited (Recommended)</value></data>
+</root>

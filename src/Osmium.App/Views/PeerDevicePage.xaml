@@ -1,0 +1,440 @@
+<Page
+    x:Class="Osmium.App.Views.PeerDevicePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:helpers="using:Osmium.App.Helpers">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="-16,0,-16,0">
+        <StackPanel Spacing="18" HorizontalAlignment="Stretch" Margin="16,0,16,12">
+
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <Border x:Name="PeerStatePill"
+                        Background="{ThemeResource OsmiumBadgeSuccessBg}"
+                        CornerRadius="11"
+                        Padding="10,3"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="PeerStatePillText"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="{ThemeResource OsmiumBadgeSuccessFg}" />
+                </Border>
+
+                <TextBlock x:Name="PeerDeviceNameText"
+                           FontSize="22"
+                           FontWeight="SemiBold"
+                           MaxWidth="400"
+                           TextTrimming="CharacterEllipsis"
+                           TextWrapping="NoWrap"
+                           helpers:TrimmedToolTip.IsEnabled="True"
+                           VerticalAlignment="Center" />
+
+                <TextBlock x:Name="PeerDeviceIdText"
+                           FontSize="14"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           VerticalAlignment="Center"
+                           IsTextSelectionEnabled="True" />
+
+                <Button Background="Transparent"
+                        BorderThickness="0"
+                        Padding="6,4"
+                        CornerRadius="6"
+                        VerticalAlignment="Center">
+                    <FontIcon FontFamily="{StaticResource FluentIconsFont}"
+                              Glyph="&#xF588;"
+                              FontSize="18"
+                              Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="PeerHeaderFlyout">
+                            <MenuFlyoutItem x:Name="MenuConnectItem" Click="ConnectInteractive_Click" />
+                            <MenuFlyoutItem x:Name="MenuFileTransferItem" Text="文件传输" Click="OpenFileTransfer_Click" />
+                            <MenuFlyoutItem x:Name="MenuViewOnlyItem" Click="ConnectViewOnly_Click" />
+                            <MenuFlyoutItem x:Name="MenuAutoPasswordItem" Text="自动输入密码设置" Click="ConfigureAutoPassword_Click" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem x:Name="MenuTogglePreviewModeItem" Text="切换预览模式（实时画面/背景桌布）" Click="TogglePreviewMode_Click" />
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem x:Name="MenuRenameItem" Click="RenamePeerDevice_Click" />
+                            <MenuFlyoutItem x:Name="MenuCopyIdItem" Click="CopyDeviceId_Click" />
+                            <MenuFlyoutItem x:Name="MenuRefreshItem" Click="RefreshDevice_Click" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+            </StackPanel>
+
+
+            <Expander
+                x:Name="ActivePeerBanner"
+                Visibility="Collapsed"
+                IsExpanded="False"
+                HorizontalAlignment="Stretch"
+                HorizontalContentAlignment="Stretch"
+                Padding="16,10">
+                <Expander.Header>
+                    <Grid ColumnSpacing="12" Margin="0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0"
+                                   x:Name="ActivePeerBannerTitle"
+                                   FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis"
+                                   TextWrapping="NoWrap"
+                                   VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button x:Name="BannerDisconnectBtn" Click="DisconnectPeerSession_Click" CornerRadius="6" />
+                            <Button x:Name="BannerBlacklistBtn"
+                                    Click="BlacklistController_Click"
+                                    Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                    CornerRadius="6" />
+                        </StackPanel>
+                    </Grid>
+                </Expander.Header>
+                <TextBlock x:Name="ActivePeerBannerMessage"
+                           FontSize="13"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           TextWrapping="Wrap"
+                           IsTextSelectionEnabled="True" />
+            </Expander>
+
+
+            <Grid>
+                <Border x:Name="HeroCardShadowHost" IsHitTestVisible="False" />
+
+                <Grid x:Name="HeroCardClipGrid" SizeChanged="HeroCardClipGrid_SizeChanged">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="272" />
+                        <RowDefinition Height="52" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" x:Name="HeroWallpaperArea" Background="#121418">
+                        <Image x:Name="HeroWallpaperBackImage"
+                               Opacity="0"
+                               Stretch="UniformToFill"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               RenderTransformOrigin="0.5,0.5">
+                            <Image.RenderTransform>
+                                <ScaleTransform ScaleX="1.02" ScaleY="1.02" />
+                            </Image.RenderTransform>
+                        </Image>
+
+                        <Image x:Name="HeroWallpaperImage"
+                               Opacity="0"
+                               Stretch="UniformToFill"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center"
+                               RenderTransformOrigin="0.5,0.5">
+                            <Image.RenderTransform>
+                                <ScaleTransform x:Name="HeroWallpaperScale" ScaleX="1.02" ScaleY="1.02" />
+                            </Image.RenderTransform>
+                        </Image>
+
+                        <!-- Subtle bottom vignette + clickable enter-desktop area -->
+                        <Button x:Name="HeroEnterDesktopBtn"
+                                Click="ConnectInteractive_Click"
+                                HorizontalAlignment="Stretch"
+                                VerticalAlignment="Stretch"
+                                HorizontalContentAlignment="Center"
+                                VerticalContentAlignment="Bottom"
+                                Padding="0,0,0,22"
+                                BorderThickness="0"
+                                CornerRadius="0">
+                            <Button.Background>
+                                <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+                                    <GradientStop Color="#00000000" Offset="0.0" />
+                                    <GradientStop Color="#14000000" Offset="0.62" />
+                                    <GradientStop Color="#88000000" Offset="1.0" />
+                                </LinearGradientBrush>
+                            </Button.Background>
+                            <Border Background="#66000000"
+                                    BorderBrush="#44FFFFFF"
+                                    BorderThickness="1"
+                                    CornerRadius="20"
+                                    Padding="20,7">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock x:Name="HeroEnterDesktopLabel"
+                                               Text="进入桌面"
+                                               FontSize="15.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="#FFFFFFFF"
+                                               VerticalAlignment="Center" />
+                                    <FontIcon Glyph="&#xE72A;"
+                                              FontSize="14"
+                                              Foreground="#FFFFFFFF"
+                                              VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Border>
+                        </Button>
+
+                        <!-- Top-right Route Badge & Live Screen / Wallpaper Toggle Pill -->
+                        <StackPanel Orientation="Horizontal"
+                                    Spacing="6"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    Margin="12">
+                            <Border x:Name="HeroRouteBadge"
+                                    Visibility="Collapsed"
+                                    Background="#A80B0E14"
+                                    BorderBrush="#4038BDF8"
+                                    BorderThickness="1"
+                                    CornerRadius="12"
+                                    Padding="9,4"
+                                    ToolTipService.ToolTip="当前与目标设备的最佳连接通道">
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                    <Ellipse x:Name="HeroRouteDot" Width="7" Height="7" Fill="#38BDF8" />
+                                    <TextBlock x:Name="HeroRouteLabel"
+                                               Text="P2P 直连"
+                                               FontSize="11.5"
+                                               FontWeight="Medium"
+                                               Foreground="#FFFFFFFF" />
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="HeroLockHintBadge"
+                                    Visibility="Collapsed"
+                                    Background="#B8000000"
+                                    BorderBrush="#44F59E0B"
+                                    BorderThickness="1"
+                                    CornerRadius="12"
+                                    Padding="9,4">
+                                <StackPanel Orientation="Horizontal" Spacing="5">
+                                    <FontIcon Glyph="&#xE72E;" FontSize="11" Foreground="#FBBF24" />
+                                    <TextBlock Text="远程锁屏中" FontSize="11.5" Foreground="#FDE68A" />
+                                </StackPanel>
+                            </Border>
+                            <Button x:Name="HeroPreviewModeBtn"
+                                    Click="TogglePreviewMode_Click"
+                                    Background="#9E0B0E14"
+                                    BorderBrush="#40FFFFFF"
+                                    BorderThickness="1"
+                                    CornerRadius="13"
+                                    Padding="10,4"
+                                    ToolTipService.ToolTip="点击切换：实时低帧画面 / 电脑背景桌布">
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <Ellipse x:Name="HeroPreviewLiveDot" Width="7" Height="7" Fill="#22C55E" />
+                                    <TextBlock x:Name="HeroPreviewModeLabel"
+                                               Text="实时画面"
+                                               FontSize="11.5"
+                                               FontWeight="Medium"
+                                               Foreground="#FFFFFFFF" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <Border x:Name="PeerControllingOverlay"
+                                Visibility="Collapsed"
+                                Opacity="0"
+                                Background="#66000000"
+                                IsHitTestVisible="False">
+                            <StackPanel HorizontalAlignment="Center"
+                                        VerticalAlignment="Center"
+                                        Spacing="6">
+                                <TextBlock x:Name="PeerControllingTitleText"
+                                           FontSize="22"
+                                           FontWeight="SemiBold"
+                                           Foreground="#FFFFFFFF"
+                                           HorizontalAlignment="Center"
+                                           TextWrapping="Wrap"
+                                           TextAlignment="Center"
+                                           Margin="24,0" />
+                                <TextBlock x:Name="PeerControllingDurationText"
+                                           Text="00:00"
+                                           FontSize="15"
+                                           FontWeight="Medium"
+                                           Foreground="#E6FFFFFF"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+
+                    <Border Grid.Row="1"
+                            Background="{ThemeResource OsmiumCardBrush}"
+                            BorderBrush="{ThemeResource OsmiumDividerBrush}"
+                            BorderThickness="0,1,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition x:Name="ColDockWake" Width="0" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition x:Name="ColDockRestart" Width="0" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition x:Name="ColDockShutdown" Width="0" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition x:Name="ColDockBlacklist" Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="52" />
+                            </Grid.ColumnDefinitions>
+
+                            <Button x:Name="DockFileTransferBtn"
+                                    Grid.Column="0"
+                                    Style="{StaticResource OsmiumHeroDockButtonStyle}"
+                                    Click="OpenFileTransfer_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE8B7;" FontSize="15" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="DockFileTransferLabel" Text="文件传输" FontSize="13" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border Grid.Column="1" Style="{StaticResource OsmiumVerticalDividerStyle}" />
+
+                            <Button x:Name="DockViewOnlyBtn"
+                                    Grid.Column="2"
+                                    Style="{StaticResource OsmiumHeroDockButtonStyle}"
+                                    Click="ConnectViewOnly_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Style="{StaticResource OsmiumDockActionIconStyle}" Glyph="&#xE5F3;" />
+                                    <TextBlock x:Name="DockViewOnlyLabel" FontSize="13" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border Grid.Column="3" Style="{StaticResource OsmiumVerticalDividerStyle}" />
+
+                            <Button x:Name="DockPasswordBtn"
+                                    Grid.Column="4"
+                                    Style="{StaticResource OsmiumHeroDockButtonStyle}"
+                                    Click="ConfigureAutoPassword_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE8D7;" FontSize="15" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="DockPasswordLabel" Text="自动密码" FontSize="13" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border x:Name="DockWakeDivider" Grid.Column="5"
+                                    Style="{StaticResource OsmiumVerticalDividerStyle}"
+                                    Visibility="Collapsed" />
+
+                            <Button x:Name="DockWakeBtn"
+                                    Grid.Column="6"
+                                    Style="{StaticResource OsmiumHeroDockButtonStyle}"
+                                    Visibility="Collapsed"
+                                    Click="PowerWake_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Style="{StaticResource OsmiumDockActionIconStyle}" Glyph="&#xF60E;" />
+                                    <TextBlock x:Name="DockWakeLabel" FontSize="13" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border x:Name="DockRestartDivider" Grid.Column="7"
+                                    Style="{StaticResource OsmiumVerticalDividerStyle}"
+                                    Visibility="Collapsed" />
+
+                            <Button x:Name="DockRestartBtn"
+                                    Grid.Column="8"
+                                    Style="{StaticResource OsmiumHeroDockButtonStyle}"
+                                    Visibility="Collapsed"
+                                    Click="PowerRestart_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Style="{StaticResource OsmiumDockActionIconStyle}" Glyph="&#xF13E;" />
+                                    <TextBlock x:Name="DockRestartLabel" FontSize="13" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border x:Name="DockShutdownDivider" Grid.Column="9"
+                                    Style="{StaticResource OsmiumVerticalDividerStyle}"
+                                    Visibility="Collapsed" />
+
+                            <Button x:Name="DockShutdownBtn"
+                                    Grid.Column="10"
+                                    Style="{StaticResource OsmiumHeroDockButtonStyle}"
+                                    Visibility="Collapsed"
+                                    Click="PowerShutdown_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Style="{StaticResource OsmiumDockActionIconStyle}"
+                                              Glyph="&#xF60E;"
+                                              Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                    <TextBlock x:Name="DockShutdownLabel"
+                                               FontSize="13"
+                                               Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border Grid.Column="11" Style="{StaticResource OsmiumVerticalDividerStyle}" />
+
+                            <Button x:Name="DockDisconnectBtn"
+                                    Grid.Column="12"
+                                    Style="{StaticResource OsmiumHeroDockButtonStyle}"
+                                    Click="DisconnectPeerSession_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Style="{StaticResource OsmiumDockActionIconStyle}" Glyph="&#xEAFA;" />
+                                    <TextBlock x:Name="DockDisconnectLabel" FontSize="13" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border x:Name="DockBlacklistDivider" Grid.Column="13"
+                                    Style="{StaticResource OsmiumVerticalDividerStyle}" />
+
+                            <Button x:Name="DockBlacklistBtn"
+                                    Grid.Column="14"
+                                    Style="{StaticResource OsmiumHeroDockButtonStyle}"
+                                    Click="BlacklistController_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Style="{StaticResource OsmiumDockActionIconStyle}" Glyph="&#xF34C;" />
+                                    <TextBlock x:Name="DockBlacklistLabel" FontSize="13" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Border Grid.Column="15" Style="{StaticResource OsmiumVerticalDividerStyle}" />
+
+                            <Button Grid.Column="16" Style="{StaticResource OsmiumHeroDockButtonStyle}">
+                                <FontIcon Style="{StaticResource OsmiumDockActionIconStyle}" Glyph="&#xF134;" />
+                                <Button.Flyout>
+                                    <MenuFlyout x:Name="DockMoreFlyout" Placement="BottomEdgeAlignedRight">
+                                        <MenuFlyoutItem x:Name="FlyoutTogglePreviewMode" Text="切换实时画面 / 背景桌布" Click="TogglePreviewMode_Click" />
+                                        <MenuFlyoutItem x:Name="FlyoutAutoPassword" Text="自动输入密码设置" Click="ConfigureAutoPassword_Click" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem x:Name="FlyoutRenameDevice" Click="RenamePeerDevice_Click" />
+                                        <MenuFlyoutItem x:Name="FlyoutCopyId" Click="CopyDeviceId_Click" />
+                                        <MenuFlyoutItem x:Name="FlyoutRefresh" Click="RefreshDevice_Click" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem x:Name="FlyoutManageDevices" Click="ManageDevices_Click" />
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <Border CornerRadius="12"
+                        BorderBrush="{ThemeResource OsmiumCardBorderBrush}"
+                        BorderThickness="1"
+                        IsHitTestVisible="False" />
+            </Grid>
+
+
+            <Border Style="{StaticResource OsmiumCardContainerStyle}" Padding="20,16">
+                <Grid ColumnSpacing="24" RowSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Spacing="4">
+                        <TextBlock x:Name="MetaOsLabel" FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock x:Name="MetaOsValue" FontSize="14" FontWeight="Medium" TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Spacing="4">
+                        <TextBlock x:Name="MetaIpLabel" FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock x:Name="MetaIpValue" FontSize="14" FontWeight="Medium" IsTextSelectionEnabled="True" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" Spacing="4">
+                        <TextBlock x:Name="MetaActiveLabel" FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <TextBlock x:Name="MetaActiveValue" FontSize="14" FontWeight="Medium" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</Page>

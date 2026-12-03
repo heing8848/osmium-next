@@ -1,0 +1,687 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/models/account_models.dart';
+import '../../core/theme/osmium_motion.dart';
+import '../../core/theme/osmium_theme.dart';
+import '../../services/session/remote_session_controller.dart';
+import '../../services/signaling/signaling_client.dart';
+import '../../services/update/android_update_service.dart';
+import '../../state/app_controller.dart';
+import '../auth/login_page.dart';
+import '../auth/qr_login_confirm_page.dart';
+import '../connect/connect_tab.dart';
+import '../devices/devices_tab.dart';
+import '../files/standalone_file_transfer_page.dart';
+import '../me/me_tab.dart';
+import '../quick_launch/quick_launch_tab.dart';
+import '../session/remote_session_page.dart';
+import '../widgets/osmium_container_route.dart';
+import '../widgets/osmium_dock_scope.dart';
+import '../widgets/osmium_tab_switcher.dart';
+
+const double _dockHeight = 52;
+const double _dockBottomGap = 12;
+
+class HomeShell extends ConsumerStatefulWidget {
+  const HomeShell({super.key});
+
+  @override
+  ConsumerState<HomeShell> createState() => _HomeShellState();
+}
+
+class _HomeShellState extends ConsumerState<HomeShell>
+    with WidgetsBindingObserver {
+  int _tabIndex = 0;
+  final ValueNotifier<bool> _dockHidden = ValueNotifier(false);
+  StreamSubscription<void>? _unreachableSub;
+  StreamSubscription<String>? _deepLinkSub;
+  StreamSubscription<List<String>>? _sharedFilesSub;
+  bool _unreachableVisible = false;
+  bool _handlingDeepLink = false;
+  bool _handlingSharedFiles = false;
+  bool _remoteSessionOpen = false;
+  bool _checkingForUpdate = false;
+  AndroidUpdate? _pendingUpdate;
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _unreachableSub?.cancel();
+    _deepLinkSub?.cancel();
+    _sharedFilesSub?.cancel();
+    _dockHidden.dispose();
+    super.dispose();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final app = ref.read(appControllerProvider);
+    final bridge = ref.read(platformBridgeProvider);
+    _unreachableSub = app.serverUnreachable.listen((_) {
+      if (mounted) setState(() => _unreachableVisible = true);
+    });
+    _deepLinkSub = bridge.deepLinks.listen((link) {
+      unawaited(_handleExternalDeepLink(link));
+    });
+    _sharedFilesSub = bridge.sharedFiles.listen((paths) {
+      unawaited(_handleSharedFiles(paths));
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      unawaited(_checkForUpdate());
+      await app.initialize();
+      final initialLink = await bridge.getInitialDeepLink();
+      if (initialLink != null && mounted) {
+        await _handleExternalDeepLink(initialLink);
+      }
+      final initialShared = await bridge.getInitialSharedFiles();
+      if (initialShared.isNotEmpty && mounted) {
+        await _handleSharedFiles(initialShared);
+      }
+    });
+  }
+
+  Future<void> _handleSharedFiles(List<String> paths) async {
+    if (paths.isEmpty || _handlingSharedFiles || !mounted) return;
+    _handlingSharedFiles = true;
+    try {
+      final app = ref.read(appControllerProvider);
+      if (!app.initialized) {
+        await app.initialize();
+      }
+      if (!mounted) return;
+
+      if (!app.isLoggedIn) {
+        final loggedIn = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(builder: (_) => const LoginPage()),
+        );
+        if (loggedIn != true || !mounted || !app.isLoggedIn) return;
+      }
+
+      if (app.accountDevices.isEmpty) {
+        await app.refreshAccountDevices(silent: true);
+      }
+      if (!mounted) return;
+
+      final firstName = paths.first
+          .replaceAll('\\', '/')
+          .split('/')
+          .where((s) => s.isNotEmpty)
+          .last;
+      final summary = paths.length == 1
+          ? firstName
+          : '$firstName 等 ${paths.length} 个文件';
+
+      final picked = await showModalBottomSheet<AccountDeviceDto>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (sheetCtx) {
+          return _AirDropShareTargetSheet(
+            summary: summary,
+            fileCount: paths.length,
+          );
+        },
+      );
+
+      if (picked == null || !mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => StandaloneFileTransferPage(
+            device: picked,
+            initialSendPaths: paths,
+          ),
+        ),
+      );
+    } finally {
+      _handlingSharedFiles = false;
+    }
+  }
+
+  Future<void> _handleExternalDeepLink(String rawLink) async {
+    if (_handlingDeepLink || !mounted) return;
+    final parsed = QrParsedRequest.tryParseExternalDeepLink(rawLink);
+    if (parsed == null) return;
+
+    _handlingDeepLink = true;
+    try {
+      final app = ref.read(appControllerProvider);
+      if (!app.initialized) {
+        await app.initialize();
+      }
+      if (!mounted) return;
+
+      if (!app.isLoggedIn) {
+        final loggedIn = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(builder: (_) => const LoginPage()),
+        );
+        if (loggedIn != true || !mounted || !app.isLoggedIn) return;
+      }
+
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => QrLoginConfirmPage(request: parsed),
+        ),
+      );
+    } finally {
+      _handlingDeepLink = false;
+    }
+  }
+
+  void _dismissUnreachable() {
+    if (!_unreachableVisible) return;
+    setState(() => _unreachableVisible = false);
+  }
+
+  void _retrySignaling() {
+    _dismissUnreachable();
+    ref.read(appControllerProvider).retrySignaling();
+  }
+
+  Future<void> _openSession(
+    SessionConnectRequest request, {
+    GlobalKey? sourceKey,
+  }) async {
+    if (_remoteSessionOpen) return;
+    OsmiumHaptics.confirm();
+    final route = OsmiumContainerRoute<void>(
+      sourceKey: sourceKey,
+      pageBuilder: (_) => RemoteSessionPage(request: request),
+    );
+    _remoteSessionOpen = true;
+    try {
+      await Navigator.of(context).push<void>(route);
+      await route.completed;
+    } finally {
+      _remoteSessionOpen = false;
+      if (mounted) unawaited(_checkForUpdate());
+    }
+  }
+
+  Future<void> _checkForUpdate() async {
+    if (_checkingForUpdate) return;
+    _checkingForUpdate = true;
+    try {
+      final bridge = ref.read(platformBridgeProvider);
+      final settings = ref.read(settingsRepositoryProvider);
+      final installed = await bridge.getAppVersionCode();
+      if (!mounted || installed == null) return;
+      final update = await AndroidUpdateService.check(installed);
+      final lastAnnounced = await settings.loadLastAnnouncedUpdate();
+      if (mounted) {
+        _pendingUpdate = update?.versionCode == lastAnnounced ? null : update;
+      }
+    } catch (_) {
+      // Background update checks are best effort.
+    } finally {
+      _checkingForUpdate = false;
+    }
+    if (mounted) await _showPendingUpdate();
+  }
+
+  Future<void> _showPendingUpdate() async {
+    final update = _pendingUpdate;
+    if (!mounted ||
+        update == null ||
+        _remoteSessionOpen ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+
+    final bridge = ref.read(platformBridgeProvider);
+    final settings = ref.read(settingsRepositoryProvider);
+    final download = update.apkUri;
+    final dialog = showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Osmium ${update.version} 已发布'),
+        content: Text(update.notes.isEmpty ? '有新版本可用。' : update.notes),
+        scrollable: true,
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('关闭'),
+          ),
+          if (download != null)
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('下载 APK'),
+            ),
+        ],
+      ),
+    );
+    _pendingUpdate = null;
+    try {
+      await settings.saveLastAnnouncedUpdate(update.versionCode);
+    } catch (_) {
+      // A preference write failure does not prevent downloading the update.
+    }
+    if (await dialog == true &&
+        download != null &&
+        mounted &&
+        !_remoteSessionOpen) {
+      final opened = await bridge.openExternalUrl(download.toString());
+      if (!opened && mounted && !_remoteSessionOpen) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('无法打开下载链接')));
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final app = ref.read(appControllerProvider);
+    if (state == AppLifecycleState.resumed) {
+      app.setAppLifecycleState(true);
+      unawaited(app.onAppResumed());
+      unawaited(_showPendingUpdate());
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      app.setAppLifecycleState(false);
+    }
+  }
+
+  void _selectTab(int index) {
+    if (index == _tabIndex) return;
+    OsmiumHaptics.selection();
+    setState(() => _tabIndex = index);
+    ref.read(appControllerProvider).setActiveTab(index);
+  }
+
+  void _openConnectTab() => _selectTab(2);
+  void _openMeTab() => _selectTab(3);
+
+  @override
+  Widget build(BuildContext context) {
+    if (ModalRoute.isCurrentOf(context) == true && _pendingUpdate != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_showPendingUpdate());
+      });
+    }
+    final media = MediaQuery.of(context);
+    final bottomPad = media.padding.bottom;
+    final navBarReserve = bottomPad + _dockBottomGap + _dockHeight + 16;
+    final keyboardOpen = media.viewInsets.bottom > 0;
+    final colors = MiuixTheme.of(context).colors;
+
+    // The server came back on its own while the alert was up.
+    ref.listen(appControllerProvider.select((c) => c.signalingState), (
+      _,
+      next,
+    ) {
+      if (next == SignalingConnectionState.connected) _dismissUnreachable();
+    });
+
+    // Root scaffold: paints the solid page colour under the tab fade-through
+    // (so a switch only fades page content, never dips to the black window)
+    // and hosts root popups above the dock.
+    return MiuixScaffold(
+      content: (_) => OsmiumDockScope(
+        hidden: _dockHidden,
+        child: Stack(
+          children: [
+            OsmiumTabSwitcher(
+              index: _tabIndex,
+              children: [
+                DevicesTab(
+                  onConnect: _openSession,
+                  onOpenConnect: _openConnectTab,
+                  onOpenMe: _openMeTab,
+                  bottomInset: navBarReserve,
+                ),
+                QuickLaunchTab(
+                  onConnect: _openSession,
+                  bottomInset: navBarReserve,
+                ),
+                ConnectTab(onConnect: _openSession, bottomInset: navBarReserve),
+                MeTab(bottomInset: navBarReserve),
+              ],
+            ),
+            Positioned(
+              left: 20,
+              right: 20,
+              bottom: bottomPad + _dockBottomGap,
+              child: ValueListenableBuilder<bool>(
+                valueListenable: _dockHidden,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(_dockHeight / 2),
+                      child: BackdropFilter(
+                        filter: OsmiumGlass.filter(24),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(_dockHeight / 2),
+                            border: Border.all(
+                              color: OsmiumColors.glassBorder(
+                                MiuixTheme.of(context).brightness ==
+                                    Brightness.dark,
+                              ),
+                              width: 0.9,
+                            ),
+                          ),
+                          child: MiuixGlassNavigationBar(
+                            selectedIndex: _tabIndex,
+                            height: _dockHeight,
+                            alpha: 0.54,
+                            shape: const MiuixGlassShape(
+                              cornerRadius: _dockHeight / 2,
+                              smoothing: 0.25,
+                            ),
+                            selectedColor: colors.primary,
+                            indicatorColor: colors.primary.withValues(
+                              alpha: 0.14,
+                            ),
+                            indicatorPressedColor: colors.primary.withValues(
+                              alpha: 0.20,
+                            ),
+                            unselectedColor: colors.onSurface.withValues(
+                              alpha: 0.56,
+                            ),
+                            onSelect: _selectTab,
+                            items: const [
+                              MiuixGlassNavigationItem(
+                                icon: Icon(Icons.devices_rounded),
+                                label: '设备',
+                              ),
+                              MiuixGlassNavigationItem(
+                                icon: Icon(Icons.apps_rounded),
+                                label: '启动',
+                              ),
+                              MiuixGlassNavigationItem(
+                                icon: Icon(Icons.bolt_rounded),
+                                label: '连接',
+                              ),
+                              MiuixGlassNavigationItem(
+                                icon: Icon(Icons.person_rounded),
+                                label: '我的',
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                builder: (context, hidden, child) {
+                  final away = keyboardOpen || hidden;
+                  return IgnorePointer(
+                    ignoring: away,
+                    child: AnimatedSlide(
+                      offset: away ? const Offset(0, 1.45) : Offset.zero,
+                      duration: OsmiumMotion.durationOr(
+                        context,
+                        const Duration(milliseconds: 240),
+                      ),
+                      curve: MiuixMotion.standardDecelerate,
+                      child: AnimatedOpacity(
+                        opacity: away ? 0 : 1,
+                        duration: OsmiumMotion.durationOr(
+                          context,
+                          const Duration(milliseconds: 180),
+                        ),
+                        child: child,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            MiuixOverlayDialog(
+              show: _unreachableVisible,
+              title: '无法连接服务器',
+              onDismissRequest: _dismissUnreachable,
+              content: Row(
+                children: [
+                  Expanded(
+                    child: MiuixTextButton(
+                      '取消',
+                      onPressed: _dismissUnreachable,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: MiuixTextButton(
+                      '重试',
+                      onPressed: _retrySignaling,
+                      colors: MiuixButtonDefaults.buttonColorsPrimary(context),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AirDropShareTargetSheet extends ConsumerWidget {
+  const _AirDropShareTargetSheet({
+    required this.summary,
+    required this.fileCount,
+  });
+
+  final String summary;
+  final int fileCount;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = MiuixTheme.of(context);
+    final colors = theme.colors;
+    final app = ref.watch(appControllerProvider);
+    final onlineComputers = app.accountDevices
+        .where((d) => d.isOnline && d.isComputerDevice)
+        .toList(growable: false);
+    final bottomPad = MediaQuery.paddingOf(context).bottom;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 12, 20, bottomPad + 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: colors.outline.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: colors.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  Icons.send_rounded,
+                  size: 20,
+                  color: colors.primary,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '发送到我的电脑',
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: 12.5,
+                        color: colors.onSurfaceVariantSummary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: () {
+                  OsmiumHaptics.selection();
+                  unawaited(app.refreshAccountDevices(silent: false));
+                },
+                icon: Icon(
+                  Icons.refresh_rounded,
+                  size: 20,
+                  color: colors.onSurfaceVariantSummary,
+                ),
+                tooltip: '刷新设备',
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (onlineComputers.isEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainer,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.desktop_access_disabled_rounded,
+                    size: 32,
+                    color: colors.onSurfaceVariantSummary.withValues(alpha: 0.6),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    app.refreshingDevices ? '正在刷新在线电脑…' : '当前没有在线的电脑设备',
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: 13.5,
+                      color: colors.onSurfaceVariantSummary,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 320),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: onlineComputers.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                itemBuilder: (_, idx) {
+                  final dev = onlineComputers[idx];
+                  final badge = app.routeBadgeFor(dev.deviceId);
+                  return Material(
+                    color: colors.surfaceContainer,
+                    borderRadius: BorderRadius.circular(14),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () {
+                        OsmiumHaptics.confirm();
+                        Navigator.of(context).pop(dev);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: colors.primary.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(
+                                Icons.desktop_windows_rounded,
+                                size: 20,
+                                color: colors.primary,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    dev.displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: OsmiumTheme.fontFamily,
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.onSurface,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    badge != null
+                                        ? '在线 · ${badge.label} · 保存至默认接收目录'
+                                        : '在线 · 发送 $fileCount 个文件至默认接收目录',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: OsmiumTheme.fontFamily,
+                                      fontSize: 11.5,
+                                      color: colors.onSurfaceVariantSummary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              Icons.arrow_forward_ios_rounded,
+                              size: 15,
+                              color: colors.onSurfaceVariantSummary,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          const SizedBox(height: 12),
+          MiuixTextButton(
+            '取消',
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+        ],
+      ),
+    );
+  }
+}

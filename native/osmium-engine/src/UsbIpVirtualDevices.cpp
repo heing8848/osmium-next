@@ -1,0 +1,2388 @@
+#include "UsbIpVirtualDevices.h"
+#include "DriverSetupHelper.h"
+
+#include <cfgmgr32.h>
+#include <devioctl.h>
+#include <initguid.h>
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <audioclient.h>
+#include <objbase.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <map>
+
+namespace osmium
+{
+    using Microsoft::WRL::ComPtr;
+
+    namespace
+    {
+        constexpr wchar_t kUsbIpUdeHwId[] = L"ROOT\\USBIP_WIN2\\UDE";
+
+        DEFINE_GUID(kGuidDevInterfaceUsbIpVhci,
+                    0xB4030C06, 0xDC5F, 0x4FCC, 0x87, 0xEB, 0xE5, 0x51, 0x5A, 0x09, 0x35, 0xC0);
+
+        constexpr CLSID kClsidPolicyConfigClient = {
+            0x870af99c, 0x171d, 0x4f9e, {0xaf, 0x0d, 0xe6, 0x3d, 0xf4, 0x0c, 0x2b, 0xc9}
+        };
+        constexpr IID kIidPolicyConfig = {0xf8679f50, 0x850a, 0x41cf, {0x9c, 0x72, 0x43, 0x0f, 0x29, 0x02, 0x90, 0xc8}};
+
+        enum ERoleShim { eConsoleRole = 0, eMultimediaRole = 1, eCommunicationsRole = 2 };
+
+        interface IPolicyConfigShim : public IUnknown
+        {
+            virtual HRESULT STDMETHODCALLTYPE GetMixFormat(PCWSTR, void**) = 0;
+            virtual HRESULT STDMETHODCALLTYPE GetDeviceFormat(PCWSTR, INT, void**) = 0;
+            virtual HRESULT STDMETHODCALLTYPE ResetDeviceFormat(PCWSTR) = 0;
+            virtual HRESULT STDMETHODCALLTYPE SetDeviceFormat(PCWSTR, void*, void*) = 0;
+            virtual HRESULT STDMETHODCALLTYPE GetProcessingPeriod(PCWSTR, INT, PINT64, PINT64) = 0;
+            virtual HRESULT STDMETHODCALLTYPE SetProcessingPeriod(PCWSTR, PINT64) = 0;
+            virtual HRESULT STDMETHODCALLTYPE GetShareMode(PCWSTR, void*) = 0;
+            virtual HRESULT STDMETHODCALLTYPE SetShareMode(PCWSTR, void*) = 0;
+            virtual HRESULT STDMETHODCALLTYPE GetPropertyValue(PCWSTR, const PROPERTYKEY&, PROPVARIANT*) = 0;
+            virtual HRESULT STDMETHODCALLTYPE SetPropertyValue(PCWSTR, const PROPERTYKEY&, PROPVARIANT*) = 0;
+            virtual HRESULT STDMETHODCALLTYPE SetDefaultEndpoint(PCWSTR wszDeviceId, ERoleShim role) = 0;
+            virtual HRESULT STDMETHODCALLTYPE SetEndpointVisibility(PCWSTR, INT) = 0;
+        };
+
+        constexpr ULONG kIoctlPluginHardwareOnce = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x806, METHOD_BUFFERED,
+                                                            FILE_READ_DATA | FILE_WRITE_DATA);
+        constexpr ULONG kIoctlPlugoutHardware = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED,
+                                                         FILE_READ_DATA | FILE_WRITE_DATA);
+
+#pragma pack(push, 8)
+        struct UsbipVhciLocation
+        {
+            char busid[32];
+            char service[32];
+            char host[1025];
+            char _padHost[3]; // usbip2_ude.sys expects serial at offset 0x450 (4-byte aligned after host[1025])
+        };
+
+        struct UsbipVhciDeviceConfig
+        {
+            UsbipVhciLocation location;
+            char serial[16];
+            uint8_t wsk_events;
+            uint8_t _padTail[3]; // total ioctl_usbip_vhci_plugin_hardware size must be 0x464 (1124 bytes)
+        };
+
+        struct UsbipIoctlPluginHardware
+        {
+            ULONG size;
+            int port;
+            ULONG location_hash;
+            UsbipVhciDeviceConfig config;
+        };
+
+        struct UsbipIoctlPlugoutHardware
+        {
+            ULONG size;
+            int port;
+        };
+#pragma pack(pop)
+
+        static_assert(offsetof(UsbipIoctlPluginHardware, config) == 0x0C,
+                      "usbip2_ude.sys expects config at offset 0x0C");
+        static_assert(offsetof(UsbipIoctlPluginHardware, config) + offsetof(UsbipVhciDeviceConfig, location) +
+                      offsetof(UsbipVhciLocation, busid) == 0x0C,
+                      "usbip2_ude.sys expects busid at offset 0x0C");
+        static_assert(offsetof(UsbipIoctlPluginHardware, config) + offsetof(UsbipVhciDeviceConfig, location) +
+                      offsetof(UsbipVhciLocation, service) == 0x2C,
+                      "usbip2_ude.sys expects service at offset 0x2C");
+        static_assert(offsetof(UsbipIoctlPluginHardware, config) + offsetof(UsbipVhciDeviceConfig, location) +
+                      offsetof(UsbipVhciLocation, host) == 0x4C,
+                      "usbip2_ude.sys expects host at offset 0x4C");
+        static_assert(offsetof(UsbipIoctlPluginHardware, config) + offsetof(UsbipVhciDeviceConfig, serial) == 0x450,
+                      "usbip2_ude.sys expects serial at offset 0x450");
+        static_assert(offsetof(UsbipIoctlPluginHardware, config) + offsetof(UsbipVhciDeviceConfig, wsk_events) == 0x460,
+                      "usbip2_ude.sys expects wsk_events at offset 0x460");
+        static_assert(sizeof(UsbipIoctlPluginHardware) == 0x464,
+                      "usbip2_ude.sys requires ioctl_usbip_vhci_plugin_hardware == 0x464 (1124) bytes");
+        static_assert(sizeof(UsbipIoctlPlugoutHardware) == 8,
+                      "usbip2_ude.sys requires ioctl_usbip_vhci_plugout_hardware == 8 bytes");
+
+        constexpr uint16_t kUsbipVersion = 0x0111;
+        constexpr uint16_t kOpReqDevlist = 0x8005;
+        constexpr uint16_t kOpRepDevlist = 0x0005;
+        constexpr uint16_t kOpReqImport = 0x8003;
+        constexpr uint16_t kOpRepImport = 0x0003;
+
+        constexpr uint32_t kCmdSubmit = 1;
+        constexpr uint32_t kCmdUnlink = 2;
+        constexpr uint32_t kRetSubmit = 3;
+        constexpr uint32_t kRetUnlink = 4;
+
+        constexpr uint32_t kDirOut = 0;
+        constexpr uint32_t kDirIn = 1;
+
+        constexpr uint32_t kUsbSpeedLow = 1;
+        constexpr uint32_t kUsbSpeedFull = 2;
+
+#pragma pack(push, 1)
+        struct UsbipOpCommon
+        {
+            uint16_t version;
+            uint16_t code;
+            uint32_t status;
+        };
+
+        struct UsbipUsbDeviceWire
+        {
+            char path[256];
+            char busid[32];
+            uint32_t busnum;
+            uint32_t devnum;
+            uint32_t speed;
+            uint16_t idVendor;
+            uint16_t idProduct;
+            uint16_t bcdDevice;
+            uint8_t bDeviceClass;
+            uint8_t bDeviceSubClass;
+            uint8_t bDeviceProtocol;
+            uint8_t bConfigurationValue;
+            uint8_t bNumConfigurations;
+            uint8_t bNumInterfaces;
+        };
+
+        struct UsbipInterfaceWire
+        {
+            uint8_t bInterfaceClass;
+            uint8_t bInterfaceSubClass;
+            uint8_t bInterfaceProtocol;
+            uint8_t padding;
+        };
+
+        struct UsbipHeaderWire
+        {
+            uint32_t command;
+            uint32_t seqnum;
+            uint32_t devid;
+            uint32_t direction;
+            uint32_t ep;
+
+            union
+            {
+                struct
+                {
+                    uint32_t transfer_flags;
+                    int32_t transfer_buffer_length;
+                    int32_t start_frame;
+                    int32_t number_of_packets;
+                    int32_t interval;
+                    uint8_t setup[8];
+                } cmd_submit;
+
+                struct
+                {
+                    int32_t status;
+                    int32_t actual_length;
+                    int32_t start_frame;
+                    int32_t number_of_packets;
+                    int32_t error_count;
+                } ret_submit;
+
+                struct
+                {
+                    uint32_t unlink_seqnum;
+                    uint8_t pad[24];
+                } cmd_unlink;
+
+                struct
+                {
+                    int32_t status;
+                    uint8_t pad[24];
+                } ret_unlink;
+            };
+        };
+
+        struct UsbipIsoPacketWire
+        {
+            uint32_t offset;
+            uint32_t length;
+            uint32_t actual_length;
+            uint32_t status;
+        };
+#pragma pack(pop)
+
+        inline uint16_t Swap16(uint16_t v) { return _byteswap_ushort(v); }
+        inline uint32_t Swap32(uint32_t v) { return _byteswap_ulong(v); }
+
+        bool RecvExact(SOCKET s, void* buf, size_t len)
+        {
+            auto* p = static_cast<char*>(buf);
+            size_t got = 0;
+            while (got < len)
+            {
+                int r = recv(s, p + got, static_cast<int>(len - got), 0);
+                if (r <= 0) return false;
+                got += static_cast<size_t>(r);
+            }
+            return true;
+        }
+
+        bool SendExact(SOCKET s, const void* buf, size_t len)
+        {
+            const auto* p = static_cast<const char*>(buf);
+            size_t sent = 0;
+            while (sent < len)
+            {
+                int r = send(s, p + sent, static_cast<int>(len - sent), 0);
+                if (r <= 0) return false;
+                sent += static_cast<size_t>(r);
+            }
+            return true;
+        }
+
+        std::vector<uint8_t> MakeUsbStringDesc(const std::u16string& text)
+        {
+            std::vector<uint8_t> out;
+            size_t byteLen = 2 + text.size() * 2;
+            if (byteLen > 254) byteLen = 254;
+            out.resize(byteLen);
+            out[0] = static_cast<uint8_t>(byteLen);
+            out[1] = 0x03;
+            size_t chars = (byteLen - 2) / 2;
+            for (size_t i = 0; i < chars; ++i)
+            {
+                uint16_t ch = static_cast<uint16_t>(text[i]);
+                out[2 + i * 2] = static_cast<uint8_t>(ch & 0xFF);
+                out[3 + i * 2] = static_cast<uint8_t>((ch >> 8) & 0xFF);
+            }
+            return out;
+        }
+
+        void EnsureWinsockInitialized()
+        {
+            static std::once_flag s_WsaOnce;
+            std::call_once(s_WsaOnce, []()
+            {
+                WSADATA wsa{};
+                const int rc = WSAStartup(MAKEWORD(2, 2), &wsa);
+                if (rc != 0)
+                {
+                    OSM_LOG_ERROR("UsbIpVirtualDevices: WSAStartup failed (err=%d)", rc);
+                }
+            });
+        }
+
+        HANDLE OpenVhciHandle()
+        {
+            ULONG cch = 0;
+            GUID guid = kGuidDevInterfaceUsbIpVhci;
+            if (CM_Get_Device_Interface_List_Size(&cch, &guid, nullptr, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) !=
+                CR_SUCCESS || cch <= 1)
+            {
+                return INVALID_HANDLE_VALUE;
+            }
+            std::wstring multi(cch, L'\0');
+            if (CM_Get_Device_Interface_List(&guid, nullptr, multi.data(), cch, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) !=
+                CR_SUCCESS || multi[0] == L'\0')
+            {
+                return INVALID_HANDLE_VALUE;
+            }
+            return CreateFileW(multi.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        }
+
+        class PcmRingBuffer
+        {
+        public:
+            explicit PcmRingBuffer(size_t capacityBytes) : m_Buf(capacityBytes, 0)
+            {
+            }
+
+            void Reset()
+            {
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                m_Head = m_Tail = m_Count = 0;
+                m_Primed = false;
+            }
+
+            size_t AvailableBytes()
+            {
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                return m_Count;
+            }
+
+            // Smooth jitter-cushion write for virtual mic: cap backlog to prevent growing latency
+            void WriteCapped(const uint8_t* data, size_t len, size_t maxBacklogBytes)
+            {
+                if (!data || len == 0 || m_Buf.empty()) return;
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                const size_t limit = std::min(m_Buf.size(), std::max(len, maxBacklogBytes));
+                if (len >= limit)
+                {
+                    data += (len - limit);
+                    len = limit;
+                    m_Head = m_Tail = m_Count = 0;
+                }
+                if (m_Count + len > limit)
+                {
+                    size_t drop = (m_Count + len) - limit;
+                    drop &= ~size_t(3); // keep 4-byte stereo 16-bit frame alignment
+                    if (drop > m_Count) drop = m_Count;
+                    m_Tail = (m_Tail + drop) % m_Buf.size();
+                    m_Count -= drop;
+                }
+                size_t first = std::min(len, m_Buf.size() - m_Head);
+                memcpy(m_Buf.data() + m_Head, data, first);
+                if (len > first)
+                {
+                    memcpy(m_Buf.data(), data + first, len - first);
+                }
+                m_Head = (m_Head + len) % m_Buf.size();
+                m_Count += len;
+            }
+
+            // Jitter-buffered read for virtual mic: waits for primeBytes before starting playback
+            // so network jitter does not produce hard-zero clicks; tolerates brief 1-3ms jitter spikes
+            // without forcing a full 36ms re-prime silence gap that breaks voice keyboards/ASR.
+            size_t ReadPrimed(uint8_t* outData, size_t len, size_t primeBytes)
+            {
+                if (!outData || len == 0) return 0;
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                if (!m_Primed)
+                {
+                    if (m_Count < primeBytes)
+                    {
+                        memset(outData, 0, len);
+                        return 0;
+                    }
+                    m_Primed = true;
+                    m_EmptyStreak = 0;
+                }
+                if (m_Count < len)
+                {
+                    size_t toRead = m_Count;
+                    if (toRead > 0)
+                    {
+                        size_t first = std::min(toRead, m_Buf.size() - m_Tail);
+                        memcpy(outData, m_Buf.data() + m_Tail, first);
+                        if (toRead > first) memcpy(outData + first, m_Buf.data(), toRead - first);
+                        m_Tail = (m_Tail + toRead) % m_Buf.size();
+                        m_Count -= toRead;
+                        m_EmptyStreak = 0;
+                    }
+                    else
+                    {
+                        m_EmptyStreak++;
+                    }
+                    memset(outData + toRead, 0, len - toRead);
+                    if (m_EmptyStreak >= 12)
+                    {
+                        m_Primed = false;
+                    }
+                    return toRead;
+                }
+                m_EmptyStreak = 0;
+                size_t first = std::min(len, m_Buf.size() - m_Tail);
+                memcpy(outData, m_Buf.data() + m_Tail, first);
+                if (len > first) memcpy(outData + first, m_Buf.data(), len - first);
+                m_Tail = (m_Tail + len) % m_Buf.size();
+                m_Count -= len;
+                return len;
+            }
+
+            void Write(const uint8_t* data, size_t len)
+            {
+                if (!data || len == 0 || m_Buf.empty()) return;
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                if (len >= m_Buf.size())
+                {
+                    data += (len - m_Buf.size());
+                    len = m_Buf.size();
+                    m_Head = m_Tail = m_Count = 0;
+                }
+                size_t freeSpace = m_Buf.size() - m_Count;
+                if (len > freeSpace)
+                {
+                    size_t drop = len - freeSpace;
+                    m_Tail = (m_Tail + drop) % m_Buf.size();
+                    m_Count -= drop;
+                }
+                size_t first = std::min(len, m_Buf.size() - m_Head);
+                memcpy(m_Buf.data() + m_Head, data, first);
+                if (len > first)
+                {
+                    memcpy(m_Buf.data(), data + first, len - first);
+                }
+                m_Head = (m_Head + len) % m_Buf.size();
+                m_Count += len;
+            }
+
+            size_t Read(uint8_t* outData, size_t len, bool fillSilenceIfEmpty)
+            {
+                if (!outData || len == 0) return 0;
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                size_t toRead = std::min(len, m_Count);
+                if (toRead > 0)
+                {
+                    size_t first = std::min(toRead, m_Buf.size() - m_Tail);
+                    memcpy(outData, m_Buf.data() + m_Tail, first);
+                    if (toRead > first)
+                    {
+                        memcpy(outData + first, m_Buf.data(), toRead - first);
+                    }
+                    m_Tail = (m_Tail + toRead) % m_Buf.size();
+                    m_Count -= toRead;
+                }
+                if (toRead < len && fillSilenceIfEmpty)
+                {
+                    memset(outData + toRead, 0, len - toRead);
+                }
+                return toRead;
+            }
+
+        private:
+            std::mutex m_Mutex;
+            std::vector<uint8_t> m_Buf;
+            size_t m_Head = 0;
+            size_t m_Tail = 0;
+            size_t m_Count = 0;
+            bool m_Primed = false;
+            int m_EmptyStreak = 0;
+        };
+    }
+
+    class UsbIpVirtualDevices::VirtualDeviceBase
+    {
+    public:
+        virtual ~VirtualDeviceBase() = default;
+        virtual const char* BusId() const = 0;
+        virtual uint32_t DevNum() const = 0;
+        virtual uint32_t Speed() const = 0;
+        virtual uint16_t Vid() const = 0;
+        virtual uint16_t Pid() const = 0;
+        virtual uint8_t NumInterfaces() const = 0;
+        virtual UsbipInterfaceWire GetInterfaceSummary(uint8_t idx) const = 0;
+        virtual void ServeConnection(SOCKET sock, std::atomic<bool>& serverStop) = 0;
+
+        void FillWireDevice(UsbipUsbDeviceWire& u) const
+        {
+            memset(&u, 0, sizeof(u));
+            snprintf(u.path, sizeof(u.path), "/sys/devices/platform/osmium/%s", BusId());
+            snprintf(u.busid, sizeof(u.busid), "%s", BusId());
+            u.busnum = Swap32(1);
+            u.devnum = Swap32(DevNum());
+            u.speed = Swap32(Speed());
+            u.idVendor = Swap16(Vid());
+            u.idProduct = Swap16(Pid());
+            u.bcdDevice = Swap16(0x0100);
+            u.bDeviceClass = 0;
+            u.bDeviceSubClass = 0;
+            u.bDeviceProtocol = 0;
+            u.bConfigurationValue = 1;
+            u.bNumConfigurations = 1;
+            u.bNumInterfaces = NumInterfaces();
+        }
+    };
+
+    class UsbIpVirtualDevices::HidMouseDevice final : public VirtualDeviceBase
+    {
+    public:
+        HidMouseDevice()
+        {
+            m_HidReportDesc = {
+                0x05, 0x01,
+                0x09, 0x02,
+                0xA1, 0x01,
+                0x09, 0x01,
+                0xA1, 0x00,
+                0x05, 0x09,
+                0x19, 0x01,
+                0x29, 0x05,
+                0x15, 0x00,
+                0x25, 0x01,
+                0x95, 0x05,
+                0x75, 0x01,
+                0x81, 0x02,
+                0x95, 0x01,
+                0x75, 0x03,
+                0x81, 0x03,
+                0x05, 0x01,
+                0x09, 0x30,
+                0x09, 0x31,
+                0x16, 0x01, 0x80,
+                0x26, 0xFF, 0x7F,
+                0x75, 0x10,
+                0x95, 0x02,
+                0x81, 0x06,
+                0x09, 0x38,
+                0x15, 0x81,
+                0x25, 0x7F,
+                0x75, 0x08,
+                0x95, 0x01,
+                0x81, 0x06,
+                0x05, 0x0C,
+                0x0A, 0x38, 0x02,
+                0x15, 0x81,
+                0x25, 0x7F,
+                0x75, 0x08,
+                0x95, 0x01,
+                0x81, 0x06,
+                0xC0,
+                0xC0
+            };
+
+            const uint16_t hidLen = static_cast<uint16_t>(m_HidReportDesc.size());
+            m_DeviceDesc = {
+                18, 0x01, 0x00, 0x02,
+                0x00, 0x00, 0x00, 64,
+                0xED, 0xFE, 0x01, 0x10,
+                0x00, 0x01, 1, 2, 3, 1
+            };
+
+            m_ConfigDesc = {
+                9, 0x02, 34, 0, 1, 1, 0, 0xA0, 50,
+                9, 0x04, 0, 0, 1, 0x03, 0x01, 0x02, 0,
+                9, 0x21, 0x11, 0x01, 0x00, 1, 0x22,
+                static_cast<uint8_t>(hidLen & 0xFF), static_cast<uint8_t>((hidLen >> 8) & 0xFF),
+                7, 0x05, 0x81, 0x03, 16, 0, 1
+            };
+
+            m_Str0 = {4, 0x03, 0x09, 0x04};
+            m_Str1 = MakeUsbStringDesc(u"Osmium Virtual Hardware");
+            m_Str2 = MakeUsbStringDesc(u"Osmium Virtual HID Mouse");
+            m_Str3 = MakeUsbStringDesc(u"OSMMOUSE001");
+        }
+
+        const char* BusId() const override { return "1-1"; }
+        uint32_t DevNum() const override { return 1; }
+        uint32_t Speed() const override { return kUsbSpeedFull; }
+        uint16_t Vid() const override { return 0xFEED; }
+        uint16_t Pid() const override { return 0x1001; }
+        uint8_t NumInterfaces() const override { return 1; }
+
+        UsbipInterfaceWire GetInterfaceSummary(uint8_t) const override
+        {
+            return {0x03, 0x01, 0x02, 0};
+        }
+
+        void EnqueueReport(const VirtualMouseReport& rpt)
+        {
+            std::lock_guard<std::mutex> lock(m_QueueMutex);
+            if (m_Reports.size() > 128) m_Reports.pop_front();
+            m_Reports.push_back(rpt);
+            m_QueueCv.notify_all();
+        }
+
+        void SetReadyFlag(std::atomic<bool>* flag, std::atomic<uint64_t>* lastPollMs = nullptr)
+        {
+            m_ReadyFlag = flag;
+            m_LastPollMs = lastPollMs;
+        }
+
+        void ServeConnection(SOCKET sock, std::atomic<bool>& serverStop) override
+        {
+            if (m_ReadyFlag) m_ReadyFlag->store(false);
+            std::mutex writeMutex;
+            std::atomic<bool> connStop{false};
+            std::mutex pendingMutex;
+            std::deque<UsbipHeaderWire> pendingIntIn;
+
+            auto sendReply = [&](const UsbipHeaderWire& req, int32_t status, const uint8_t* payload,
+                                 uint32_t payloadLen) -> bool
+            {
+                UsbipHeaderWire rep{};
+                rep.command = Swap32(kRetSubmit);
+                rep.seqnum = Swap32(req.seqnum);
+                rep.devid = Swap32(req.devid);
+                rep.direction = Swap32(req.direction);
+                rep.ep = Swap32(req.ep);
+                rep.ret_submit.status = Swap32(static_cast<uint32_t>(status));
+                rep.ret_submit.actual_length = Swap32(payloadLen);
+                rep.ret_submit.start_frame = Swap32(0);
+                rep.ret_submit.number_of_packets = Swap32(0xFFFFFFFFU);
+                rep.ret_submit.error_count = Swap32(0);
+
+                std::lock_guard<std::mutex> wl(writeMutex);
+                if (!SendExact(sock, &rep, sizeof(rep))) return false;
+                if (payloadLen > 0 && payload && !SendExact(sock, payload, payloadLen)) return false;
+                return true;
+            };
+
+            std::thread intWorker([&]()
+            {
+                while (!serverStop.load() && !connStop.load())
+                {
+                    VirtualMouseReport rpt{};
+                    UsbipHeaderWire req{};
+                    bool haveBoth = false;
+                    {
+                        std::unique_lock<std::mutex> ql(m_QueueMutex);
+                        m_QueueCv.wait_for(ql, std::chrono::milliseconds(20), [&]()
+                        {
+                            std::lock_guard<std::mutex> pl(pendingMutex);
+                            return serverStop.load() || connStop.load() || (!m_Reports.empty() && !pendingIntIn.
+                                empty());
+                        });
+                        if (serverStop.load() || connStop.load()) break;
+                        std::lock_guard<std::mutex> pl(pendingMutex);
+                        if (!m_Reports.empty() && !pendingIntIn.empty())
+                        {
+                            rpt = m_Reports.front();
+                            m_Reports.pop_front();
+                            req = pendingIntIn.front();
+                            pendingIntIn.pop_front();
+                            haveBoth = true;
+                        }
+                    }
+                    if (haveBoth)
+                    {
+                        uint8_t wireRpt[7]{};
+                        wireRpt[0] = rpt.buttons;
+                        memcpy(wireRpt + 1, &rpt.dx, 2);
+                        memcpy(wireRpt + 3, &rpt.dy, 2);
+                        wireRpt[5] = static_cast<uint8_t>(rpt.wheel);
+                        wireRpt[6] = static_cast<uint8_t>(rpt.hwheel);
+                        uint32_t len = std::min<uint32_t>(sizeof(wireRpt),
+                                                          static_cast<uint32_t>(std::max(
+                                                              0, req.cmd_submit.transfer_buffer_length)));
+                        if (!sendReply(req, 0, wireRpt, len))
+                        {
+                            connStop.store(true);
+                            break;
+                        }
+                    }
+                }
+            });
+
+            while (!serverStop.load() && !connStop.load())
+            {
+                UsbipHeaderWire hdr{};
+                if (!RecvExact(sock, &hdr, sizeof(hdr))) break;
+
+                hdr.command = Swap32(hdr.command);
+                hdr.seqnum = Swap32(hdr.seqnum);
+                hdr.devid = Swap32(hdr.devid);
+                hdr.direction = Swap32(hdr.direction);
+                hdr.ep = Swap32(hdr.ep);
+
+                if (hdr.command == kCmdSubmit)
+                {
+                    hdr.cmd_submit.transfer_flags = Swap32(hdr.cmd_submit.transfer_flags);
+                    hdr.cmd_submit.transfer_buffer_length = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.transfer_buffer_length)));
+                    hdr.cmd_submit.start_frame = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.start_frame)));
+                    hdr.cmd_submit.number_of_packets = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.number_of_packets)));
+                    hdr.cmd_submit.interval = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.interval)));
+
+                    std::vector<uint8_t> outPayload;
+                    if (hdr.direction == kDirOut && hdr.cmd_submit.transfer_buffer_length > 0)
+                    {
+                        outPayload.resize(static_cast<size_t>(hdr.cmd_submit.transfer_buffer_length));
+                        if (!RecvExact(sock, outPayload.data(), outPayload.size())) break;
+                    }
+
+                    if (hdr.ep == 0)
+                    {
+                        const uint8_t reqType = hdr.cmd_submit.setup[0];
+                        const uint8_t req = hdr.cmd_submit.setup[1];
+                        const uint16_t wValue = static_cast<uint16_t>(hdr.cmd_submit.setup[2] | (hdr.cmd_submit.setup[3]
+                            << 8));
+                        const uint16_t wLength = static_cast<uint16_t>(hdr.cmd_submit.setup[6] | (hdr.cmd_submit.setup[
+                            7] << 8));
+
+                        std::vector<uint8_t> resp;
+                        int32_t status = 0;
+
+                        if ((reqType & 0x60) == 0x00 && req == 0x06)
+                        {
+                            uint8_t descType = static_cast<uint8_t>(wValue >> 8);
+                            uint8_t descIdx = static_cast<uint8_t>(wValue & 0xFF);
+                            if (descType == 0x01) resp = m_DeviceDesc;
+                            else if (descType == 0x02) resp = m_ConfigDesc;
+                            else if (descType == 0x03)
+                            {
+                                if (descIdx == 0) resp = m_Str0;
+                                else if (descIdx == 1) resp = m_Str1;
+                                else if (descIdx == 2) resp = m_Str2;
+                                else if (descIdx == 3) resp = m_Str3;
+                                else status = -32;
+                            }
+                            else if (descType == 0x22) resp = m_HidReportDesc;
+                            else if (descType == 0x21 && m_ConfigDesc.size() >= 27)
+                            {
+                                resp.assign(m_ConfigDesc.begin() + 18, m_ConfigDesc.begin() + 27);
+                            }
+                            else
+                            {
+                                status = -32;
+                            }
+                        }
+                        else if (reqType == 0x80 && req == 0x08)
+                        {
+                            resp = {1};
+                        }
+                        else if (reqType == 0x80 && req == 0x00)
+                        {
+                            resp = {0, 0};
+                        }
+                        else if (reqType == 0x81 && req == 0x0A)
+                        {
+                            resp = {0};
+                        }
+                        else if (reqType == 0xA1 && req == 0x01)
+                        {
+                            resp.assign(7, 0);
+                        }
+
+                        if (resp.size() > wLength) resp.resize(wLength);
+                        if (hdr.direction == kDirOut)
+                        {
+                            sendReply(hdr, status, nullptr, static_cast<uint32_t>(outPayload.size()));
+                        }
+                        else
+                        {
+                            sendReply(hdr, status, resp.empty() ? nullptr : resp.data(),
+                                      static_cast<uint32_t>(resp.size()));
+                        }
+                    }
+                    else if (hdr.ep == 1 && hdr.direction == kDirIn)
+                    {
+                        if (m_LastPollMs) m_LastPollMs->store(NowMillis(), std::memory_order_relaxed);
+                        if (m_ReadyFlag) m_ReadyFlag->store(true);
+                        {
+                            std::lock_guard<std::mutex> pl(pendingMutex);
+                            pendingIntIn.push_back(hdr);
+                        }
+                        m_QueueCv.notify_all();
+                    }
+                    else
+                    {
+                        sendReply(hdr, -32, nullptr, 0);
+                    }
+                }
+                else if (hdr.command == kCmdUnlink)
+                {
+                    uint32_t targetSeq = Swap32(hdr.cmd_unlink.unlink_seqnum);
+                    bool found = false;
+                    {
+                        std::lock_guard<std::mutex> pl(pendingMutex);
+                        for (auto it = pendingIntIn.begin(); it != pendingIntIn.end(); ++it)
+                        {
+                            if (it->seqnum == targetSeq)
+                            {
+                                pendingIntIn.erase(it);
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                    UsbipHeaderWire rep{};
+                    rep.command = Swap32(kRetUnlink);
+                    rep.seqnum = Swap32(hdr.seqnum);
+                    rep.ret_unlink.status = Swap32(static_cast<uint32_t>(found ? -104 : 0));
+                    std::lock_guard<std::mutex> wl(writeMutex);
+                    if (!SendExact(sock, &rep, sizeof(rep))) break;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (m_ReadyFlag) m_ReadyFlag->store(false);
+            connStop.store(true);
+            m_QueueCv.notify_all();
+            if (intWorker.joinable()) intWorker.join();
+        }
+
+    private:
+        std::vector<uint8_t> m_DeviceDesc, m_ConfigDesc, m_HidReportDesc, m_Str0, m_Str1, m_Str2, m_Str3;
+        std::atomic<bool>* m_ReadyFlag = nullptr;
+        std::atomic<uint64_t>* m_LastPollMs = nullptr;
+        std::mutex m_QueueMutex;
+        std::condition_variable m_QueueCv;
+        std::deque<VirtualMouseReport> m_Reports;
+    };
+
+    class UsbIpVirtualDevices::Uac1AudioBase : public UsbIpVirtualDevices::VirtualDeviceBase
+    {
+    public:
+        Uac1AudioBase(bool isMic, const std::u16string& productName, const char* busId, uint32_t devNum, uint16_t pid)
+            : m_IsMic(isMic), m_BusId(busId), m_DevNum(devNum), m_Pid(pid), m_Ring(48000 * 4 * 200 / 1000)
+        {
+            m_DeviceDesc = {
+                18, 0x01, 0x10, 0x01,
+                0x00, 0x00, 0x00, 64,
+                0xFF, 0xFF, static_cast<uint8_t>(pid & 0xFF), static_cast<uint8_t>(pid >> 8),
+                0x01, 0x00, 1, 2, 3, 1
+            };
+
+            if (m_IsMic)
+            {
+                m_ConfigDesc = {
+                    9, 0x02, 0, 0, 2, 1, 0, 0x80, 50,
+                    9, 0x04, 0, 0, 0, 0x01, 0x01, 0x00, 0,
+                    9, 0x24, 0x01, 0x00, 0x01, 40, 0, 1, 1,
+                    12, 0x24, 0x02, 1, 0x01, 0x02, 0, 2, 0x03, 0x00, 0, 0,
+                    10, 0x24, 0x06, 2, 1, 1, 0x03, 0x00, 0x00, 0,
+                    9, 0x24, 0x03, 3, 0x01, 0x01, 0, 2, 0,
+                    9, 0x04, 1, 0, 0, 0x01, 0x02, 0x00, 0,
+                    9, 0x04, 1, 1, 1, 0x01, 0x02, 0x00, 0,
+                    7, 0x24, 0x01, 3, 1, 0x01, 0x00,
+                    11, 0x24, 0x02, 1, 2, 2, 16, 1, 0x80, 0xBB, 0x00,
+                    9, 0x05, 0x82, 0x0D, 0xC0, 0x00, 1, 0, 0,
+                    7, 0x25, 0x01, 0, 0, 0, 0
+                };
+            }
+            else
+            {
+                m_ConfigDesc = {
+                    9, 0x02, 0, 0, 2, 1, 0, 0x80, 50,
+                    9, 0x04, 0, 0, 0, 0x01, 0x01, 0x00, 0,
+                    9, 0x24, 0x01, 0x00, 0x01, 40, 0, 1, 1,
+                    12, 0x24, 0x02, 1, 0x01, 0x01, 0, 2, 0x03, 0x00, 0, 0,
+                    10, 0x24, 0x06, 2, 1, 1, 0x03, 0x00, 0x00, 0,
+                    9, 0x24, 0x03, 3, 0x01, 0x03, 0, 2, 0,
+                    9, 0x04, 1, 0, 0, 0x01, 0x02, 0x00, 0,
+                    9, 0x04, 1, 1, 1, 0x01, 0x02, 0x00, 0,
+                    7, 0x24, 0x01, 1, 1, 0x01, 0x00,
+                    11, 0x24, 0x02, 1, 2, 2, 16, 1, 0x80, 0xBB, 0x00,
+                    9, 0x05, 0x01, 0x09, 0xC8, 0x00, 1, 0, 0,
+                    7, 0x25, 0x01, 0, 0, 0, 0
+                };
+            }
+
+            uint16_t tot = static_cast<uint16_t>(m_ConfigDesc.size());
+            m_ConfigDesc[2] = static_cast<uint8_t>(tot & 0xFF);
+            m_ConfigDesc[3] = static_cast<uint8_t>((tot >> 8) & 0xFF);
+
+            m_Str0 = {4, 0x03, 0x09, 0x04};
+            m_Str1 = MakeUsbStringDesc(u"Osmium Virtual Audio");
+            m_Str2 = MakeUsbStringDesc(productName);
+            m_Str3 = MakeUsbStringDesc(m_IsMic ? u"OSMMIC001" : u"OSMSPK001");
+        }
+
+        const char* BusId() const override { return m_BusId.c_str(); }
+        uint32_t DevNum() const override { return m_DevNum; }
+        uint32_t Speed() const override { return kUsbSpeedFull; }
+        uint16_t Vid() const override { return 0xFFFF; }
+        uint16_t Pid() const override { return m_Pid; }
+        uint8_t NumInterfaces() const override { return 2; }
+
+        UsbipInterfaceWire GetInterfaceSummary(uint8_t idx) const override
+        {
+            if (idx == 0) return {0x01, 0x01, 0x00, 0};
+            return {0x01, 0x02, 0x00, 0};
+        }
+
+        void PushPcm(const int16_t* samples, size_t frameCount)
+        {
+            if (!samples || frameCount == 0) return;
+            // Cap mic backlog at 140ms (48000*4*140/1000 = 26880 bytes) so WAN bursts don't drift latency
+            m_Ring.WriteCapped(reinterpret_cast<const uint8_t*>(samples), frameCount * 4, 48000 * 4 * 140 / 1000);
+        }
+
+        size_t PopPcm(int16_t* outSamples, size_t maxFrames)
+        {
+            if (!outSamples || maxFrames == 0) return 0;
+            size_t gotBytes = m_Ring.Read(reinterpret_cast<uint8_t*>(outSamples), maxFrames * 4, false);
+            return gotBytes / 4;
+        }
+
+        void ServeConnection(SOCKET sock, std::atomic<bool>& serverStop) override
+        {
+            std::mutex writeMutex;
+            std::atomic<bool> connStop{false};
+            std::atomic<uint8_t> altSetting{0};
+            uint32_t sampleRate = 48000;
+            bool muted = false;
+            int16_t volume = 0;
+
+            auto nextIsoDeadline = std::chrono::steady_clock::now();
+
+            auto sendReply = [&](const UsbipHeaderWire& req, int32_t status, uint32_t actualLen,
+                                 const uint8_t* payload, const std::vector<UsbipIsoPacketWire>& isoPkts) -> bool
+            {
+                UsbipHeaderWire rep{};
+                rep.command = Swap32(kRetSubmit);
+                rep.seqnum = Swap32(req.seqnum);
+                rep.devid = Swap32(req.devid);
+                rep.direction = Swap32(req.direction);
+                rep.ep = Swap32(req.ep);
+                rep.ret_submit.status = Swap32(static_cast<uint32_t>(status));
+                rep.ret_submit.actual_length = Swap32(actualLen);
+                rep.ret_submit.start_frame = Swap32(req.cmd_submit.start_frame);
+                rep.ret_submit.number_of_packets = Swap32(static_cast<uint32_t>(req.cmd_submit.number_of_packets));
+                rep.ret_submit.error_count = Swap32(0);
+
+                std::lock_guard<std::mutex> wl(writeMutex);
+                if (!SendExact(sock, &rep, sizeof(rep))) return false;
+                if (payload && actualLen > 0 && !SendExact(sock, payload, actualLen)) return false;
+                for (const auto& p : isoPkts)
+                {
+                    UsbipIsoPacketWire wp{};
+                    wp.offset = Swap32(p.offset);
+                    wp.length = Swap32(p.length);
+                    wp.actual_length = Swap32(p.actual_length);
+                    wp.status = Swap32(p.status);
+                    if (!SendExact(sock, &wp, sizeof(wp))) return false;
+                }
+                return true;
+            };
+
+            while (!serverStop.load() && !connStop.load())
+            {
+                UsbipHeaderWire hdr{};
+                if (!RecvExact(sock, &hdr, sizeof(hdr))) break;
+
+                hdr.command = Swap32(hdr.command);
+                hdr.seqnum = Swap32(hdr.seqnum);
+                hdr.devid = Swap32(hdr.devid);
+                hdr.direction = Swap32(hdr.direction);
+                hdr.ep = Swap32(hdr.ep);
+
+                if (hdr.command == kCmdSubmit)
+                {
+                    hdr.cmd_submit.transfer_flags = Swap32(hdr.cmd_submit.transfer_flags);
+                    hdr.cmd_submit.transfer_buffer_length = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.transfer_buffer_length)));
+                    hdr.cmd_submit.start_frame = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.start_frame)));
+                    hdr.cmd_submit.number_of_packets = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.number_of_packets)));
+                    hdr.cmd_submit.interval = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.interval)));
+
+                    std::vector<uint8_t> outBuf;
+                    if (hdr.direction == kDirOut && hdr.cmd_submit.transfer_buffer_length > 0)
+                    {
+                        outBuf.resize(static_cast<size_t>(hdr.cmd_submit.transfer_buffer_length));
+                        if (!RecvExact(sock, outBuf.data(), outBuf.size())) break;
+                    }
+
+                    std::vector<UsbipIsoPacketWire> isoPkts;
+                    if (hdr.cmd_submit.number_of_packets > 0 && hdr.cmd_submit.number_of_packets <= 1024)
+                    {
+                        isoPkts.resize(static_cast<size_t>(hdr.cmd_submit.number_of_packets));
+                        if (!RecvExact(sock, isoPkts.data(), isoPkts.size() * sizeof(UsbipIsoPacketWire))) break;
+                        for (auto& p : isoPkts)
+                        {
+                            p.offset = Swap32(p.offset);
+                            p.length = Swap32(p.length);
+                            p.actual_length = Swap32(p.actual_length);
+                            p.status = Swap32(p.status);
+                        }
+                    }
+
+                    if (hdr.ep == 0)
+                    {
+                        const uint8_t reqType = hdr.cmd_submit.setup[0];
+                        const uint8_t req = hdr.cmd_submit.setup[1];
+                        const uint16_t wValue = static_cast<uint16_t>(hdr.cmd_submit.setup[2] | (hdr.cmd_submit.setup[3]
+                            << 8));
+                        const uint16_t wIndex = static_cast<uint16_t>(hdr.cmd_submit.setup[4] | (hdr.cmd_submit.setup[5]
+                            << 8));
+                        const uint16_t wLength = static_cast<uint16_t>(hdr.cmd_submit.setup[6] | (hdr.cmd_submit.setup[
+                            7] << 8));
+
+                        std::vector<uint8_t> resp;
+                        int32_t status = 0;
+
+                        if ((reqType & 0x60) == 0x00)
+                        {
+                            switch (req)
+                            {
+                            case 0x06:
+                                {
+                                    uint8_t dt = static_cast<uint8_t>(wValue >> 8);
+                                    uint8_t di = static_cast<uint8_t>(wValue & 0xFF);
+                                    if (dt == 0x01) resp = m_DeviceDesc;
+                                    else if (dt == 0x02) resp = m_ConfigDesc;
+                                    else if (dt == 0x03)
+                                    {
+                                        if (di == 0) resp = m_Str0;
+                                        else if (di == 1) resp = m_Str1;
+                                        else if (di == 2) resp = m_Str2;
+                                        else if (di == 3) resp = m_Str3;
+                                        else status = -32;
+                                    }
+                                    else status = -32;
+                                    break;
+                                }
+                            case 0x08: resp = {1};
+                                break;
+                            case 0x09: altSetting.store(0);
+                                m_Ring.Reset();
+                                break;
+                            case 0x0A: resp = {(wIndex == 1) ? altSetting.load() : uint8_t(0)};
+                                break;
+                            case 0x0B:
+                                if ((wIndex & 0xFF) == 1)
+                                {
+                                    altSetting.store(static_cast<uint8_t>(wValue & 0xFF));
+                                    if (altSetting.load() == 0) m_Ring.Reset();
+                                }
+                                break;
+                            case 0x00:
+                            case 0x0C: resp = {0, 0};
+                                break;
+                            default: break;
+                            }
+                        }
+                        else
+                        {
+                            uint8_t rec = reqType & 0x1F;
+                            uint8_t sel = static_cast<uint8_t>(wValue >> 8);
+                            if (rec == 0x02 && sel == 0x01)
+                            {
+                                if (req == 0x01 && outBuf.size() >= 3)
+                                {
+                                    sampleRate = outBuf[0] | (outBuf[1] << 8) | (outBuf[2] << 16);
+                                }
+                                else if (req >= 0x81 && req <= 0x84)
+                                {
+                                    resp = {
+                                        static_cast<uint8_t>(sampleRate & 0xFF),
+                                        static_cast<uint8_t>((sampleRate >> 8) & 0xFF),
+                                        static_cast<uint8_t>((sampleRate >> 16) & 0xFF)
+                                    };
+                                }
+                            }
+                            else if (rec == 0x01)
+                            {
+                                if (sel == 0x01)
+                                {
+                                    if (req == 0x01 && !outBuf.empty())
+                                    {
+                                        muted = (outBuf[0] != 0);
+                                        OSM_LOG_INFO("Uac1AudioBase(%s): host set feature-unit mute=%d",
+                                                     m_BusId.c_str(), muted ? 1 : 0);
+                                    }
+                                    else if (req == 0x81) resp = {static_cast<uint8_t>(muted ? 1 : 0)};
+                                }
+                                else if (sel == 0x02)
+                                {
+                                    if (req == 0x01 && outBuf.size() >= 2)
+                                        volume = static_cast<int16_t>(outBuf[0] | (
+                                            outBuf[1] << 8));
+                                    else if (req == 0x81)
+                                        resp = {
+                                            static_cast<uint8_t>(volume & 0xFF),
+                                            static_cast<uint8_t>((volume >> 8) & 0xFF)
+                                        };
+                                    else if (req == 0x82)
+                                    {
+                                        int16_t v = -60 * 256;
+                                        resp = {static_cast<uint8_t>(v & 0xFF), static_cast<uint8_t>((v >> 8) & 0xFF)};
+                                    }
+                                    else if (req == 0x83) resp = {0, 0};
+                                    else if (req == 0x84) resp = {0, 1};
+                                }
+                            }
+                        }
+
+                        if (resp.size() > wLength) resp.resize(wLength);
+                        if (hdr.direction == kDirOut)
+                        {
+                            if (!sendReply(hdr, status, static_cast<uint32_t>(outBuf.size()), nullptr, {})) break;
+                        }
+                        else
+                        {
+                            if (status == 0 && resp.empty() && wLength > 0 && (reqType & 0x60) != 0x00)
+                            {
+                                status = -32; // STALL unhandled UAC GET_* selectors instead of returning 0 bytes
+                            }
+                            if (!sendReply(hdr, status, static_cast<uint32_t>(resp.size()),
+                                           resp.empty() ? nullptr : resp.data(), {}))
+                                break;
+                        }
+                    }
+                    else
+                    {
+                        int numMs = std::max(1, static_cast<int>(isoPkts.size()));
+                        auto now = std::chrono::steady_clock::now();
+                        if (nextIsoDeadline < now - std::chrono::milliseconds(40))
+                        {
+                            nextIsoDeadline = now;
+                        }
+                        nextIsoDeadline += std::chrono::milliseconds(numMs);
+                        while (!serverStop.load() && !connStop.load())
+                        {
+                            auto cur = std::chrono::steady_clock::now();
+                            if (cur >= nextIsoDeadline) break;
+                            auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(nextIsoDeadline - cur);
+                            if (rem.count() > 4)
+                            {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                            }
+                            else
+                            {
+                                std::this_thread::sleep_until(nextIsoDeadline);
+                                break;
+                            }
+                        }
+                        if (serverStop.load() || connStop.load()) break;
+
+                        if (!m_IsMic && hdr.ep == 1 && hdr.direction == kDirOut)
+                        {
+                            // usbip2_ude.sys handles URB_FUNCTION_SELECT_INTERFACE locally in the UDE
+                            // kernel stack and begins ISO OUT streaming on EP1 without forwarding a
+                            // SET_INTERFACE (req=0x0B) EP0 packet over TCP. Arrival of an ISO URB on
+                            // EP1 proves AltSetting 1 is active (AltSetting 0 exposes no endpoints).
+                            if (altSetting.load(std::memory_order_relaxed) == 0)
+                            {
+                                altSetting.store(1, std::memory_order_relaxed);
+                            }
+                            const uint32_t totalLen = static_cast<uint32_t>(outBuf.size());
+                            if (!isoPkts.empty())
+                            {
+                                uint32_t rem = totalLen;
+                                for (auto& p : isoPkts)
+                                {
+                                    uint32_t act = 0;
+                                    if (p.offset < totalLen)
+                                    {
+                                        act = std::min(p.length, totalLen - p.offset);
+                                        if (!muted && act > 0)
+                                        {
+                                            m_Ring.Write(outBuf.data() + p.offset, act);
+                                        }
+                                    }
+                                    else if (rem > 0)
+                                    {
+                                        act = std::min(p.length, rem);
+                                        rem -= act;
+                                    }
+                                    p.actual_length = act;
+                                    p.status = 0;
+                                }
+                            }
+                            else if (!muted && !outBuf.empty())
+                            {
+                                m_Ring.Write(outBuf.data(), outBuf.size());
+                            }
+                            if (!sendReply(hdr, 0, totalLen, nullptr, isoPkts)) break;
+                        }
+                        else if (m_IsMic && hdr.ep == 2 && hdr.direction == kDirIn)
+                        {
+                            // Same as EP1 OUT: usbip2_ude.sys starts ISO IN streaming on EP2 directly
+                            // after local UDE SELECT_INTERFACE without sending SET_INTERFACE on EP0.
+                            if (altSetting.load(std::memory_order_relaxed) == 0)
+                            {
+                                altSetting.store(1, std::memory_order_relaxed);
+                            }
+                            uint32_t totalBytes = 0;
+                            if (!isoPkts.empty())
+                            {
+                                for (const auto& p : isoPkts) totalBytes += p.length;
+                            }
+                            else if (hdr.cmd_submit.transfer_buffer_length > 0)
+                            {
+                                totalBytes = static_cast<uint32_t>(hdr.cmd_submit.transfer_buffer_length);
+                            }
+                            std::vector<uint8_t> inData(totalBytes, 0);
+                            if (!muted && totalBytes > 0)
+                            {
+                                // Prime with 28ms jitter cushion (~5376 bytes, ~1.5 Opus frames) before
+                                // starting mic stream so speech starts quickly without hard-zero clicks.
+                                m_Ring.ReadPrimed(inData.data(), inData.size(), 48000 * 4 * 28 / 1000);
+                            }
+                            for (auto& p : isoPkts)
+                            {
+                                p.actual_length = p.length;
+                                p.status = 0;
+                            }
+                            if (!sendReply(hdr, 0, totalBytes, inData.empty() ? nullptr : inData.data(),
+                                           isoPkts))
+                                break;
+                        }
+                        else
+                        {
+                            if (!sendReply(hdr, -32, 0, nullptr, isoPkts)) break;
+                        }
+                    }
+                }
+                else if (hdr.command == kCmdUnlink)
+                {
+                    UsbipHeaderWire rep{};
+                    rep.command = Swap32(kRetUnlink);
+                    rep.seqnum = Swap32(hdr.seqnum);
+                    rep.ret_unlink.status = 0;
+                    std::lock_guard<std::mutex> wl(writeMutex);
+                    if (!SendExact(sock, &rep, sizeof(rep))) break;
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+
+    private:
+        bool m_IsMic = false;
+        std::string m_BusId;
+        uint32_t m_DevNum = 2;
+        uint16_t m_Pid = 0xCA01;
+        PcmRingBuffer m_Ring;
+        std::vector<uint8_t> m_DeviceDesc, m_ConfigDesc, m_Str0, m_Str1, m_Str2, m_Str3;
+    };
+
+    class UsbIpVirtualDevices::UacMicDevice final : public Uac1AudioBase
+    {
+    public:
+        UacMicDevice() : Uac1AudioBase(true, u"Osmium Virtual Microphone", "1-2", 2, 0xCA02)
+        {
+        }
+    };
+
+    class UsbIpVirtualDevices::UacSpeakerDevice final : public Uac1AudioBase
+    {
+    public:
+        UacSpeakerDevice() : Uac1AudioBase(false, u"Osmium Virtual Speaker", "1-3", 3, 0xCA03)
+        {
+        }
+    };
+
+    UsbIpVirtualDevices::~UsbIpVirtualDevices()
+    {
+        StopAll();
+    }
+
+    bool UsbIpVirtualDevices::IsDriverAvailable()
+    {
+        HANDLE h = OpenVhciHandle();
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(h);
+            return true;
+        }
+        return false;
+    }
+
+    bool UsbIpVirtualDevices::EnsureDriverInstalled()
+    {
+        if (IsDriverAvailable()) return true;
+
+        std::wstring infPath = DriverSetupHelper::GetDriversBaseDir() + L"\\usbip2_ude\\usbip2_ude.inf";
+        std::wstring catPath = DriverSetupHelper::GetDriversBaseDir() + L"\\usbip2_ude\\usbip2_ude.cat";
+        if (!DriverSetupHelper::InstallRootDriver(infPath, kUsbIpUdeHwId, catPath))
+        {
+            return false;
+        }
+        for (int i = 0; i < 20; ++i)
+        {
+            Sleep(100);
+            if (IsDriverAvailable()) return true;
+        }
+        return IsDriverAvailable();
+    }
+
+    bool UsbIpVirtualDevices::WarmUpVirtualAudioDevices(int timeoutMs)
+    {
+        if (!IsDriverAvailable())
+        {
+            OSM_LOG_WARN("WarmUpVirtualAudioDevices skipped: usbip2_ude driver not available");
+            return false;
+        }
+
+        // Briefly attach both Osmium Virtual Speaker (1-3) and Osmium Virtual Microphone (1-2)
+        // WITHOUT changing Windows' default playback/capture endpoints. This triggers Windows PnP
+        // to bind usbaudio.sys and register both audio endpoints during setup so first-session
+        // activation is instant and reliable.
+        UsbIpVirtualDevices warm;
+        if (!warm.StartServer())
+        {
+            OSM_LOG_WARN("WarmUpVirtualAudioDevices: StartServer failed");
+            return false;
+        }
+
+        // Bind directly into warm.m_SpeakerPort / warm.m_MicPort so warm.StopAll()
+        // sends IOCTL plug-out cleanly for both ports instead of detaching port 0.
+        const bool spkAttached = warm.AttachBusId("1-3", false, warm.m_SpeakerPort);
+        const bool micAttached = warm.AttachBusId("1-2", false, warm.m_MicPort);
+
+        bool spkReady = false;
+        bool micReady = false;
+        const uint64_t deadlineMs = NowMillis() + static_cast<uint64_t>(std::max(1000, timeoutMs));
+        while (NowMillis() < deadlineMs)
+        {
+            if (spkAttached && !spkReady)
+            {
+                std::wstring id = FindVirtualAudioEndpointId(L"Osmium Virtual Speaker", false);
+                if (!id.empty())
+                {
+                    EnsureEndpointUnmutedFullVolume(id);
+                    spkReady = true;
+                }
+            }
+            if (micAttached && !micReady)
+            {
+                std::wstring id = FindVirtualAudioEndpointId(L"Osmium Virtual Microphone", true);
+                if (!id.empty())
+                {
+                    EnsureEndpointUnmutedFullVolume(id);
+                    micReady = true;
+                }
+            }
+            if ((!spkAttached || spkReady) && (!micAttached || micReady))
+            {
+                break;
+            }
+            Sleep(150);
+        }
+
+        OSM_LOG_INFO("WarmUpVirtualAudioDevices complete: speakerAttached=%d (port=%d) ready=%d, micAttached=%d (port=%d) ready=%d",
+                     spkAttached ? 1 : 0, warm.m_SpeakerPort, spkReady ? 1 : 0,
+                     micAttached ? 1 : 0, warm.m_MicPort, micReady ? 1 : 0);
+
+        warm.StopAll();
+        return spkReady && micReady;
+    }
+
+    std::string UsbIpVirtualDevices::RunVirtualAudioDiagnostic(int timeoutMs)
+    {
+        const uint64_t t0 = NowMillis();
+        const bool isElevated = DriverSetupHelper::IsProcessElevated();
+        const bool driverAvailable = IsDriverAvailable();
+        bool vhciOpenable = false;
+        DWORD vhciError = 0;
+
+        {
+            HANDLE h = OpenVhciHandle();
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                vhciOpenable = true;
+                CloseHandle(h);
+            }
+            else
+            {
+                vhciError = GetLastError();
+            }
+        }
+
+        bool spkAttached = false;
+        bool spkReady = false;
+        bool micAttached = false;
+        bool micReady = false;
+        int spkPort = 0;
+        int micPort = 0;
+
+        if (driverAvailable && vhciOpenable)
+        {
+            UsbIpVirtualDevices probe;
+            if (probe.StartServer())
+            {
+                spkAttached = probe.AttachBusId("1-3", false, probe.m_SpeakerPort);
+                micAttached = probe.AttachBusId("1-2", false, probe.m_MicPort);
+                spkPort = probe.m_SpeakerPort;
+                micPort = probe.m_MicPort;
+
+                const uint64_t deadlineMs = NowMillis() + static_cast<uint64_t>(std::max(1500, timeoutMs));
+                while (NowMillis() < deadlineMs)
+                {
+                    if (spkAttached && !spkReady)
+                    {
+                        std::wstring id = FindVirtualAudioEndpointId(L"Osmium Virtual Speaker", false);
+                        if (!id.empty())
+                        {
+                            EnsureEndpointUnmutedFullVolume(id);
+                            spkReady = true;
+                        }
+                    }
+                    if (micAttached && !micReady)
+                    {
+                        std::wstring id = FindVirtualAudioEndpointId(L"Osmium Virtual Microphone", true);
+                        if (!id.empty())
+                        {
+                            EnsureEndpointUnmutedFullVolume(id);
+                            micReady = true;
+                        }
+                    }
+                    if ((!spkAttached || spkReady) && (!micAttached || micReady))
+                    {
+                        break;
+                    }
+                    Sleep(150);
+                }
+
+                probe.StopAll();
+            }
+        }
+
+        const uint64_t elapsedMs = NowMillis() - t0;
+        bool hvciEnabled = false;
+        {
+            HKEY hKey = nullptr;
+            if (RegOpenKeyExW(
+                    HKEY_LOCAL_MACHINE,
+                    L"SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity",
+                    0, KEY_READ, &hKey) == ERROR_SUCCESS && hKey)
+            {
+                DWORD val = 0, sz = sizeof(val), type = 0;
+                if (RegQueryValueExW(hKey, L"Enabled", nullptr, &type, reinterpret_cast<LPBYTE>(&val), &sz) == ERROR_SUCCESS &&
+                    type == REG_DWORD && val != 0)
+                {
+                    hvciEnabled = true;
+                }
+                RegCloseKey(hKey);
+            }
+        }
+        bool devNodeInstalled = false;
+        bool devNodeRunning = false;
+        devNodeInstalled = DriverSetupHelper::IsDeviceInstalled(kUsbIpUdeHwId, &devNodeRunning);
+        const char* hint = "OK";
+        if (!driverAvailable || !vhciOpenable)
+        {
+            if (hvciEnabled)
+            {
+                hint = "HVCI_MEMORY_INTEGRITY_BLOCK";
+            }
+            else if (devNodeInstalled && !devNodeRunning)
+            {
+                hint = "DRIVER_NOT_STARTED_OR_REBOOT_NEEDED";
+            }
+            else
+            {
+                hint = "DRIVER_NOT_INSTALLED";
+            }
+        }
+        else if (!spkReady || !micReady)
+        {
+            hint = "ENDPOINT_ENUM_TIMEOUT";
+        }
+
+        char json[768];
+        snprintf(json, sizeof(json),
+                 "{\"driverAvailable\":%s,\"vhciOpenable\":%s,\"vhciError\":%lu,\"isElevated\":%s,"
+                 "\"hvciEnabled\":%s,\"devNodeInstalled\":%s,\"devNodeRunning\":%s,\"diagnosticHint\":\"%s\","
+                 "\"speakerAttached\":%s,\"speakerPort\":%d,\"speakerEndpointReady\":%s,"
+                 "\"micAttached\":%s,\"micPort\":%d,\"micEndpointReady\":%s,\"elapsedMs\":%llu}",
+                 driverAvailable ? "true" : "false",
+                 vhciOpenable ? "true" : "false",
+                 static_cast<unsigned long>(vhciError),
+                 isElevated ? "true" : "false",
+                 hvciEnabled ? "true" : "false",
+                 devNodeInstalled ? "true" : "false",
+                 devNodeRunning ? "true" : "false",
+                 hint,
+                 spkAttached ? "true" : "false",
+                 spkPort,
+                 spkReady ? "true" : "false",
+                 micAttached ? "true" : "false",
+                 micPort,
+                 micReady ? "true" : "false",
+                 static_cast<unsigned long long>(elapsedMs));
+        OSM_LOG_INFO("RunVirtualAudioDiagnostic: %s", json);
+        return std::string(json);
+    }
+
+    bool UsbIpVirtualDevices::AttachRemoteTcpDevice(const char* host, uint16_t port, const char* busId,
+                                                    int& outVhciPort, uint32_t* outWin32Error)
+    {
+        outVhciPort = 0;
+        if (outWin32Error) *outWin32Error = 0;
+        if (!host || !*host || port == 0 || !busId || !*busId) return false;
+        if (!IsDriverAvailable())
+        {
+            if (outWin32Error) *outWin32Error = ERROR_FILE_NOT_FOUND;
+            OSM_LOG_WARN("AttachRemoteTcpDevice(%s): usbip2_ude driver unavailable", busId);
+            return false;
+        }
+
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            HANDLE vhci = OpenVhciHandle();
+            if (vhci == INVALID_HANDLE_VALUE)
+            {
+                DWORD err = GetLastError();
+                if (outWin32Error) *outWin32Error = err;
+                if (attempt == 0)
+                {
+                    Sleep(150);
+                    continue;
+                }
+                OSM_LOG_WARN("AttachRemoteTcpDevice(%s): OpenVhciHandle failed (err=%lu)", busId, err);
+                return false;
+            }
+
+            UsbipIoctlPluginHardware req{};
+            req.size = sizeof(req);
+            snprintf(req.config.location.host, sizeof(req.config.location.host), "%s", host);
+            snprintf(req.config.location.service, sizeof(req.config.location.service), "%u", static_cast<unsigned>(port));
+            snprintf(req.config.location.busid, sizeof(req.config.location.busid), "%s", busId);
+            req.config.wsk_events = 0;
+
+            DWORD bytesRet = 0;
+            constexpr DWORD outLen = offsetof(UsbipIoctlPluginHardware, port) + sizeof(req.port);
+            BOOL ok = DeviceIoControl(vhci, kIoctlPluginHardwareOnce, &req, sizeof(req), &req, outLen, &bytesRet, nullptr);
+            DWORD lastErr = ok ? 0 : GetLastError();
+            CloseHandle(vhci);
+
+            if (ok && req.port > 0)
+            {
+                outVhciPort = req.port;
+                if (outWin32Error) *outWin32Error = 0;
+                OSM_LOG_INFO("AttachRemoteTcpDevice(%s @ %s:%u) attached on VHCI port %d",
+                             busId, host, static_cast<unsigned>(port), outVhciPort);
+                return true;
+            }
+
+            if (outWin32Error) *outWin32Error = lastErr;
+            if (attempt == 0)
+            {
+                Sleep(200);
+            }
+        }
+        return false;
+    }
+
+    bool UsbIpVirtualDevices::DetachVhciPort(int vhciPort)
+    {
+        if (vhciPort <= 0) return false;
+        HANDLE vhci = OpenVhciHandle();
+        if (vhci == INVALID_HANDLE_VALUE) return false;
+        UsbipIoctlPlugoutHardware req{};
+        req.size = sizeof(req);
+        req.port = vhciPort;
+        DWORD br = 0;
+        BOOL ok = DeviceIoControl(vhci, kIoctlPlugoutHardware, &req, sizeof(req), nullptr, 0, &br, nullptr);
+        CloseHandle(vhci);
+        OSM_LOG_INFO("DetachVhciPort(port=%d) -> ok=%d", vhciPort, ok ? 1 : 0);
+        return ok != FALSE;
+    }
+
+    bool UsbIpVirtualDevices::UninstallDriver()
+    {
+        return DriverSetupHelper::UninstallRootDriver(kUsbIpUdeHwId, L"usbip2_ude.inf") && !IsDriverAvailable();
+    }
+
+    bool UsbIpVirtualDevices::StartServer()
+    {
+        if (m_ServerRunning.load()) return true;
+
+        EnsureWinsockInitialized();
+
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            if (!m_MouseDev) m_MouseDev = std::make_shared<HidMouseDevice>();
+            if (!m_MicDev) m_MicDev = std::make_shared<UacMicDevice>();
+            if (!m_SpeakerDev) m_SpeakerDev = std::make_shared<UacSpeakerDevice>();
+        }
+
+        m_ListenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (m_ListenSock == INVALID_SOCKET)
+        {
+            OSM_LOG_ERROR("UsbIpVirtualDevices::StartServer socket() failed (wsaErr=%d)", WSAGetLastError());
+            return false;
+        }
+
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        addr.sin_port = 0;
+
+        if (bind(m_ListenSock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR ||
+            listen(m_ListenSock, 8) == SOCKET_ERROR)
+        {
+            OSM_LOG_ERROR("UsbIpVirtualDevices::StartServer bind/listen failed (wsaErr=%d)", WSAGetLastError());
+            closesocket(m_ListenSock);
+            m_ListenSock = INVALID_SOCKET;
+            return false;
+        }
+
+        int len = sizeof(addr);
+        getsockname(m_ListenSock, reinterpret_cast<sockaddr*>(&addr), &len);
+        m_ListenPort = ntohs(addr.sin_port);
+        m_ServerStop.store(false);
+        m_ServerRunning.store(true);
+        m_AcceptThread = std::thread(&UsbIpVirtualDevices::AcceptLoop, this);
+        OSM_LOG_INFO("UsbIpVirtualDevices server listening on 127.0.0.1:%u", m_ListenPort);
+        return true;
+    }
+
+    void UsbIpVirtualDevices::StopAll()
+    {
+        {
+            std::lock_guard<std::mutex> ll(m_LifecycleMutex);
+            m_MouseHidReady.store(false);
+            m_MouseActive.store(false);
+            m_MicAttached.store(false);
+            m_MicActive.store(false);
+            m_SpeakerActive.store(false);
+            RestoreDefaultCaptureDevice();
+            RestoreDefaultPlaybackDevice();
+            DetachAllOsmiumPorts();
+        }
+
+        m_ServerStop.store(true);
+        m_ServerRunning.store(false);
+        if (m_ListenSock != INVALID_SOCKET)
+        {
+            closesocket(m_ListenSock);
+            m_ListenSock = INVALID_SOCKET;
+        }
+        if (m_AcceptThread.joinable()) m_AcceptThread.join();
+
+        std::vector<std::thread> toJoin;
+        {
+            std::lock_guard<std::mutex> tl(m_ConnThreadsMutex);
+            for (SOCKET s : m_ActiveSockets)
+            {
+                if (s != INVALID_SOCKET)
+                {
+                    shutdown(s, SD_BOTH);
+                    closesocket(s);
+                }
+            }
+            m_ActiveSockets.clear();
+            toJoin.swap(m_ConnThreads);
+        }
+        for (auto& t : toJoin)
+        {
+            if (t.joinable()) t.join();
+        }
+
+        std::lock_guard<std::mutex> dl(m_DeviceMutex);
+        m_MouseDev.reset();
+        m_MicDev.reset();
+        m_SpeakerDev.reset();
+    }
+
+    void UsbIpVirtualDevices::AcceptLoop()
+    {
+        while (m_ServerRunning.load())
+        {
+            SOCKET c = accept(m_ListenSock, nullptr, nullptr);
+            if (c == INVALID_SOCKET)
+            {
+                if (!m_ServerRunning.load()) break;
+                Sleep(10);
+                continue;
+            }
+            int nodelay = 1;
+            setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+
+            std::lock_guard<std::mutex> tl(m_ConnThreadsMutex);
+            m_ActiveSockets.push_back(c);
+            m_ConnThreads.emplace_back(&UsbIpVirtualDevices::HandleClientSocket, this, c);
+        }
+    }
+
+    void UsbIpVirtualDevices::HandleClientSocket(SOCKET clientSock)
+    {
+        while (!m_ServerStop.load() && m_ServerRunning.load())
+        {
+            UsbipOpCommon op{};
+            if (!RecvExact(clientSock, &op, sizeof(op))) break;
+            op.version = Swap16(op.version);
+            op.code = Swap16(op.code);
+            op.status = Swap32(op.status);
+
+            if (op.code == kOpReqDevlist)
+            {
+                uint32_t reserved = 0;
+                if (!RecvExact(clientSock, &reserved, 4)) break;
+
+                std::vector<std::shared_ptr<VirtualDeviceBase>> active;
+                {
+                    std::lock_guard<std::mutex> dl(m_DeviceMutex);
+                    if (m_MouseDev) active.push_back(m_MouseDev);
+                    if (m_MicDev) active.push_back(m_MicDev);
+                    if (m_SpeakerDev) active.push_back(m_SpeakerDev);
+                }
+
+                UsbipOpCommon rep{Swap16(kUsbipVersion), Swap16(kOpRepDevlist), Swap32(0)};
+                uint32_t ndev = Swap32(static_cast<uint32_t>(active.size()));
+                SendExact(clientSock, &rep, sizeof(rep));
+                SendExact(clientSock, &ndev, 4);
+                for (const auto& d : active)
+                {
+                    UsbipUsbDeviceWire wd{};
+                    d->FillWireDevice(wd);
+                    SendExact(clientSock, &wd, sizeof(wd));
+                    for (uint8_t idx = 0; idx < d->NumInterfaces(); ++idx)
+                    {
+                        auto inf = d->GetInterfaceSummary(idx);
+                        SendExact(clientSock, &inf, sizeof(inf));
+                    }
+                }
+            }
+            else if (op.code == kOpReqImport)
+            {
+                char busId[32]{};
+                if (!RecvExact(clientSock, busId, sizeof(busId))) break;
+                busId[31] = '\0';
+
+                std::shared_ptr<VirtualDeviceBase> chosen;
+                {
+                    std::lock_guard<std::mutex> dl(m_DeviceMutex);
+                    if (m_MouseDev && strcmp(busId, m_MouseDev->BusId()) == 0) chosen = m_MouseDev;
+                    else if (m_MicDev && strcmp(busId, m_MicDev->BusId()) == 0) chosen = m_MicDev;
+                    else if (m_SpeakerDev && strcmp(busId, m_SpeakerDev->BusId()) == 0) chosen = m_SpeakerDev;
+                }
+
+                if (!chosen)
+                {
+                    UsbipOpCommon rep{Swap16(kUsbipVersion), Swap16(kOpRepImport), Swap32(4)};
+                    SendExact(clientSock, &rep, sizeof(rep));
+                    break;
+                }
+
+                UsbipOpCommon rep{Swap16(kUsbipVersion), Swap16(kOpRepImport), Swap32(0)};
+                UsbipUsbDeviceWire wd{};
+                chosen->FillWireDevice(wd);
+                if (!SendExact(clientSock, &rep, sizeof(rep)) || !SendExact(clientSock, &wd, sizeof(wd))) break;
+
+                OSM_LOG_INFO("USB/IP virtual device attached cleanly: %s", chosen->BusId());
+                // CRITICAL: pass m_ServerStop (false while running, true on shutdown), NOT m_ServerRunning!
+                chosen->ServeConnection(clientSock, m_ServerStop);
+                OSM_LOG_INFO("USB/IP virtual device connection closed: %s", chosen->BusId());
+                break;
+            }
+            else
+            {
+                break;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> tl(m_ConnThreadsMutex);
+            auto it = std::find(m_ActiveSockets.begin(), m_ActiveSockets.end(), clientSock);
+            if (it != m_ActiveSockets.end())
+            {
+                m_ActiveSockets.erase(it);
+                closesocket(clientSock);
+            }
+        }
+    }
+
+    bool UsbIpVirtualDevices::AttachBusId(const char* busId, bool lowLatency, int& outPort)
+    {
+        outPort = 0;
+        if (!EnsureDriverInstalled())
+        {
+            OSM_LOG_WARN("UsbIpVirtualDevices::AttachBusId(%s): usbip2_ude driver unavailable", busId);
+            return false;
+        }
+        if (!StartServer())
+        {
+            OSM_LOG_WARN("UsbIpVirtualDevices::AttachBusId(%s): StartServer failed", busId);
+            return false;
+        }
+
+        for (int attempt = 0; attempt < 3; ++attempt)
+        {
+            HANDLE vhci = OpenVhciHandle();
+            if (vhci == INVALID_HANDLE_VALUE)
+            {
+                DWORD err = GetLastError();
+                if (attempt < 2)
+                {
+                    Sleep(200);
+                    continue;
+                }
+                OSM_LOG_WARN("UsbIpVirtualDevices::AttachBusId(%s): OpenVhciHandle failed (err=%lu)", busId, err);
+                return false;
+            }
+
+            UsbipIoctlPluginHardware req{};
+            req.size = sizeof(req);
+            snprintf(req.config.location.host, sizeof(req.config.location.host), "127.0.0.1");
+            snprintf(req.config.location.service, sizeof(req.config.location.service), "%u", m_ListenPort);
+            snprintf(req.config.location.busid, sizeof(req.config.location.busid), "%s", busId);
+            req.config.wsk_events = lowLatency ? 1 : 0;
+
+            DWORD bytesRet = 0;
+            constexpr DWORD outLen = offsetof(UsbipIoctlPluginHardware, port) + sizeof(req.port);
+            BOOL ok = DeviceIoControl(vhci, kIoctlPluginHardwareOnce, &req, sizeof(req), &req, outLen, &bytesRet, nullptr);
+            DWORD lastErr = ok ? 0 : GetLastError();
+            CloseHandle(vhci);
+
+            if (ok && req.port > 0)
+            {
+                outPort = req.port;
+                OSM_LOG_INFO("UsbIpVirtualDevices::AttachBusId(%s) attached to VHCI port %d", busId, outPort);
+                return true;
+            }
+            if (attempt < 2)
+            {
+                OSM_LOG_WARN("UsbIpVirtualDevices::AttachBusId(%s) attempt %d failed (ok=%d, port=%d, err=%lu), retrying...",
+                             busId, attempt + 1, ok ? 1 : 0, req.port, lastErr);
+                Sleep(250);
+                continue;
+            }
+            OSM_LOG_WARN("UsbIpVirtualDevices::AttachBusId(%s) DeviceIoControl failed (ok=%d, port=%d, err=%lu)",
+                         busId, ok ? 1 : 0, req.port, lastErr);
+        }
+        return false;
+    }
+
+    void UsbIpVirtualDevices::DetachPort(int& ioPort)
+    {
+        if (ioPort <= 0) return;
+        HANDLE vhci = OpenVhciHandle();
+        if (vhci != INVALID_HANDLE_VALUE)
+        {
+            UsbipIoctlPlugoutHardware req{};
+            req.size = sizeof(req);
+            req.port = ioPort;
+            DWORD br = 0;
+            DeviceIoControl(vhci, kIoctlPlugoutHardware, &req, sizeof(req), nullptr, 0, &br, nullptr);
+            CloseHandle(vhci);
+        }
+        ioPort = 0;
+    }
+
+    void UsbIpVirtualDevices::DetachAllOsmiumPorts()
+    {
+        DetachPort(m_MousePort);
+        DetachPort(m_MicPort);
+        DetachPort(m_SpeakerPort);
+    }
+
+    bool UsbIpVirtualDevices::SetVirtualMouseEnabled(bool enabled)
+    {
+        std::lock_guard<std::mutex> ll(m_LifecycleMutex);
+        if (enabled == m_MouseActive.load()) return true;
+        if (!enabled)
+        {
+            m_MouseHidReady.store(false);
+            std::shared_ptr<HidMouseDevice> dev;
+            {
+                std::lock_guard<std::mutex> dl(m_DeviceMutex);
+                dev = m_MouseDev;
+            }
+            if (dev && m_MouseButtons.exchange(0) != 0)
+            {
+                VirtualMouseReport rel{};
+                rel.buttons = 0;
+                dev->EnqueueReport(rel);
+                Sleep(15);
+            }
+            DetachPort(m_MousePort);
+            m_MouseActive.store(false);
+            return true;
+        }
+        if (!StartServer()) return false;
+        m_MouseHidReady.store(false);
+        m_MouseLastPollMs.store(0, std::memory_order_relaxed);
+        m_MouseLastPushMs.store(0, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            if (m_MouseDev) m_MouseDev->SetReadyFlag(&m_MouseHidReady, &m_MouseLastPollMs);
+        }
+        m_MouseButtons.store(0);
+        int port = 0;
+        if (!AttachBusId("1-1", true, port))
+        {
+            return false;
+        }
+        m_MousePort = port;
+        m_MouseActive.store(true);
+        return true;
+    }
+
+    bool UsbIpVirtualDevices::HasActiveHidConsumer() const
+    {
+        if (!m_MouseActive.load() || !m_MouseHidReady.load()) return false;
+        const uint64_t lastPush = m_MouseLastPushMs.load(std::memory_order_relaxed);
+        const uint64_t lastPoll = m_MouseLastPollMs.load(std::memory_order_relaxed);
+        if (lastPush > 0 && lastPoll > 0 && lastPush > lastPoll && (lastPush - lastPoll) > 600ULL)
+        {
+            // Windows HID stack stopped polling EP1 IN (e.g., UAC/desktop switch or USB stall);
+            // transparently fall back to SendInput so clicks never black-hole.
+            return false;
+        }
+        return true;
+    }
+
+    void UsbIpVirtualDevices::PushMouseDelta(int16_t dx, int16_t dy)
+    {
+        if (!m_MouseActive.load()) return;
+        std::shared_ptr<HidMouseDevice> dev;
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            dev = m_MouseDev;
+        }
+        if (!dev) return;
+        m_MouseLastPushMs.store(NowMillis(), std::memory_order_relaxed);
+        VirtualMouseReport rpt{};
+        rpt.buttons = m_MouseButtons.load();
+        rpt.dx = dx;
+        rpt.dy = dy;
+        dev->EnqueueReport(rpt);
+    }
+
+    void UsbIpVirtualDevices::PushMouseButton(uint8_t buttonMaskBit, bool isDown)
+    {
+        uint8_t cur = m_MouseButtons.load();
+        while (!m_MouseButtons.compare_exchange_weak(
+            cur, isDown ? static_cast<uint8_t>(cur | buttonMaskBit) : static_cast<uint8_t>(cur & ~buttonMaskBit)))
+        {
+        }
+        if (!m_MouseActive.load()) return;
+        std::shared_ptr<HidMouseDevice> dev;
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            dev = m_MouseDev;
+        }
+        if (!dev) return;
+        m_MouseLastPushMs.store(NowMillis(), std::memory_order_relaxed);
+        VirtualMouseReport rpt{};
+        rpt.buttons = m_MouseButtons.load();
+        dev->EnqueueReport(rpt);
+    }
+
+    void UsbIpVirtualDevices::PushMouseWheel(int8_t wheel, int8_t hwheel)
+    {
+        if (!m_MouseActive.load()) return;
+        std::shared_ptr<HidMouseDevice> dev;
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            dev = m_MouseDev;
+        }
+        if (!dev) return;
+        VirtualMouseReport rpt{};
+        rpt.buttons = m_MouseButtons.load();
+        rpt.wheel = wheel;
+        rpt.hwheel = hwheel;
+        dev->EnqueueReport(rpt);
+    }
+
+    bool UsbIpVirtualDevices::SetVirtualMicEnabled(bool enabled)
+    {
+        return SetVirtualMicPresence(enabled, enabled);
+    }
+
+    bool UsbIpVirtualDevices::SetVirtualMicPresence(bool attachDevice, bool routeDefaultCapture)
+    {
+        std::lock_guard<std::mutex> ll(m_LifecycleMutex);
+        if (!attachDevice)
+        {
+            RestoreDefaultCaptureDevice();
+            DetachPort(m_MicPort);
+            m_MicAttached.store(false);
+            m_MicActive.store(false);
+            return true;
+        }
+
+        bool newlyAttached = false;
+        if (m_MicPort <= 0)
+        {
+            int port = 0;
+            if (!AttachBusId("1-2", false, port))
+            {
+                m_MicAttached.store(false);
+                m_MicActive.store(false);
+                return false;
+            }
+            m_MicPort = port;
+            m_MicAttached.store(true);
+            newlyAttached = true;
+        }
+
+        if (routeDefaultCapture)
+        {
+            if (m_MicActive.load()) return true;
+            if (!SwitchDefaultCaptureToVirtualMic())
+            {
+                // Keep the virtual microphone attached instead of detaching it so apps / voice keyboards
+                // can still select it manually or receive audio once Windows PnP finishes enumerating.
+                OSM_LOG_WARN("SetVirtualMicPresence: could not auto-switch default capture; keeping virtual mic port %d attached", m_MicPort);
+                std::wstring virtId = FindVirtualAudioEndpointId(L"Osmium Virtual Microphone", true);
+                if (!virtId.empty())
+                {
+                    EnsureEndpointUnmutedFullVolume(virtId);
+                }
+                m_MicActive.store(true);
+                return true;
+            }
+            m_MicActive.store(true);
+            return true;
+        }
+
+        // Keep Osmium Virtual Microphone attached and visible in Windows Sound Input
+        // (ready for instant routing or manual per-app selection) without overriding the
+        // host's default capture device while client mic forwarding is turned off.
+        if (m_MicActive.exchange(false))
+        {
+            RestoreDefaultCaptureDevice();
+        }
+        if (newlyAttached)
+        {
+            for (int i = 0; i < 35; ++i)
+            {
+                std::wstring virtId = FindVirtualAudioEndpointId(L"Osmium Virtual Microphone", true);
+                if (!virtId.empty())
+                {
+                    EnsureEndpointUnmutedFullVolume(virtId);
+                    OSM_LOG_INFO("Osmium Virtual Microphone attached in standby mode (endpoint ready)");
+                    break;
+                }
+                Sleep(100);
+            }
+        }
+        return true;
+    }
+
+    void UsbIpVirtualDevices::PushMicPcm48kStereo(const int16_t* samples, size_t frameCount)
+    {
+        if (!m_MicActive.load() && !m_MicAttached.load()) return;
+        std::shared_ptr<UacMicDevice> dev;
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            dev = m_MicDev;
+        }
+        if (dev)
+        {
+            dev->PushPcm(samples, frameCount);
+        }
+    }
+
+    std::wstring UsbIpVirtualDevices::FindVirtualAudioEndpointId(const wchar_t* friendlyMatch, bool isCapture)
+    {
+        HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        std::wstring result;
+        bool wasDisabled = false;
+        const wchar_t* vidPidHint = isCapture ? L"VID_FFFF&PID_CA02" : L"VID_FFFF&PID_CA03";
+        auto containsCaseInsensitive = [](const wchar_t* haystack, const wchar_t* needle) -> bool
+        {
+            if (!haystack || !needle || !*needle) return false;
+            std::wstring h(haystack);
+            std::wstring n(needle);
+            std::transform(h.begin(), h.end(), h.begin(), ::towupper);
+            std::transform(n.begin(), n.end(), n.begin(), ::towupper);
+            return h.find(n) != std::wstring::npos;
+        };
+        {
+            ComPtr<IMMDeviceEnumerator> en;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))))
+            {
+                ComPtr<IMMDeviceCollection> col;
+                if (SUCCEEDED(en->EnumAudioEndpoints(
+                        isCapture ? eCapture : eRender,
+                        DEVICE_STATE_ACTIVE | DEVICE_STATE_DISABLED,
+                        &col)))
+                {
+                    UINT count = 0;
+                    col->GetCount(&count);
+                    for (UINT i = 0; i < count; ++i)
+                    {
+                        ComPtr<IMMDevice> dev;
+                        if (FAILED(col->Item(i, &dev))) continue;
+                        DWORD state = 0;
+                        dev->GetState(&state);
+                        ComPtr<IPropertyStore> ps;
+                        if (FAILED(dev->OpenPropertyStore(STGM_READ, &ps))) continue;
+                        bool matched = false;
+                        PROPVARIANT pv{};
+                        PropVariantInit(&pv);
+                        if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal)
+                        {
+                            if (wcsstr(pv.pwszVal, friendlyMatch) != nullptr)
+                            {
+                                matched = true;
+                            }
+                        }
+                        PropVariantClear(&pv);
+
+                        if (!matched)
+                        {
+                            PROPVARIANT pvInst{};
+                            PropVariantInit(&pvInst);
+                            if (SUCCEEDED(ps->GetValue(PKEY_Device_InstanceId, &pvInst)) &&
+                                pvInst.vt == VT_LPWSTR && pvInst.pwszVal &&
+                                containsCaseInsensitive(pvInst.pwszVal, vidPidHint))
+                            {
+                                matched = true;
+                            }
+                            PropVariantClear(&pvInst);
+                        }
+
+                        if (!matched)
+                        {
+                            PROPVARIANT pvDesc{};
+                            PropVariantInit(&pvDesc);
+                            if (SUCCEEDED(ps->GetValue(PKEY_Device_DeviceDesc, &pvDesc)) &&
+                                pvDesc.vt == VT_LPWSTR && pvDesc.pwszVal &&
+                                wcsstr(pvDesc.pwszVal, friendlyMatch) != nullptr)
+                            {
+                                matched = true;
+                            }
+                            PropVariantClear(&pvDesc);
+                        }
+
+                        if (matched)
+                        {
+                            LPWSTR id = nullptr;
+                            if (SUCCEEDED(dev->GetId(&id)) && id)
+                            {
+                                result = id;
+                                wasDisabled = (state == DEVICE_STATE_DISABLED);
+                                CoTaskMemFree(id);
+                            }
+                        }
+                        if (!result.empty() && !wasDisabled) break;
+                    }
+                }
+            }
+            if (!result.empty() && wasDisabled)
+            {
+                ComPtr<IPolicyConfigShim> policy;
+                if (SUCCEEDED(CoCreateInstance(kClsidPolicyConfigClient, nullptr, CLSCTX_ALL, kIidPolicyConfig,
+                                               reinterpret_cast<void**>(policy.GetAddressOf()))))
+                {
+                    policy->SetEndpointVisibility(result.c_str(), TRUE);
+                    OSM_LOG_INFO("Re-enabled disabled virtual audio endpoint: %ls", friendlyMatch);
+                }
+            }
+        }
+        if (SUCCEEDED(hrCom)) CoUninitialize();
+        return result;
+    }
+
+    bool UsbIpVirtualDevices::SetDefaultAudioEndpointForRole(const std::wstring& deviceId, int role)
+    {
+        if (deviceId.empty()) return false;
+        HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool ok = false;
+        {
+            ComPtr<IPolicyConfigShim> policy;
+            if (SUCCEEDED(
+                CoCreateInstance(kClsidPolicyConfigClient, nullptr, CLSCTX_ALL, kIidPolicyConfig,
+                                 reinterpret_cast<void**>(policy.GetAddressOf()))))
+            {
+                ok = SUCCEEDED(policy->SetDefaultEndpoint(deviceId.c_str(), static_cast<ERoleShim>(role)));
+            }
+        }
+        if (SUCCEEDED(hrCom)) CoUninitialize();
+        return ok;
+    }
+
+    bool UsbIpVirtualDevices::SetDefaultAudioEndpoint(const std::wstring& deviceId)
+    {
+        if (deviceId.empty()) return false;
+        HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool ok = false;
+        {
+            ComPtr<IPolicyConfigShim> policy;
+            if (SUCCEEDED(
+                CoCreateInstance(kClsidPolicyConfigClient, nullptr, CLSCTX_ALL, kIidPolicyConfig,
+                                 reinterpret_cast<void**>(policy.GetAddressOf()))))
+            {
+                HRESULT h1 = policy->SetDefaultEndpoint(deviceId.c_str(), eConsoleRole);
+                HRESULT h2 = policy->SetDefaultEndpoint(deviceId.c_str(), eMultimediaRole);
+                HRESULT h3 = policy->SetDefaultEndpoint(deviceId.c_str(), eCommunicationsRole);
+                ok = SUCCEEDED(h1) || SUCCEEDED(h2) || SUCCEEDED(h3);
+            }
+        }
+        if (SUCCEEDED(hrCom)) CoUninitialize();
+        return ok;
+    }
+
+    void UsbIpVirtualDevices::EnsureEndpointUnmutedFullVolume(const std::wstring& deviceId)
+    {
+        if (deviceId.empty()) return;
+        HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        {
+            ComPtr<IMMDeviceEnumerator> en;
+            ComPtr<IMMDevice> dev;
+            ComPtr<IAudioEndpointVolume> epVol;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))) &&
+                SUCCEEDED(en->GetDevice(deviceId.c_str(), &dev)) && dev &&
+                SUCCEEDED(dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+                                        reinterpret_cast<void**>(epVol.GetAddressOf()))) && epVol)
+            {
+                epVol->SetMute(FALSE, nullptr);
+                epVol->SetMasterVolumeLevelScalar(1.0f, nullptr);
+            }
+        }
+        if (SUCCEEDED(hrCom)) CoUninitialize();
+    }
+
+    bool UsbIpVirtualDevices::SwitchDefaultCaptureToVirtualMic()
+    {
+        std::lock_guard<std::mutex> lock(m_AudioPolicyMutex);
+        HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        {
+            ComPtr<IMMDeviceEnumerator> en;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))))
+            {
+                const ERole roles[3] = {eConsole, eMultimedia, eCommunications};
+                for (int r = 0; r < 3; ++r)
+                {
+                    if (!m_OriginalCaptureIds[r].empty()) continue;
+                    ComPtr<IMMDevice> def;
+                    if (SUCCEEDED(en->GetDefaultAudioEndpoint(eCapture, roles[r], &def)) && def)
+                    {
+                        LPWSTR id = nullptr;
+                        if (SUCCEEDED(def->GetId(&id)) && id)
+                        {
+                            m_OriginalCaptureIds[r] = id;
+                            CoTaskMemFree(id);
+                        }
+                    }
+                }
+            }
+        }
+        if (SUCCEEDED(hrCom)) CoUninitialize();
+
+        std::wstring virtId;
+        for (int i = 0; i < 75; ++i)
+        {
+            virtId = FindVirtualAudioEndpointId(L"Osmium Virtual Microphone", true);
+            if (!virtId.empty()) break;
+            Sleep(120);
+        }
+        if (virtId.empty())
+        {
+            OSM_LOG_WARN("Osmium Virtual Microphone endpoint did not appear within timeout");
+            return false;
+        }
+
+        for (int r = 0; r < 3; ++r)
+        {
+            if (m_OriginalCaptureIds[r] == virtId) m_OriginalCaptureIds[r].clear();
+        }
+        EnsureEndpointUnmutedFullVolume(virtId);
+        if (SetDefaultAudioEndpoint(virtId))
+        {
+            m_DefaultCaptureSwitched.store(true);
+            OSM_LOG_INFO("Switched host default capture endpoint to Osmium Virtual Microphone");
+            return true;
+        }
+        return false;
+    }
+
+    void UsbIpVirtualDevices::RestoreDefaultCaptureDevice()
+    {
+        std::lock_guard<std::mutex> lock(m_AudioPolicyMutex);
+        if (m_DefaultCaptureSwitched.exchange(false))
+        {
+            bool anyRestored = false;
+            for (int r = 0; r < 3; ++r)
+            {
+                if (!m_OriginalCaptureIds[r].empty())
+                {
+                    anyRestored = SetDefaultAudioEndpointForRole(m_OriginalCaptureIds[r], r) || anyRestored;
+                }
+            }
+            if (anyRestored) OSM_LOG_INFO("Restored original host default capture endpoint(s)");
+        }
+        for (int r = 0; r < 3; ++r) m_OriginalCaptureIds[r].clear();
+    }
+
+    bool UsbIpVirtualDevices::SwitchDefaultPlaybackToVirtualSpeaker()
+    {
+        std::lock_guard<std::mutex> lock(m_AudioPolicyMutex);
+        HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        {
+            ComPtr<IMMDeviceEnumerator> en;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))))
+            {
+                const ERole roles[3] = {eConsole, eMultimedia, eCommunications};
+                for (int r = 0; r < 3; ++r)
+                {
+                    if (!m_OriginalRenderIds[r].empty()) continue;
+                    ComPtr<IMMDevice> def;
+                    if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, roles[r], &def)) && def)
+                    {
+                        LPWSTR id = nullptr;
+                        if (SUCCEEDED(def->GetId(&id)) && id)
+                        {
+                            m_OriginalRenderIds[r] = id;
+                            CoTaskMemFree(id);
+                        }
+                    }
+                }
+            }
+        }
+        if (SUCCEEDED(hrCom)) CoUninitialize();
+
+        std::wstring virtId;
+        for (int i = 0; i < 75; ++i)
+        {
+            virtId = FindVirtualAudioEndpointId(L"Osmium Virtual Speaker", false);
+            if (!virtId.empty()) break;
+            Sleep(120);
+        }
+        if (virtId.empty())
+        {
+            OSM_LOG_WARN("Osmium Virtual Speaker endpoint did not appear within timeout");
+            return false;
+        }
+
+        for (int r = 0; r < 3; ++r)
+        {
+            if (m_OriginalRenderIds[r] == virtId) m_OriginalRenderIds[r].clear();
+        }
+        EnsureEndpointUnmutedFullVolume(virtId);
+        if (SetDefaultAudioEndpoint(virtId))
+        {
+            m_DefaultRenderSwitched.store(true);
+            OSM_LOG_INFO("Switched host default playback endpoint to Osmium Virtual Speaker");
+            return true;
+        }
+        return false;
+    }
+
+    void UsbIpVirtualDevices::RestoreDefaultPlaybackDevice()
+    {
+        std::lock_guard<std::mutex> lock(m_AudioPolicyMutex);
+        if (m_DefaultRenderSwitched.exchange(false))
+        {
+            bool anyRestored = false;
+            for (int r = 0; r < 3; ++r)
+            {
+                if (!m_OriginalRenderIds[r].empty())
+                {
+                    anyRestored = SetDefaultAudioEndpointForRole(m_OriginalRenderIds[r], r) || anyRestored;
+                }
+            }
+            if (anyRestored) OSM_LOG_INFO("Restored original host default playback endpoint(s)");
+        }
+        for (int r = 0; r < 3; ++r) m_OriginalRenderIds[r].clear();
+    }
+
+    bool UsbIpVirtualDevices::SetVirtualSpeakerEnabled(bool enabled)
+    {
+        std::lock_guard<std::mutex> ll(m_LifecycleMutex);
+        if (enabled == m_SpeakerActive.load()) return true;
+        if (!enabled)
+        {
+            RestoreDefaultPlaybackDevice();
+            DetachPort(m_SpeakerPort);
+            m_SpeakerActive.store(false);
+            return true;
+        }
+
+        int port = 0;
+        if (!AttachBusId("1-3", false, port))
+        {
+            return false;
+        }
+        m_SpeakerPort = port;
+        if (!SwitchDefaultPlaybackToVirtualSpeaker())
+        {
+            OSM_LOG_WARN("SetVirtualSpeakerEnabled: virtual speaker endpoint did not come online; rolling back port %d", port);
+            DetachPort(m_SpeakerPort);
+            m_SpeakerActive.store(false);
+            return false;
+        }
+        m_SpeakerActive.store(true);
+        return true;
+    }
+
+    size_t UsbIpVirtualDevices::PopSpeakerPcm48kStereo(int16_t* outSamples, size_t maxFrames)
+    {
+        if (!m_SpeakerActive.load()) return 0;
+        std::shared_ptr<UacSpeakerDevice> dev;
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            dev = m_SpeakerDev;
+        }
+        if (!dev) return 0;
+        return dev->PopPcm(outSamples, maxFrames);
+    }
+}

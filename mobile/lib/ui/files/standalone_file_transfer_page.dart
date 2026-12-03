@@ -1,0 +1,1957 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import '../../core/models/account_models.dart';
+import '../../core/models/device_identity.dart';
+import '../../core/theme/osmium_motion.dart';
+import '../../core/theme/osmium_theme.dart';
+import '../../services/session/aux_channel.dart';
+import '../../services/session/remote_session_controller.dart';
+import '../../state/app_controller.dart';
+import '../shared/home_widgets.dart';
+
+/// Standalone multi-threaded file & folder transfer window for Mobile,
+/// mirroring the Windows dual-pane `FileTransferWindow` experience.
+class StandaloneFileTransferPage extends ConsumerStatefulWidget {
+  const StandaloneFileTransferPage({
+    super.key,
+    required this.device,
+    this.initialSendPaths,
+  });
+
+  final AccountDeviceDto device;
+  final List<String>? initialSendPaths;
+
+  @override
+  ConsumerState<StandaloneFileTransferPage> createState() =>
+      _StandaloneFileTransferPageState();
+}
+
+class _StandaloneFileTransferPageState
+    extends ConsumerState<StandaloneFileTransferPage> {
+  RemoteSessionController? _controller;
+  int _tabIndex = 0; // 0 = Remote PC, 1 = Phone, 2 = Transfers
+  bool _initialSendTriggered = false;
+
+  // Remote PC browser state
+  String _remotePath = '';
+  String _remoteParent = '';
+  String _remoteHostName = '';
+  List<RemoteFsEntry> _remoteEntries = const [];
+  final Set<String> _selectedRemotePaths = <String>{};
+  String? _focusedRemotePath;
+  bool _remoteLoading = false;
+  String? _remoteError;
+  bool _initialRemoteLoaded = false;
+
+  // Local phone browser state
+  String _localPath = '/storage/emulated/0/Download';
+  List<FileSystemEntity> _localEntries = const [];
+  final Set<String> _selectedLocalPaths = <String>{};
+  String? _focusedLocalPath;
+  bool _localLoading = false;
+  String? _localError;
+
+  // Remote file double-tap auto-open tracking (groupId -> expected local path)
+  final Map<String, String> _pendingAutoOpenGroups = <String, String>{};
+  final Set<String> _openedAutoGroups = <String>{};
+
+  // New folder dialog state
+  bool _mkdirDialogVisible = false;
+  final TextEditingController _mkdirCtrl = TextEditingController();
+
+  String? _bannerToast;
+  Timer? _toastTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialSendPaths != null &&
+        widget.initialSendPaths!.isNotEmpty) {
+      _tabIndex = 2;
+    }
+    _startConnection();
+    unawaited(_initLocalDirectory());
+  }
+
+  Future<void> _initLocalDirectory() async {
+    final repo = ref.read(settingsRepositoryProvider);
+    final saved = (await repo.loadLastLocalTransferPath()).trim();
+    if (!mounted) return;
+    if (saved.isNotEmpty && Directory(saved).existsSync()) {
+      await _loadLocalDirectory(saved, persistPath: false);
+    } else {
+      await _loadLocalDirectory(_localPath, persistPath: false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _toastTimer?.cancel();
+    _mkdirCtrl.dispose();
+    final ctrl = _controller;
+    _controller = null;
+    if (ctrl != null) {
+      ctrl.removeListener(_onControllerChanged);
+      unawaited(ctrl.disconnect(notifySignaling: true, resetState: false));
+      ctrl.dispose();
+    }
+    super.dispose();
+  }
+
+  void _showBannerToast(String msg) {
+    if (!mounted || msg.trim().isEmpty) return;
+    _toastTimer?.cancel();
+    setState(() => _bannerToast = msg);
+    _toastTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _bannerToast = null);
+    });
+  }
+
+  void _startConnection() {
+    final app = ref.read(appControllerProvider);
+    final prev = _controller;
+    if (prev != null) {
+      prev.removeListener(_onControllerChanged);
+      unawaited(prev.disconnect(notifySignaling: true, resetState: false));
+      prev.dispose();
+    }
+
+    final ctrl = RemoteSessionController(
+      engine: ref.read(osmiumEngineProvider),
+      platformBridge: ref.read(platformBridgeProvider),
+      signaling: app.signaling,
+      initialSettings: app.settings,
+      refreshAuthToken: app.refreshLtokenForRemoteConnect,
+      onVerifiedRoute: (deviceId, routeLabel) {
+        app.recordVerifiedRoute(deviceId, routeLabel);
+      },
+    );
+    ctrl.addListener(_onControllerChanged);
+    _controller = ctrl;
+    _initialRemoteLoaded = false;
+
+    final currentUid = app.account?.userId ?? '';
+    final controlledByOther =
+        widget.device.isBeingControlled &&
+        widget.device.controllerUserId.isNotEmpty &&
+        currentUid.isNotEmpty &&
+        widget.device.controllerUserId.toLowerCase() !=
+            currentUid.toLowerCase();
+
+    unawaited(
+      ctrl.connect(
+        SessionConnectRequest(
+          targetDeviceId: widget.device.deviceId,
+          targetDeviceName: widget.device.displayName,
+          sameAccount: true,
+          viewOnly: false,
+          fileTransferOnly: true,
+          controlledByOtherAccount: controlledByOther,
+        ),
+        ltoken: app.accountService.currentLtoken,
+      ),
+    );
+    setState(() {});
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) return;
+    final ctrl = _controller;
+    if (ctrl == null) return;
+    final toast = ctrl.toastMessage;
+    if (toast != null && toast.isNotEmpty) {
+      ctrl.clearToast();
+      _showBannerToast(toast);
+    }
+    if (ctrl.phase == SessionPhase.streaming && !_initialRemoteLoaded) {
+      _initialRemoteLoaded = true;
+      unawaited(_initRemoteDirectory());
+      if (!_initialSendTriggered &&
+          widget.initialSendPaths != null &&
+          widget.initialSendPaths!.isNotEmpty) {
+        _initialSendTriggered = true;
+        unawaited(_triggerInitialSharedSend(widget.initialSendPaths!));
+      }
+    }
+    _checkPendingAutoOpen(ctrl.directTransfers);
+    setState(() {});
+  }
+
+  Future<void> _triggerInitialSharedSend(List<String> paths) async {
+    final ctrl = _controller;
+    if (ctrl == null || paths.isEmpty) return;
+    final remoteDir = await ctrl.getRemoteDefaultDirectory();
+    if (!mounted || _controller != ctrl) return;
+    final gid = await ctrl.sendDirectPaths(
+      paths,
+      targetDirectory: remoteDir,
+    );
+    if (!mounted) return;
+    if (gid != null) {
+      final destHint = (remoteDir != null && remoteDir.isNotEmpty)
+          ? remoteDir
+          : '电脑默认接收目录';
+      _showBannerToast('正在发送 ${paths.length} 个项目至 $destHint');
+    } else {
+      _showBannerToast('未找到可发送的共享文件');
+    }
+  }
+
+  Future<void> _initRemoteDirectory() async {
+    final repo = ref.read(settingsRepositoryProvider);
+    final saved = (await repo.loadLastRemoteTransferPath(
+      widget.device.deviceId,
+    )).trim();
+    if (!mounted) return;
+    await _loadRemoteDirectory(
+      saved,
+      fallbackToRootOnFailure: saved.isNotEmpty,
+      persistPath: false,
+    );
+  }
+
+  void _checkPendingAutoOpen(List<DirectTransferSnapshot> items) {
+    if (_pendingAutoOpenGroups.isEmpty) return;
+    for (final snap in items) {
+      if (!_pendingAutoOpenGroups.containsKey(snap.groupId)) continue;
+      if (snap.status == DirectTransferStatus.completed) {
+        final fallback = _pendingAutoOpenGroups.remove(snap.groupId);
+        if (_openedAutoGroups.add(snap.groupId)) {
+          final path = (snap.savedPath != null &&
+                  snap.savedPath!.isNotEmpty &&
+                  File(snap.savedPath!).existsSync())
+              ? snap.savedPath!
+              : (fallback ?? '');
+          if (path.isNotEmpty && File(path).existsSync()) {
+            unawaited(_openLocalFile(path));
+          }
+        }
+      } else if (snap.status == DirectTransferStatus.failed ||
+          snap.status == DirectTransferStatus.cancelled ||
+          snap.status == DirectTransferStatus.rejected) {
+        _pendingAutoOpenGroups.remove(snap.groupId);
+      }
+    }
+  }
+
+  Future<void> _openLocalFile(String path) async {
+    final ok = await ref.read(platformBridgeProvider).openLocalFile(path);
+    if (!ok && mounted) {
+      _showBannerToast('无法打开文件，请确认已安装对应的查看应用');
+    }
+  }
+
+  Future<void> _openRemoteFile(RemoteFsEntry entry) async {
+    final ctrl = _controller;
+    if (ctrl == null || ctrl.phase != SessionPhase.streaming) return;
+    try {
+      final tmp = await getTemporaryDirectory();
+      final devKey = DeviceIdentity.normalizeDeviceId(widget.device.deviceId);
+      final hash = entry.fullPath.toLowerCase().hashCode.toUnsigned(32).toRadixString(16);
+      final cacheDir = Directory(
+        '${tmp.path}/file_preview/${devKey.isEmpty ? "remote" : devKey}/$hash',
+      );
+      if (!cacheDir.existsSync()) {
+        cacheDir.createSync(recursive: true);
+      }
+      final expectedFile = File('${cacheDir.path}/${entry.name}');
+      if (expectedFile.existsSync() &&
+          entry.sizeBytes >= 0 &&
+          expectedFile.lengthSync() == entry.sizeBytes) {
+        await _openLocalFile(expectedFile.path);
+        return;
+      }
+      _showBannerToast('正在下载并打开「${entry.name}」…');
+      final res = await ctrl.requestRemotePull(
+        [entry.fullPath],
+        destDir: cacheDir.path,
+      );
+      if (!mounted) return;
+      final gid = res?.groupId;
+      if (res != null && res.ok && gid != null && gid.isNotEmpty) {
+        _pendingAutoOpenGroups[gid] = expectedFile.path;
+        _checkPendingAutoOpen(ctrl.directTransfers);
+      } else {
+        _showBannerToast(res?.error ?? '下载预览失败');
+      }
+    } catch (e) {
+      if (mounted) _showBannerToast('打开远端文件失败: $e');
+    }
+  }
+
+  Future<void> _loadRemoteDirectory(
+    String path, {
+    bool fallbackToRootOnFailure = false,
+    bool persistPath = true,
+  }) async {
+    final ctrl = _controller;
+    if (ctrl == null || ctrl.phase != SessionPhase.streaming) return;
+    setState(() {
+      _remoteLoading = true;
+      _remoteError = null;
+      _selectedRemotePaths.clear();
+      _focusedRemotePath = null;
+    });
+    final res = await ctrl.listRemoteDirectory(path);
+    if (!mounted) return;
+    if (res == null || !res.ok) {
+      if (fallbackToRootOnFailure && path.isNotEmpty) {
+        unawaited(
+          ref
+              .read(settingsRepositoryProvider)
+              .saveLastRemoteTransferPath(widget.device.deviceId, ''),
+        );
+        await _loadRemoteDirectory(
+          '',
+          fallbackToRootOnFailure: false,
+          persistPath: false,
+        );
+        return;
+      }
+      setState(() {
+        _remoteLoading = false;
+        _remoteError = res?.error ?? '无法读取远程目录';
+      });
+      return;
+    }
+    setState(() {
+      _remoteLoading = false;
+      _remoteError = null;
+      _remotePath = res.currentPath;
+      _remoteParent = res.parentPath;
+      if (res.hostName.isNotEmpty) _remoteHostName = res.hostName;
+      _remoteEntries = res.entries;
+    });
+    if (persistPath) {
+      unawaited(
+        ref
+            .read(settingsRepositoryProvider)
+            .saveLastRemoteTransferPath(widget.device.deviceId, res.currentPath),
+      );
+    }
+  }
+
+  Future<void> _loadLocalDirectory(
+    String path, {
+    bool persistPath = true,
+  }) async {
+    setState(() {
+      _localLoading = true;
+      _localError = null;
+      _selectedLocalPaths.clear();
+      _focusedLocalPath = null;
+    });
+    try {
+      if (Platform.isAndroid) {
+        final storage = await Permission.manageExternalStorage.status;
+        if (!storage.isGranted) {
+          await Permission.storage.request();
+        }
+      }
+      final dir = Directory(path);
+      if (!await dir.exists()) {
+        setState(() {
+          _localLoading = false;
+          _localPath = path;
+          _localEntries = const [];
+          _localError = '目录不存在或无权访问，可使用下方「从系统选择」发送任意文件';
+        });
+        return;
+      }
+      final raw = dir.listSync(followLinks: false);
+      raw.sort((a, b) {
+        final aDir = a is Directory;
+        final bDir = b is Directory;
+        if (aDir != bDir) return aDir ? -1 : 1;
+        return a.path.toLowerCase().compareTo(b.path.toLowerCase());
+      });
+      if (!mounted) return;
+      setState(() {
+        _localLoading = false;
+        _localPath = dir.path;
+        _localEntries = raw;
+      });
+      if (persistPath) {
+        unawaited(
+          ref
+              .read(settingsRepositoryProvider)
+              .saveLastLocalTransferPath(dir.path),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _localLoading = false;
+        _localPath = path;
+        _localEntries = const [];
+        _localError = '无权直接枚举此目录（可使用「从系统选择文件/文件夹」绕过系统存储限制）';
+      });
+    }
+  }
+
+  Future<void> _downloadSelectedRemote() async {
+    final ctrl = _controller;
+    if (ctrl == null || _selectedRemotePaths.isEmpty) return;
+    OsmiumHaptics.confirm();
+    final paths = _selectedRemotePaths.toList(growable: false);
+    setState(() => _selectedRemotePaths.clear());
+    final res = await ctrl.requestRemotePull(paths);
+    if (!mounted) return;
+    if (res != null && res.ok) {
+      _showBannerToast('已启动高速下载（共 ${paths.length} 项）');
+      setState(() => _tabIndex = 2);
+    } else {
+      _showBannerToast(res?.error ?? '发起下载失败');
+    }
+  }
+
+  Future<void> _uploadSelectedLocal() async {
+    final ctrl = _controller;
+    if (ctrl == null || _selectedLocalPaths.isEmpty) return;
+    OsmiumHaptics.confirm();
+    final paths = _selectedLocalPaths.toList(growable: false);
+    setState(() => _selectedLocalPaths.clear());
+    final targetDir = _remotePath.isNotEmpty ? _remotePath : null;
+    final gid = await ctrl.sendDirectPaths(
+      paths,
+      threadCount: 2,
+      targetDirectory: targetDir,
+    );
+    if (!mounted) return;
+    if (gid != null) {
+      setState(() => _tabIndex = 2);
+    } else {
+      _showBannerToast('发起上传失败，请检查文件读取权限');
+    }
+  }
+
+  Future<void> _pickAndUploadFiles({required bool folder}) async {
+    final ctrl = _controller;
+    if (ctrl == null || ctrl.phase != SessionPhase.streaming) return;
+    OsmiumHaptics.selection();
+    List<String> paths = const [];
+    if (folder) {
+      final dir = await FilePicker.platform.getDirectoryPath();
+      if (dir != null && dir.isNotEmpty) paths = [dir];
+    } else {
+      final res = await FilePicker.platform.pickFiles(allowMultiple: true);
+      if (res != null && res.files.isNotEmpty) {
+        paths = res.files
+            .map((f) => f.path ?? '')
+            .where((p) => p.isNotEmpty)
+            .toList(growable: false);
+      }
+    }
+    if (paths.isEmpty || !mounted) return;
+    final targetDir = _remotePath.isNotEmpty ? _remotePath : null;
+    final gid = await ctrl.sendDirectPaths(
+      paths,
+      threadCount: 8,
+      targetDirectory: targetDir,
+    );
+    if (!mounted) return;
+    if (gid != null) {
+      setState(() => _tabIndex = 2);
+    }
+  }
+
+  Future<void> _confirmCreateRemoteFolder() async {
+    final name = _mkdirCtrl.text.trim();
+    setState(() => _mkdirDialogVisible = false);
+    _mkdirCtrl.clear();
+    if (name.isEmpty || _remotePath.isEmpty) return;
+    final ctrl = _controller;
+    if (ctrl == null) return;
+    final res = await ctrl.createRemoteDirectory(_remotePath, name);
+    if (!mounted) return;
+    if (res != null && res.ok) {
+      _showBannerToast('已创建文件夹「$name」');
+      await _loadRemoteDirectory(_remotePath);
+    } else {
+      _showBannerToast(res?.error ?? '新建文件夹失败');
+    }
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes < 0) return '--';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+
+  static String _formatSpeed(double bps) {
+    if (bps <= 0) return '--';
+    if (bps < 1024 * 1024) return '${(bps / 1024).toStringAsFixed(0)} KB/s';
+    return '${(bps / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+  }
+
+  static String _statusLabel(DirectTransferStatus s) => switch (s) {
+    DirectTransferStatus.queued => '排队中',
+    DirectTransferStatus.transferring => '传输中',
+    DirectTransferStatus.paused => '已暂停',
+    DirectTransferStatus.completed => '已完成',
+    DirectTransferStatus.cancelled => '已取消',
+    DirectTransferStatus.failed => '失败',
+    DirectTransferStatus.rejected => '被拒绝',
+  };
+
+  IconData _iconForRemoteEntry(RemoteFsEntry e) {
+    switch (e.specialKind) {
+      case 'drive':
+        return Icons.storage_rounded;
+      case 'desktop':
+        return Icons.desktop_windows_rounded;
+      case 'documents':
+        return Icons.description_rounded;
+      case 'downloads':
+        return Icons.download_rounded;
+      case 'pictures':
+        return Icons.image_rounded;
+      case 'videos':
+        return Icons.movie_rounded;
+      case 'music':
+        return Icons.music_note_rounded;
+      default:
+        return e.isDirectory
+            ? Icons.folder_rounded
+            : Icons.insert_drive_file_outlined;
+    }
+  }
+
+  Color _colorForRemoteEntry(RemoteFsEntry e, MiuixColors colors) {
+    switch (e.specialKind) {
+      case 'drive':
+        return const Color(0xFF64748B);
+      case 'desktop':
+        return const Color(0xFF0EA5E9);
+      case 'downloads':
+        return const Color(0xFF10B981);
+      case 'pictures':
+        return const Color(0xFF3B82F6);
+      case 'videos':
+        return const Color(0xFF6366F1);
+      case 'music':
+        return const Color(0xFFEF4444);
+      default:
+        return e.isDirectory
+            ? const Color(0xFFEAB308)
+            : colors.onSurfaceVariantSummary;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = MiuixTheme.of(context);
+    final colors = theme.colors;
+    final isDark = theme.brightness == Brightness.dark;
+    final ctrl = _controller;
+    final phase = ctrl?.phase ?? SessionPhase.idle;
+    final connected = phase == SessionPhase.streaming;
+    final transfers = ctrl?.directTransfers ?? const <DirectTransferSnapshot>[];
+    final activeCount = transfers
+        .where(
+          (t) =>
+              t.status == DirectTransferStatus.transferring ||
+              t.status == DirectTransferStatus.queued ||
+              t.status == DirectTransferStatus.paused,
+        )
+        .length;
+    final routeLabel = ctrl?.diagnostics.selectedRoute ?? '';
+
+    return MiuixScaffold(
+      content: (_) {
+        return Stack(
+          children: [
+            SafeArea(
+              child: Column(
+                children: [
+                  _buildTopBar(
+                    colors: colors,
+                    isDark: isDark,
+                    connected: connected,
+                    routeLabel: routeLabel,
+                  ),
+                  if (connected)
+                    _buildTabBar(
+                      colors: colors,
+                      isDark: isDark,
+                      transferCount: transfers.length,
+                      activeCount: activeCount,
+                    ),
+                  Expanded(
+                    child: !connected
+                        ? _buildConnectionState(
+                            colors: colors,
+                            isDark: isDark,
+                            phase: phase,
+                            statusText: ctrl?.statusText ?? '正在连接…',
+                            errorMessage: ctrl?.errorMessage,
+                          )
+                        : IndexedStack(
+                            index: _tabIndex,
+                            children: [
+                              _buildRemoteBrowserTab(colors, isDark),
+                              _buildLocalBrowserTab(colors, isDark),
+                              _buildTransfersTab(colors, isDark, transfers),
+                            ],
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            if (_bannerToast != null)
+              Positioned(
+                left: 20,
+                right: 20,
+                bottom: MediaQuery.paddingOf(context).bottom + 24,
+                child: IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xEE23272F)
+                            : const Color(0xEE181C24),
+                        borderRadius: BorderRadius.circular(14),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.24),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      child: Text(
+                        _bannerToast!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            MiuixOverlayDialog(
+              show: _mkdirDialogVisible,
+              title: '新建远程文件夹',
+              onDismissRequest: () =>
+                  setState(() => _mkdirDialogVisible = false),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  MiuixTextField(
+                    cornerRadius: OsmiumFieldDefaults.cornerRadius,
+                    insideMargin: OsmiumFieldDefaults.floatingMargin,
+                    controller: _mkdirCtrl,
+                    label: '文件夹名称',
+                    singleLine: true,
+                    autofocus: true,
+                    onSubmitted: (_) => _confirmCreateRemoteFolder(),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: MiuixTextButton(
+                          '取消',
+                          onPressed: () =>
+                              setState(() => _mkdirDialogVisible = false),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: MiuixTextButton(
+                          '创建',
+                          onPressed: _confirmCreateRemoteFolder,
+                          colors: MiuixButtonDefaults.buttonColorsPrimary(
+                            context,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildTopBar({
+    required MiuixColors colors,
+    required bool isDark,
+    required bool connected,
+    required String routeLabel,
+  }) {
+    final hostTitle = _remoteHostName.isNotEmpty
+        ? _remoteHostName
+        : widget.device.displayName;
+    final subtitle = connected
+        ? '${routeLabel.isNotEmpty ? "$routeLabel · " : ""}高速多线程 · 无大小上限'
+        : DeviceIdentity.formatDeviceId(widget.device.deviceId);
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: colors.outline.withValues(alpha: 0.45),
+            width: 0.6,
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          MiuixIconButton(
+            onPressed: () => Navigator.of(context).pop(),
+            minWidth: 40,
+            minHeight: 40,
+            child: Icon(
+              Icons.arrow_back_ios_new_rounded,
+              size: 19,
+              color: colors.onSurface,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        '文件传输 · $hostTitle',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: connected
+                            ? const Color(0xFF10B981)
+                            : colors.primary,
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: OsmiumTheme.fontFamily,
+                    fontSize: 11.5,
+                    color: colors.onSurfaceVariantSummary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (connected)
+            MiuixIconButton(
+              onPressed: () {
+                OsmiumHaptics.selection();
+                if (_tabIndex == 0) {
+                  unawaited(_loadRemoteDirectory(_remotePath));
+                } else if (_tabIndex == 1) {
+                  unawaited(_loadLocalDirectory(_localPath));
+                }
+              },
+              minWidth: 38,
+              minHeight: 38,
+              child: Icon(
+                Icons.refresh_rounded,
+                size: 20,
+                color: colors.onSurface,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTabBar({
+    required MiuixColors colors,
+    required bool isDark,
+    required int transferCount,
+    required int activeCount,
+  }) {
+    Widget tabBtn(int index, IconData icon, String label, {int badge = 0}) {
+      final selected = _tabIndex == index;
+      return Expanded(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            OsmiumHaptics.selection();
+            setState(() => _tabIndex = index);
+          },
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            decoration: BoxDecoration(
+              color: selected
+                  ? colors.primary.withValues(alpha: isDark ? 0.22 : 0.13)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: 16,
+                  color: selected
+                      ? colors.primary
+                      : colors.onSurfaceVariantSummary,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontFamily: OsmiumTheme.fontFamily,
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected
+                        ? colors.primary
+                        : colors.onSurfaceVariantSummary,
+                  ),
+                ),
+                if (badge > 0) ...[
+                  const SizedBox(width: 5),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: activeCount > 0
+                          ? colors.primary
+                          : colors.onSurfaceVariantSummary.withValues(
+                              alpha: 0.22,
+                            ),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '$badge',
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: activeCount > 0
+                            ? Colors.white
+                            : colors.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+      child: Container(
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainer,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          children: [
+            tabBtn(0, Icons.computer_rounded, '远程电脑'),
+            tabBtn(1, Icons.smartphone_rounded, '手机文件'),
+            tabBtn(
+              2,
+              Icons.swap_vert_rounded,
+              '传输队列',
+              badge: transferCount,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildConnectionState({
+    required MiuixColors colors,
+    required bool isDark,
+    required SessionPhase phase,
+    required String statusText,
+    required String? errorMessage,
+  }) {
+    final isFailed = phase == SessionPhase.failed || phase == SessionPhase.ended;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isFailed ? Icons.cloud_off_rounded : Icons.folder_shared_rounded,
+              size: 46,
+              color: isFailed ? OsmiumColors.dangerFg(isDark) : colors.primary,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              widget.device.displayName,
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                color: colors.onSurface,
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (!isFailed) ...[
+              const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.4),
+              ),
+              const SizedBox(height: 12),
+            ],
+            Text(
+              isFailed ? (errorMessage ?? statusText) : statusText,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: 13.5,
+                color: isFailed
+                    ? OsmiumColors.dangerFg(isDark)
+                    : colors.onSurfaceVariantSummary,
+              ),
+            ),
+            const SizedBox(height: 20),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MiuixTextButton(
+                  '返回',
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+                if (isFailed) ...[
+                  const SizedBox(width: 12),
+                  MiuixTextButton(
+                    '重试连接',
+                    onPressed: _startConnection,
+                    colors: MiuixButtonDefaults.buttonColorsPrimary(context),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRemoteBrowserTab(MiuixColors colors, bool isDark) {
+    final selectedCount = _selectedRemotePaths.length;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+          child: Row(
+            children: [
+              _SmallPillBtn(
+                icon: Icons.home_rounded,
+                label: '此电脑',
+                colors: colors,
+                onTap: () => _loadRemoteDirectory(''),
+              ),
+              const SizedBox(width: 6),
+              if (_remotePath.isNotEmpty) ...[
+                _SmallPillBtn(
+                  icon: Icons.arrow_upward_rounded,
+                  label: '上级',
+                  colors: colors,
+                  onTap: () => _loadRemoteDirectory(_remoteParent),
+                ),
+                const SizedBox(width: 6),
+                _SmallPillBtn(
+                  icon: Icons.create_new_folder_outlined,
+                  label: '新建',
+                  colors: colors,
+                  onTap: () => setState(() => _mkdirDialogVisible = true),
+                ),
+              ],
+              const Spacer(),
+              _SmallPillBtn(
+                icon: Icons.upload_file_rounded,
+                label: '传文件',
+                accent: true,
+                colors: colors,
+                onTap: () => _pickAndUploadFiles(folder: false),
+              ),
+              const SizedBox(width: 6),
+              _SmallPillBtn(
+                icon: Icons.drive_folder_upload_rounded,
+                label: '传文件夹',
+                accent: true,
+                colors: colors,
+                onTap: () => _pickAndUploadFiles(folder: true),
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              _remotePath.isEmpty ? '位置：此电脑（盘符与常用目录）' : '位置：$_remotePath',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: OsmiumTheme.monoStyle(
+                fontSize: 11.5,
+                color: colors.onSurfaceVariantSummary,
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: _remoteLoading
+              ? const Center(child: CircularProgressIndicator(strokeWidth: 2.4))
+              : _remoteError != null
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _remoteError!,
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          color: OsmiumColors.dangerFg(isDark),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      MiuixTextButton(
+                        '重试',
+                        onPressed: () => _loadRemoteDirectory(_remotePath),
+                      ),
+                    ],
+                  ),
+                )
+              : _remoteEntries.isEmpty
+              ? Center(
+                  child: Text(
+                    '此文件夹为空',
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      color: colors.onSurfaceVariantSummary,
+                    ),
+                  ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
+                  itemCount: _remoteEntries.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 6),
+                  itemBuilder: (_, idx) {
+                    final e = _remoteEntries[idx];
+                    final selected = _selectedRemotePaths.contains(e.fullPath);
+                    final focused = _focusedRemotePath == e.fullPath;
+                    final canSelect = !e.isDrive;
+                    return Material(
+                      color: selected
+                          ? colors.primary.withValues(
+                              alpha: isDark ? 0.18 : 0.10,
+                            )
+                          : focused
+                          ? colors.onSurface.withValues(
+                              alpha: isDark ? 0.08 : 0.05,
+                            )
+                          : colors.surfaceContainer,
+                      borderRadius: BorderRadius.circular(13),
+                      child: Row(
+                        children: [
+                          if (canSelect)
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {
+                                OsmiumHaptics.selection();
+                                setState(() {
+                                  if (selected) {
+                                    _selectedRemotePaths.remove(e.fullPath);
+                                  } else {
+                                    _selectedRemotePaths.add(e.fullPath);
+                                  }
+                                });
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  12,
+                                  12,
+                                  10,
+                                  12,
+                                ),
+                                child: Icon(
+                                  selected
+                                      ? Icons.check_box_rounded
+                                      : Icons.check_box_outline_blank_rounded,
+                                  size: 21,
+                                  color: selected
+                                      ? colors.primary
+                                      : colors.onSurfaceVariantSummary
+                                            .withValues(alpha: 0.6),
+                                ),
+                              ),
+                            )
+                          else
+                            const SizedBox(width: 12),
+                          Expanded(
+                            child: InkWell(
+                              borderRadius: const BorderRadius.horizontal(
+                                right: Radius.circular(13),
+                              ),
+                              onTap: () {
+                                OsmiumHaptics.selection();
+                                setState(() => _focusedRemotePath = e.fullPath);
+                              },
+                              onDoubleTap: () {
+                                OsmiumHaptics.confirm();
+                                if (e.isDirectory || e.isDrive) {
+                                  unawaited(_loadRemoteDirectory(e.fullPath));
+                                } else {
+                                  unawaited(_openRemoteFile(e));
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  0,
+                                  10,
+                                  12,
+                                  10,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      _iconForRemoteEntry(e),
+                                      size: 22,
+                                      color: _colorForRemoteEntry(e, colors),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            e.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontFamily:
+                                                  OsmiumTheme.fontFamily,
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w500,
+                                              color: colors.onSurface,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            e.isDirectory || e.isDrive
+                                                ? (e.typeLabel.isNotEmpty
+                                                      ? '${e.typeLabel} · 双击进入'
+                                                      : '文件夹 · 双击进入')
+                                                : '${_formatBytes(e.sizeBytes)} · 双击打开',
+                                            style: OsmiumTheme.monoStyle(
+                                              fontSize: 11.5,
+                                              color:
+                                                  colors.onSurfaceVariantSummary,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (e.isDirectory || e.isDrive)
+                                      Icon(
+                                        Icons.chevron_right_rounded,
+                                        size: 20,
+                                        color: colors.onSurfaceVariantSummary,
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
+        if (selectedCount > 0)
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainer,
+              border: Border(
+                top: BorderSide(
+                  color: colors.outline.withValues(alpha: 0.45),
+                  width: 0.6,
+                ),
+              ),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  '已选 $selectedCount 项',
+                  style: TextStyle(
+                    fontFamily: OsmiumTheme.fontFamily,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
+                ),
+                const Spacer(),
+                MiuixTextButton(
+                  '取消选择',
+                  onPressed: () =>
+                      setState(() => _selectedRemotePaths.clear()),
+                ),
+                const SizedBox(width: 8),
+                MiuixTextButton(
+                  '下载到手机',
+                  onPressed: _downloadSelectedRemote,
+                  colors: MiuixButtonDefaults.buttonColorsPrimary(context),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildLocalBrowserTab(MiuixColors colors, bool isDark) {
+    final quickDirs = <(String, String)>[
+      ('下载', '/storage/emulated/0/Download'),
+      ('Osmium', '/storage/emulated/0/Download/Osmium'),
+      ('文档', '/storage/emulated/0/Documents'),
+      ('相册', '/storage/emulated/0/DCIM'),
+      ('图片', '/storage/emulated/0/Pictures'),
+    ];
+    final selectedCount = _selectedLocalPaths.length;
+
+    return Column(
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+          child: Row(
+            children: [
+              _SmallPillBtn(
+                icon: Icons.upload_file_rounded,
+                label: '系统选文件',
+                accent: true,
+                colors: colors,
+                onTap: () => _pickAndUploadFiles(folder: false),
+              ),
+              const SizedBox(width: 6),
+              _SmallPillBtn(
+                icon: Icons.create_new_folder_rounded,
+                label: '系统选文件夹',
+                accent: true,
+                colors: colors,
+                onTap: () => _pickAndUploadFiles(folder: true),
+              ),
+              const SizedBox(width: 8),
+              for (final q in quickDirs) ...[
+                _SmallPillBtn(
+                  icon: Icons.folder_open_rounded,
+                  label: q.$1,
+                  colors: colors,
+                  onTap: () => _loadLocalDirectory(q.$2),
+                ),
+                const SizedBox(width: 6),
+              ],
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '手机：$_localPath → 电脑：${_remotePath.isEmpty ? "默认下载目录" : _remotePath}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: OsmiumTheme.monoStyle(
+                    fontSize: 11,
+                    color: colors.onSurfaceVariantSummary,
+                  ),
+                ),
+              ),
+              if (_localPath != '/storage/emulated/0' &&
+                  _localPath.contains('/')) ...[
+                const SizedBox(width: 6),
+                GestureDetector(
+                  onTap: () => _loadLocalDirectory(Directory(_localPath).parent.path),
+                  child: Text(
+                    '上级',
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: colors.primary,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Expanded(
+          child: _localLoading
+              ? const Center(child: CircularProgressIndicator(strokeWidth: 2.4))
+              : _localError != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _localError!,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontFamily: OsmiumTheme.fontFamily,
+                            fontSize: 13,
+                            color: colors.onSurfaceVariantSummary,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        MiuixTextButton(
+                          '从系统选择文件上传',
+                          onPressed: () => _pickAndUploadFiles(folder: false),
+                          colors: MiuixButtonDefaults.buttonColorsPrimary(
+                            context,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : _localEntries.isEmpty
+              ? Center(
+                  child: Text(
+                    '该目录暂无文件',
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      color: colors.onSurfaceVariantSummary,
+                    ),
+                  ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
+                  itemCount: _localEntries.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 6),
+                  itemBuilder: (_, idx) {
+                    final entity = _localEntries[idx];
+                    final isDir = entity is Directory;
+                    final name = entity.path.split(Platform.pathSeparator).last;
+                    final selected = _selectedLocalPaths.contains(entity.path);
+                    final focused = _focusedLocalPath == entity.path;
+                    int size = -1;
+                    if (!isDir && entity is File) {
+                      try {
+                        size = entity.lengthSync();
+                      } catch (_) {}
+                    }
+                    return Material(
+                      color: selected
+                          ? colors.primary.withValues(
+                              alpha: isDark ? 0.18 : 0.10,
+                            )
+                          : focused
+                          ? colors.onSurface.withValues(
+                              alpha: isDark ? 0.08 : 0.05,
+                            )
+                          : colors.surfaceContainer,
+                      borderRadius: BorderRadius.circular(13),
+                      child: Row(
+                        children: [
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              OsmiumHaptics.selection();
+                              setState(() {
+                                if (selected) {
+                                  _selectedLocalPaths.remove(entity.path);
+                                } else {
+                                  _selectedLocalPaths.add(entity.path);
+                                }
+                              });
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                12,
+                                12,
+                                10,
+                                12,
+                              ),
+                              child: Icon(
+                                selected
+                                    ? Icons.check_box_rounded
+                                    : Icons.check_box_outline_blank_rounded,
+                                size: 21,
+                                color: selected
+                                    ? colors.primary
+                                    : colors.onSurfaceVariantSummary.withValues(
+                                        alpha: 0.6,
+                                      ),
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: InkWell(
+                              borderRadius: const BorderRadius.horizontal(
+                                right: Radius.circular(13),
+                              ),
+                              onTap: () {
+                                OsmiumHaptics.selection();
+                                setState(
+                                  () => _focusedLocalPath = entity.path,
+                                );
+                              },
+                              onDoubleTap: () {
+                                OsmiumHaptics.confirm();
+                                if (isDir) {
+                                  unawaited(_loadLocalDirectory(entity.path));
+                                } else {
+                                  unawaited(_openLocalFile(entity.path));
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  0,
+                                  10,
+                                  12,
+                                  10,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      isDir
+                                          ? Icons.folder_rounded
+                                          : Icons.insert_drive_file_outlined,
+                                      size: 22,
+                                      color: isDir
+                                          ? const Color(0xFFEAB308)
+                                          : colors.onSurfaceVariantSummary,
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontFamily:
+                                                  OsmiumTheme.fontFamily,
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w500,
+                                              color: colors.onSurface,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            isDir
+                                                ? '文件夹 · 双击进入'
+                                                : '${_formatBytes(size)} · 双击打开',
+                                            style: OsmiumTheme.monoStyle(
+                                              fontSize: 11.5,
+                                              color:
+                                                  colors.onSurfaceVariantSummary,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (isDir)
+                                      Icon(
+                                        Icons.chevron_right_rounded,
+                                        size: 20,
+                                        color: colors.onSurfaceVariantSummary,
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
+        if (selectedCount > 0)
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+            decoration: BoxDecoration(
+              color: colors.surfaceContainer,
+              border: Border(
+                top: BorderSide(
+                  color: colors.outline.withValues(alpha: 0.45),
+                  width: 0.6,
+                ),
+              ),
+            ),
+            child: Row(
+              children: [
+                Text(
+                  '已选 $selectedCount 项',
+                  style: TextStyle(
+                    fontFamily: OsmiumTheme.fontFamily,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
+                ),
+                const Spacer(),
+                MiuixTextButton(
+                  '取消选择',
+                  onPressed: () =>
+                      setState(() => _selectedLocalPaths.clear()),
+                ),
+                const SizedBox(width: 8),
+                MiuixTextButton(
+                  '发送到电脑',
+                  onPressed: _uploadSelectedLocal,
+                  colors: MiuixButtonDefaults.buttonColorsPrimary(context),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildTransfersTab(
+    MiuixColors colors,
+    bool isDark,
+    List<DirectTransferSnapshot> transfers,
+  ) {
+    final ctrl = _controller;
+    final reversed = transfers.reversed.toList(growable: false);
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+          child: Row(
+            children: [
+              _SmallPillBtn(
+                icon: Icons.pause_rounded,
+                label: '全部暂停',
+                colors: colors,
+                onTap: () => ctrl?.pauseAllDirectTransfers(),
+              ),
+              const SizedBox(width: 6),
+              _SmallPillBtn(
+                icon: Icons.play_arrow_rounded,
+                label: '全部继续',
+                colors: colors,
+                onTap: () => ctrl?.resumeAllDirectTransfers(),
+              ),
+              const Spacer(),
+              _SmallPillBtn(
+                icon: Icons.cleaning_services_outlined,
+                label: '清除已完结',
+                colors: colors,
+                onTap: () => ctrl?.clearFinishedDirectTransfers(),
+              ),
+            ],
+          ),
+        ),
+        if ((ctrl?.downloadDirectoryPath ?? '').isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '手机接收目录：${ctrl!.downloadDirectoryPath}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: OsmiumTheme.monoStyle(
+                  fontSize: 11,
+                  color: colors.onSurfaceVariantSummary,
+                ),
+              ),
+            ),
+          ),
+        Expanded(
+          child: reversed.isEmpty
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.swap_vert_circle_outlined,
+                        size: 40,
+                        color: colors.onSurfaceVariantSummary.withValues(
+                          alpha: 0.4,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        '暂无传输任务',
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '在「远程电脑」勾选即可高速下载，或在「手机文件」发送任意大小文件与文件夹',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: 12,
+                          color: colors.onSurfaceVariantSummary,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+                  itemCount: reversed.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (_, idx) {
+                    final item = reversed[idx];
+                    final isRunning =
+                        item.status == DirectTransferStatus.transferring ||
+                        item.status == DirectTransferStatus.queued;
+                    final isPaused = item.status == DirectTransferStatus.paused;
+                    final isError =
+                        item.status == DirectTransferStatus.failed ||
+                        item.status == DirectTransferStatus.rejected;
+                    final canOpenLocal =
+                        !item.isOutgoing &&
+                        item.status == DirectTransferStatus.completed &&
+                        item.savedPath != null &&
+                        item.savedPath!.isNotEmpty;
+                    final pct = (item.progress * 100).clamp(0, 100).round();
+
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: canOpenLocal
+                          ? () {
+                              OsmiumHaptics.selection();
+                              unawaited(_openLocalFile(item.savedPath!));
+                            }
+                          : null,
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceContainer,
+                          borderRadius: BorderRadius.circular(14),
+                          border: canOpenLocal
+                              ? Border.all(
+                                  color: colors.primary.withValues(alpha: 0.35),
+                                  width: 0.9,
+                                )
+                              : null,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        (item.isOutgoing
+                                                ? colors.primary
+                                                : const Color(0xFF10B981))
+                                            .withValues(alpha: 0.14),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    item.isOutgoing ? '↑ 上传' : '↓ 下载',
+                                    style: TextStyle(
+                                      fontFamily: OsmiumTheme.fontFamily,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: item.isOutgoing
+                                          ? colors.primary
+                                          : const Color(0xFF10B981),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    item.displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: OsmiumTheme.fontFamily,
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.onSurface,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  isRunning ? '$pct%' : _statusLabel(item.status),
+                                  style: OsmiumTheme.monoStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: isError
+                                        ? OsmiumColors.dangerFg(isDark)
+                                        : colors.primary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(3),
+                              child: LinearProgressIndicator(
+                                value: item.progress,
+                                minHeight: 5,
+                                backgroundColor: colors.outline.withValues(
+                                  alpha: 0.25,
+                                ),
+                                valueColor: AlwaysStoppedAnimation(
+                                  isError
+                                      ? OsmiumColors.dangerFg(isDark)
+                                      : colors.primary,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${_formatBytes(item.transferredBytes)} / ${_formatBytes(item.totalBytes)}'
+                                    '${item.totalFiles > 1 ? " · ${item.completedFiles}/${item.totalFiles} 项" : ""}'
+                                    '${isRunning ? " · ${_formatSpeed(item.speedBytesPerSec)}" : ""}'
+                                    '${isRunning && item.activeThreads > 0 ? " · ${item.activeThreads}线程" : ""}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: OsmiumTheme.monoStyle(
+                                      fontSize: 11,
+                                      color: colors.onSurfaceVariantSummary,
+                                    ),
+                                  ),
+                                ),
+                                if (canOpenLocal) ...[
+                                  const SizedBox(width: 6),
+                                  _SmallPillBtn(
+                                    icon: Icons.open_in_new_rounded,
+                                    label: '打开',
+                                    colors: colors,
+                                    accent: true,
+                                    onTap: () {
+                                      OsmiumHaptics.selection();
+                                      unawaited(_openLocalFile(item.savedPath!));
+                                    },
+                                  ),
+                                ],
+                                if (isRunning || isPaused) ...[
+                                  _SmallIconCircle(
+                                    icon: isPaused
+                                        ? Icons.play_arrow_rounded
+                                        : Icons.pause_rounded,
+                                    colors: colors,
+                                    onTap: () {
+                                      OsmiumHaptics.selection();
+                                      if (isPaused) {
+                                        ctrl?.resumeDirectTransfer(item.groupId);
+                                      } else {
+                                        ctrl?.pauseDirectTransfer(item.groupId);
+                                      }
+                                    },
+                                  ),
+                                  const SizedBox(width: 6),
+                                  _SmallIconCircle(
+                                    icon: Icons.close_rounded,
+                                    colors: colors,
+                                    danger: true,
+                                    isDark: isDark,
+                                    onTap: () {
+                                      OsmiumHaptics.selection();
+                                      ctrl?.cancelDirectTransfer(item.groupId);
+                                    },
+                                  ),
+                                ],
+                              ],
+                            ),
+                            if (canOpenLocal) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                '已保存至 ${item.savedPath!}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: OsmiumTheme.fontFamily,
+                                  fontSize: 10.5,
+                                  color: colors.onSurfaceVariantSummary,
+                                ),
+                              ),
+                            ],
+                            if (item.errorMessage != null &&
+                                item.errorMessage!.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                item.errorMessage!,
+                                style: TextStyle(
+                                  fontFamily: OsmiumTheme.fontFamily,
+                                  fontSize: 11.5,
+                                  color: OsmiumColors.dangerFg(isDark),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SmallPillBtn extends StatelessWidget {
+  const _SmallPillBtn({
+    required this.icon,
+    required this.label,
+    required this.colors,
+    required this.onTap,
+    this.accent = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final MiuixColors colors;
+  final VoidCallback onTap;
+  final bool accent;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: accent
+              ? colors.primary.withValues(alpha: 0.14)
+              : colors.surfaceContainer,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 14,
+              color: accent ? colors.primary : colors.onSurface,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: accent ? colors.primary : colors.onSurface,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SmallIconCircle extends StatelessWidget {
+  const _SmallIconCircle({
+    required this.icon,
+    required this.colors,
+    required this.onTap,
+    this.danger = false,
+    this.isDark = false,
+  });
+
+  final IconData icon;
+  final MiuixColors colors;
+  final VoidCallback onTap;
+  final bool danger;
+  final bool isDark;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        width: 28,
+        height: 28,
+        decoration: BoxDecoration(
+          color: danger
+              ? OsmiumColors.dangerFg(isDark).withValues(alpha: 0.14)
+              : colors.onSurface.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Icon(
+          icon,
+          size: 16,
+          color: danger ? OsmiumColors.dangerFg(isDark) : colors.onSurface,
+        ),
+      ),
+    );
+  }
+}

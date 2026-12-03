@@ -1,0 +1,12 @@
+# Normalize line endings to LF in the repository.
+# Diff then ignores CRLF vs LF differences.
+* text=auto
+
+# Working tree stays CRLF to match .editorconfig
+*.cs text eol=crlf
+*.vb text eol=crlf
+
+# Signed Windows driver catalogs/INFs must preserve exact byte-for-byte CRLF checksums
+*.inf binary
+*.cat binary
+*.sys binary

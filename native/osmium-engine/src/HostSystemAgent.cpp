@@ -1,0 +1,2398 @@
+#include "HostSystemAgent.h"
+#include "HostInputInjector.h"
+#include "DriverSetupHelper.h"
+#include "SecureDesktopCapture.h"
+#include "VirtualDisplayManager.h"
+
+#include <wtsapi32.h>
+#include <userenv.h>
+#include <shellapi.h>
+#include <objbase.h>
+#include <sddl.h>
+#include <aclapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#pragma comment(lib, "wtsapi32.lib")
+#pragma comment(lib, "userenv.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "shlwapi.lib")
+
+namespace osmium
+{
+    namespace
+    {
+        constexpr wchar_t kSasPolicySubkey[] = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System";
+        constexpr wchar_t kSasPolicyValue[] = L"SoftwareSASGeneration";
+        constexpr wchar_t kServiceName[] = L"OsmiumSvc";
+        constexpr wchar_t kServiceDisplayName[] = L"Osmium System Agent";
+        constexpr wchar_t kServiceDescription[] =
+            L"Provides elevated input injection and secure-desktop support for Osmium Remote Desktop.";
+        constexpr wchar_t kOneShotSvcName[] = L"OsmiumSasOnceSvc";
+        constexpr wchar_t kSysPipeName[] = L"\\\\.\\pipe\\OsmiumSystemAgentPipe";
+
+        using PfnSendSAS = VOID(WINAPI*)(BOOL AsUser);
+
+        PfnSendSAS ResolveSendSas()
+        {
+            static HMODULE s_SasMod = LoadLibraryW(L"sas.dll");
+            if (!s_SasMod) return nullptr;
+            return reinterpret_cast<PfnSendSAS>(GetProcAddress(s_SasMod, "SendSAS"));
+        }
+
+        std::wstring NormalizeWin32Path(std::wstring path)
+        {
+            if (path.rfind(L"\\\\?\\", 0) == 0)
+            {
+                path.erase(0, 4);
+            }
+            return path;
+        }
+
+        std::wstring GetCurrentExePath()
+        {
+            std::vector<wchar_t> buf(MAX_PATH, L'\0');
+            for (;;)
+            {
+                DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+                if (len == 0) return {};
+                if (len < buf.size() - 1)
+                {
+                    return NormalizeWin32Path(std::wstring(buf.data(), len));
+                }
+                if (buf.size() >= 32768) return {};
+                buf.resize(buf.size() * 2, L'\0');
+            }
+        }
+
+        std::wstring GetParentDir(const std::wstring& path)
+        {
+            size_t pos = path.find_last_of(L"\\/");
+            return (pos == std::wstring::npos) ? std::wstring() : path.substr(0, pos);
+        }
+
+        bool AreSameFile(const std::wstring& pathA, const std::wstring& pathB)
+        {
+            if (pathA.empty() || pathB.empty()) return false;
+            if (_wcsicmp(pathA.c_str(), pathB.c_str()) == 0) return true;
+
+            auto getFileId = [](const std::wstring& p, BY_HANDLE_FILE_INFORMATION& outInfo) -> bool
+            {
+                HANDLE h = CreateFileW(
+                    p.c_str(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    nullptr);
+                if (h == INVALID_HANDLE_VALUE) return false;
+                BOOL ok = GetFileInformationByHandle(h, &outInfo);
+                CloseHandle(h);
+                return ok != FALSE;
+            };
+
+            BY_HANDLE_FILE_INFORMATION infoA{}, infoB{};
+            if (!getFileId(pathA, infoA) || !getFileId(pathB, infoB)) return false;
+            return infoA.dwVolumeSerialNumber == infoB.dwVolumeSerialNumber &&
+                infoA.nFileIndexHigh == infoB.nFileIndexHigh &&
+                infoA.nFileIndexLow == infoB.nFileIndexLow;
+        }
+
+        std::wstring ExtractExePathFromServiceBinPath(const wchar_t* binPath)
+        {
+            if (!binPath || !*binPath) return {};
+            const wchar_t* p = binPath;
+            while (*p == L' ' || *p == L'\t') ++p;
+            if (*p == L'"')
+            {
+                ++p;
+                const wchar_t* end = wcschr(p, L'"');
+                if (end && end > p)
+                {
+                    return NormalizeWin32Path(std::wstring(p, end));
+                }
+                return NormalizeWin32Path(std::wstring(p));
+            }
+            const wchar_t* end = p;
+            while (*end && *end != L' ' && *end != L'\t') ++end;
+            return NormalizeWin32Path(std::wstring(p, end));
+        }
+
+        bool IsAuthorizedPipeClient(HANDLE pipe, DWORD* outClientSessionId = nullptr, DWORD* outClientPid = nullptr)
+        {
+            ULONG clientPid = 0;
+            if (!GetNamedPipeClientProcessId(pipe, &clientPid) || clientPid == 0)
+            {
+                return false;
+            }
+
+            DWORD clientSid = 0;
+            if (!ProcessIdToSessionId(clientPid, &clientSid))
+            {
+                return false;
+            }
+            if (outClientSessionId) *outClientSessionId = clientSid;
+            if (outClientPid) *outClientPid = clientPid;
+
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, clientPid);
+            if (!hProc)
+            {
+                return false;
+            }
+
+            std::vector<wchar_t> clientPath(1024, L'\0');
+            DWORD len = static_cast<DWORD>(clientPath.size());
+            BOOL ok = QueryFullProcessImageNameW(hProc, 0, clientPath.data(), &len);
+            if (!ok && GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+            {
+                clientPath.resize(32768, L'\0');
+                len = static_cast<DWORD>(clientPath.size());
+                ok = QueryFullProcessImageNameW(hProc, 0, clientPath.data(), &len);
+            }
+            CloseHandle(hProc);
+            if (!ok || len == 0)
+            {
+                return false;
+            }
+
+            std::wstring normalizedClient = NormalizeWin32Path(std::wstring(clientPath.data(), len));
+            std::wstring selfPath = GetCurrentExePath();
+            return AreSameFile(normalizedClient, selfPath);
+        }
+
+        std::wstring GetInputAgentStopEventName(DWORD sessionId)
+        {
+            return L"Global\\OsmiumInputAgentStop_" + std::to_wstring(sessionId);
+        }
+
+        PSECURITY_DESCRIPTOR CreatePipeSecurityDescriptor()
+        {
+            PSECURITY_DESCRIPTOR pSd = nullptr;
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)",
+                SDDL_REVISION_1,
+                &pSd,
+                nullptr);
+            return pSd;
+        }
+
+        PSECURITY_DESCRIPTOR CreateSystemOnlySecurityDescriptor()
+        {
+            PSECURITY_DESCRIPTOR pSd = nullptr;
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:(A;;GA;;;SY)(A;;GA;;;BA)",
+                SDDL_REVISION_1,
+                &pSd,
+                nullptr);
+            return pSd;
+        }
+
+        void EnableProcessPrivilege(const wchar_t* privName)
+        {
+            HANDLE token = nullptr;
+            if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+            {
+                return;
+            }
+            LUID luid{};
+            if (LookupPrivilegeValueW(nullptr, privName, &luid))
+            {
+                TOKEN_PRIVILEGES tp{};
+                tp.PrivilegeCount = 1;
+                tp.Privileges[0].Luid = luid;
+                tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+                AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+            }
+            CloseHandle(token);
+        }
+
+        void EnsureSoftwareSasPolicyForService()
+        {
+            HKEY hKey = nullptr;
+            if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kSasPolicySubkey, 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr,
+                                &hKey, nullptr) != ERROR_SUCCESS)
+            {
+                return;
+            }
+            DWORD val = 0;
+            DWORD sz = sizeof(val);
+            DWORD type = 0;
+            if (RegQueryValueExW(hKey, kSasPolicyValue, nullptr, &type, reinterpret_cast<LPBYTE>(&val), &sz) !=
+                ERROR_SUCCESS || type != REG_DWORD)
+            {
+                val = 0;
+            }
+            DWORD desired = val | 3;
+            RegSetValueExW(hKey, kSasPolicyValue, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&desired),
+                           sizeof(desired));
+            RegCloseKey(hKey);
+        }
+
+        bool WaitConnectNamedPipe(HANDLE pipe, HANDLE stopEvent)
+        {
+            HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!ev) return false;
+
+            OVERLAPPED ov{};
+            ov.hEvent = ev;
+            BOOL ok = ConnectNamedPipe(pipe, &ov);
+            if (ok)
+            {
+                CloseHandle(ev);
+                return true;
+            }
+
+            DWORD err = GetLastError();
+            if (err == ERROR_PIPE_CONNECTED)
+            {
+                CloseHandle(ev);
+                return true;
+            }
+
+            if (err != ERROR_IO_PENDING)
+            {
+                CloseHandle(ev);
+                return false;
+            }
+
+            HANDLE handles[2] = {stopEvent, ev};
+            DWORD waitRes = WaitForMultipleObjects(stopEvent ? 2 : 1, stopEvent ? handles : &ev, FALSE, INFINITE);
+            bool connected = false;
+            if ((stopEvent && waitRes == WAIT_OBJECT_0 + 1) || (!stopEvent && waitRes == WAIT_OBJECT_0))
+            {
+                DWORD dummy = 0;
+                connected = GetOverlappedResult(pipe, &ov, &dummy, FALSE) != FALSE;
+            }
+            else
+            {
+                CancelIo(pipe);
+                WaitForSingleObject(ev, 500);
+            }
+
+            CloseHandle(ev);
+            return connected;
+        }
+
+        bool ReadPipeWithStop(HANDLE pipe, void* buf, DWORD bufSize, DWORD* outRead, HANDLE stopEvent,
+                              DWORD timeoutMs = INFINITE)
+        {
+            if (outRead) *outRead = 0;
+            HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!ev) return false;
+
+            OVERLAPPED ov{};
+            ov.hEvent = ev;
+            DWORD bytesRead = 0;
+            BOOL ok = ReadFile(pipe, buf, bufSize, &bytesRead, &ov);
+            if (ok)
+            {
+                if (outRead) *outRead = bytesRead;
+                CloseHandle(ev);
+                return true;
+            }
+
+            DWORD err = GetLastError();
+            if (err != ERROR_IO_PENDING)
+            {
+                CloseHandle(ev);
+                return false;
+            }
+
+            HANDLE handles[2] = {stopEvent, ev};
+            DWORD waitRes = WaitForMultipleObjects(stopEvent ? 2 : 1, stopEvent ? handles : &ev, FALSE, timeoutMs);
+            bool success = false;
+            if ((stopEvent && waitRes == WAIT_OBJECT_0 + 1) || (!stopEvent && waitRes == WAIT_OBJECT_0))
+            {
+                if (GetOverlappedResult(pipe, &ov, &bytesRead, FALSE))
+                {
+                    if (outRead) *outRead = bytesRead;
+                    success = true;
+                }
+            }
+            else
+            {
+                CancelIo(pipe);
+                WaitForSingleObject(ev, 500);
+            }
+
+            CloseHandle(ev);
+            return success;
+        }
+
+        bool WritePipeWithTimeout(HANDLE pipe, const void* buf, DWORD len, DWORD timeoutMs = 2000)
+        {
+            HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!ev) return false;
+
+            OVERLAPPED ov{};
+            ov.hEvent = ev;
+            DWORD written = 0;
+            BOOL ok = WriteFile(pipe, buf, len, &written, &ov);
+            if (ok)
+            {
+                CloseHandle(ev);
+                return written == len;
+            }
+
+            DWORD err = GetLastError();
+            if (err != ERROR_IO_PENDING)
+            {
+                CloseHandle(ev);
+                return false;
+            }
+
+            bool success = false;
+            if (WaitForSingleObject(ev, timeoutMs) == WAIT_OBJECT_0)
+            {
+                success = GetOverlappedResult(pipe, &ov, &written, FALSE) != FALSE && written == len;
+            }
+            else
+            {
+                CancelIo(pipe);
+                WaitForSingleObject(ev, 500);
+            }
+
+            CloseHandle(ev);
+            return success;
+        }
+
+        void SetPerMonitorV2DpiAwareness()
+        {
+            using PfnSetDpiCtx = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
+            HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
+            if (!hUser32) return;
+            auto fn = reinterpret_cast<PfnSetDpiCtx>(GetProcAddress(hUser32, "SetProcessDpiAwarenessContext"));
+            if (fn)
+            {
+                fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+        }
+
+        bool RunElevatedSelfArg(const wchar_t* arg, DWORD waitMs = 30000)
+        {
+            std::wstring exePath = GetCurrentExePath();
+            if (exePath.empty()) return false;
+
+            SHELLEXECUTEINFOW sei{};
+            sei.cbSize = sizeof(sei);
+            sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+            sei.lpVerb = L"runas";
+            sei.lpFile = exePath.c_str();
+            sei.lpParameters = arg;
+            sei.nShow = SW_HIDE;
+
+            if (!ShellExecuteExW(&sei) || !sei.hProcess)
+            {
+                return false;
+            }
+
+            DWORD waitRes = WaitForSingleObject(sei.hProcess, waitMs);
+            DWORD exitCode = 1;
+            if (waitRes == WAIT_OBJECT_0)
+            {
+                GetExitCodeProcess(sei.hProcess, &exitCode);
+            }
+            CloseHandle(sei.hProcess);
+            return waitRes == WAIT_OBJECT_0 && exitCode == 0;
+        }
+
+        bool GetCurrentInputDesktopName(std::wstring& outName)
+        {
+            outName.clear();
+            HDESK hDesk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+            if (!hDesk) return false;
+            wchar_t name[128]{};
+            DWORD needed = 0;
+            BOOL ok = GetUserObjectInformationW(hDesk, UOI_NAME, name, sizeof(name), &needed);
+            CloseDesktop(hDesk);
+            if (ok)
+            {
+                outName = name;
+                return true;
+            }
+            return false;
+        }
+
+        void SendKeyVk(WORD vk, bool down, bool extended = false)
+        {
+            INPUT in{};
+            in.type = INPUT_KEYBOARD;
+            in.ki.wVk = vk;
+            in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+            in.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | (extended ? KEYEVENTF_EXTENDEDKEY : 0);
+            SendInput(1, &in, sizeof(INPUT));
+        }
+    }
+
+    HostSystemAgent::~HostSystemAgent()
+    {
+        ResetOnDisconnect();
+    }
+
+    bool HostSystemAgent::IsNonDefaultInputDesktop()
+    {
+        HDESK hRead = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+        if (!hRead) return false;
+        wchar_t inName[128]{};
+        DWORD inNeeded = 0;
+        const BOOL haveIn = GetUserObjectInformationW(hRead, UOI_NAME, inName, sizeof(inName), &inNeeded);
+        CloseDesktop(hRead);
+        return haveIn && inName[0] != L'\0' && _wcsicmp(inName, L"Default") != 0;
+    }
+
+    bool HostSystemAgent::SyncThreadDesktopToInput(HDESK* inOutLastDesk, bool forceRebind)
+    {
+        HDESK curThreadDesk = GetThreadDesktop(GetCurrentThreadId());
+        wchar_t curName[128]{};
+        DWORD curNeeded = 0;
+        BOOL haveCur = curThreadDesk &&
+            GetUserObjectInformationW(curThreadDesk, UOI_NAME, curName, sizeof(curName), &curNeeded);
+
+        HDESK hRead = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+        if (!hRead) return false;
+        wchar_t inName[128]{};
+        DWORD inNeeded = 0;
+        BOOL haveIn = GetUserObjectInformationW(hRead, UOI_NAME, inName, sizeof(inName), &inNeeded);
+        CloseDesktop(hRead);
+
+        if (!forceRebind && haveCur && haveIn && _wcsicmp(curName, inName) == 0)
+        {
+            return true;
+        }
+
+        // Request full desktop access (required on Winlogon/UAC secure desktops for SendInput + cursor updates).
+        HDESK hDesk = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+        if (!hDesk)
+        {
+            hDesk = OpenInputDesktop(0, FALSE,
+                                     DESKTOP_CREATEMENU | DESKTOP_CREATEWINDOW | DESKTOP_ENUMERATE |
+                                     DESKTOP_HOOKCONTROL | DESKTOP_JOURNALPLAYBACK | DESKTOP_JOURNALRECORD |
+                                     DESKTOP_READOBJECTS | DESKTOP_SWITCHDESKTOP | DESKTOP_WRITEOBJECTS);
+        }
+        if (!hDesk)
+        {
+            hDesk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS);
+        }
+        if (!hDesk) return false;
+
+        BOOL ok = SetThreadDesktop(hDesk);
+        if (inOutLastDesk)
+        {
+            if (ok)
+            {
+                // Only close the previously held desktop AFTER SetThreadDesktop has switched away
+                // from it (closing an active thread desktop returns ERROR_BUSY).
+                if (*inOutLastDesk && *inOutLastDesk != hDesk)
+                {
+                    CloseDesktop(*inOutLastDesk);
+                }
+                *inOutLastDesk = hDesk;
+            }
+            else
+            {
+                CloseDesktop(hDesk);
+            }
+        }
+        else
+        {
+            CloseDesktop(hDesk);
+        }
+        return ok != FALSE;
+    }
+
+    namespace
+    {
+        struct TabletKeyboardPolicyState
+        {
+            std::mutex mutex;
+            bool modifiedReg = false;
+            bool hadOrigAutoInvoke = false;
+            DWORD origAutoInvoke = 1;
+            uint64_t lastToggleMs = 0;
+        };
+
+        TabletKeyboardPolicyState& GetTabletKeyboardPolicyState()
+        {
+            static TabletKeyboardPolicyState state;
+            return state;
+        }
+
+        constexpr wchar_t kTabletTipRegSubkey[] = L"Software\\Microsoft\\TabletTip\\1.7";
+        constexpr wchar_t kAutoInvokeValueName[] = L"EnableDesktopModeAutoInvoke";
+
+        void ApplyTabletAutoInvokeRegistryLocked(TabletKeyboardPolicyState& st, bool suppress)
+        {
+            HKEY hKey = nullptr;
+            if (suppress)
+            {
+                if (RegCreateKeyExW(HKEY_CURRENT_USER, kTabletTipRegSubkey, 0, nullptr, 0,
+                                    KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &hKey, nullptr) != ERROR_SUCCESS)
+                {
+                    return;
+                }
+                if (!st.modifiedReg)
+                {
+                    DWORD val = 0, type = 0, cb = sizeof(val);
+                    if (RegQueryValueExW(hKey, kAutoInvokeValueName, nullptr, &type,
+                                         reinterpret_cast<BYTE*>(&val), &cb) == ERROR_SUCCESS &&
+                        type == REG_DWORD)
+                    {
+                        st.hadOrigAutoInvoke = true;
+                        st.origAutoInvoke = val;
+                    }
+                    else
+                    {
+                        st.hadOrigAutoInvoke = false;
+                        st.origAutoInvoke = 1;
+                    }
+                    st.modifiedReg = true;
+                }
+                DWORD zero = 0;
+                RegSetValueExW(hKey, kAutoInvokeValueName, 0, REG_DWORD,
+                               reinterpret_cast<const BYTE*>(&zero), sizeof(zero));
+                RegCloseKey(hKey);
+            }
+            else if (st.modifiedReg)
+            {
+                if (RegOpenKeyExW(HKEY_CURRENT_USER, kTabletTipRegSubkey, 0,
+                                  KEY_SET_VALUE, &hKey) == ERROR_SUCCESS)
+                {
+                    if (st.hadOrigAutoInvoke)
+                    {
+                        RegSetValueExW(hKey, kAutoInvokeValueName, 0, REG_DWORD,
+                                       reinterpret_cast<const BYTE*>(&st.origAutoInvoke), sizeof(st.origAutoInvoke));
+                    }
+                    else
+                    {
+                        RegDeleteValueW(hKey, kAutoInvokeValueName);
+                    }
+                    RegCloseKey(hKey);
+                }
+                st.modifiedReg = false;
+            }
+        }
+
+        // Accurate Windows 10/11 touch keyboard visibility via IFrameworkInputPane (works with TextInputHost.exe).
+        bool QueryTouchKeyboardVisibleCom()
+        {
+            struct IFrameworkInputPaneShim : IUnknown
+            {
+                virtual HRESULT STDMETHODCALLTYPE Advise(IUnknown*, IUnknown*, DWORD*) = 0;
+                virtual HRESULT STDMETHODCALLTYPE AdviseWithHWND(HWND, IUnknown*, DWORD*) = 0;
+                virtual HRESULT STDMETHODCALLTYPE Unadvise(DWORD) = 0;
+                virtual HRESULT STDMETHODCALLTYPE Location(RECT*) = 0;
+            };
+            static const GUID clsidFrameworkInputPane = {
+                0xD5120AA3, 0x46BA, 0x44C5, {0x82, 0x2D, 0xCA, 0x80, 0x92, 0xC1, 0xFC, 0x72}};
+            static const GUID iidFrameworkInputPane = {
+                0x5752238B, 0x24F0, 0x495A, {0x82, 0xF1, 0x2F, 0xD5, 0x93, 0x05, 0x67, 0x96}};
+
+            IFrameworkInputPaneShim* pane = nullptr;
+            HRESULT hr = CoCreateInstance(clsidFrameworkInputPane, nullptr, CLSCTX_INPROC_SERVER,
+                                          iidFrameworkInputPane, reinterpret_cast<void**>(&pane));
+            if (FAILED(hr) || !pane)
+            {
+                // Fallback for older shells where IFrameworkInputPane isn't registered
+                HWND kb = FindWindowW(L"IPTip_Main_Window", nullptr);
+                if (!kb || !IsWindowVisible(kb)) return false;
+                RECT rc{};
+                return GetWindowRect(kb, &rc) && (rc.right - rc.left) > 32 && (rc.bottom - rc.top) > 32;
+            }
+            RECT rc{};
+            hr = pane->Location(&rc);
+            pane->Release();
+            return SUCCEEDED(hr) && (rc.right - rc.left) > 32 && (rc.bottom - rc.top) > 32;
+        }
+
+        bool ToggleTouchKeyboardCom()
+        {
+            struct ITipInvocation : IUnknown
+            {
+                virtual HRESULT STDMETHODCALLTYPE Toggle(HWND) = 0;
+            };
+            static const GUID clsidUiHostNoLaunch = {
+                0x4ce576fa, 0x83dc, 0x4f88, {0x95, 0x1c, 0x9d, 0x07, 0x82, 0xb4, 0xe3, 0x76}};
+            static const GUID iidTipInvocation = {
+                0x37c994e7, 0x432b, 0x4834, {0xa2, 0xf7, 0xdc, 0xe1, 0xf1, 0x3b, 0x83, 0x4b}};
+
+            ITipInvocation* invocation = nullptr;
+            HRESULT hr = CoCreateInstance(clsidUiHostNoLaunch, nullptr,
+                                          CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+                                          iidTipInvocation, reinterpret_cast<void**>(&invocation));
+            bool ok = SUCCEEDED(hr) && invocation && SUCCEEDED(invocation->Toggle(GetDesktopWindow()));
+            if (invocation) invocation->Release();
+            return ok;
+        }
+    }
+
+    bool HostSystemAgent::SetTabletKeyboardEnabled(bool enabled)
+    {
+        auto& st = GetTabletKeyboardPolicyState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+
+        // Save/update HKCU\Software\Microsoft\TabletTip\1.7\EnableDesktopModeAutoInvoke so
+        // Windows stops auto-summoning the built-in touch keyboard while suppressed, and
+        // restores the user's preference when re-enabled or on disconnect.
+        ApplyTabletAutoInvokeRegistryLocked(st, !enabled);
+
+        if (enabled)
+        {
+            // Enabling the switch allows Windows' tablet keyboard again; never force-pop it over the screen.
+            return true;
+        }
+
+        HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool initializedCom = SUCCEEDED(hr);
+        if (FAILED(hr) && hr != RPC_E_CHANGED_MODE)
+        {
+            return true;
+        }
+
+        bool ok = true;
+        if (QueryTouchKeyboardVisibleCom())
+        {
+            const uint64_t nowMs = NowMillis();
+            if (st.lastToggleMs == 0 || (nowMs - st.lastToggleMs) >= 600)
+            {
+                ok = ToggleTouchKeyboardCom();
+                st.lastToggleMs = nowMs;
+            }
+        }
+        if (initializedCom) CoUninitialize();
+        return ok;
+    }
+
+    void HostSystemAgent::SuppressTabletKeyboardIfVisible()
+    {
+        auto& st = GetTabletKeyboardPolicyState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        const uint64_t nowMs = NowMillis();
+        if (st.lastToggleMs != 0 && (nowMs - st.lastToggleMs) < 600) return;
+
+        HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool initializedCom = SUCCEEDED(hr);
+        if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) return;
+
+        if (QueryTouchKeyboardVisibleCom())
+        {
+            ToggleTouchKeyboardCom();
+            st.lastToggleMs = nowMs;
+        }
+        if (initializedCom) CoUninitialize();
+    }
+
+    void HostSystemAgent::RestoreTabletKeyboardPolicy()
+    {
+        auto& st = GetTabletKeyboardPolicyState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        ApplyTabletAutoInvokeRegistryLocked(st, false);
+    }
+
+    bool HostSystemAgent::IsSessionLocked()
+    {
+        DWORD sessionId = WTSGetActiveConsoleSessionId();
+        LPWSTR buf = nullptr;
+        DWORD bytes = 0;
+        if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, sessionId, WTSSessionInfoEx, &buf, &bytes) && buf)
+        {
+            bool locked = false;
+            if (bytes >= sizeof(WTSINFOEXW))
+            {
+                const auto* ex = reinterpret_cast<const WTSINFOEXW*>(buf);
+                if (ex->Level == 1)
+                {
+                    locked = (ex->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK);
+                }
+            }
+            WTSFreeMemory(buf);
+            if (locked) return true;
+        }
+
+        std::wstring deskName;
+        if (GetCurrentInputDesktopName(deskName))
+        {
+            if (_wcsicmp(deskName.c_str(), L"Winlogon") == 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool HostSystemAgent::IsSmartFullscreenOrCursorLocked(RECT targetDisplayRect)
+    {
+        QUERY_USER_NOTIFICATION_STATE quns{};
+        if (SUCCEEDED(SHQueryUserNotificationState(&quns)))
+        {
+            if (quns == QUNS_RUNNING_D3D_FULL_SCREEN)
+            {
+                return true;
+            }
+        }
+
+        CURSORINFO ci{};
+        ci.cbSize = sizeof(ci);
+        if (GetCursorInfo(&ci) && !(ci.flags & CURSOR_SHOWING))
+        {
+            return true;
+        }
+
+        HWND fg = GetForegroundWindow();
+        bool fgIsNonShell = false;
+        if (fg)
+        {
+            wchar_t cls[64]{};
+            GetClassNameW(fg, cls, ARRAYSIZE(cls));
+            fgIsNonShell =
+                _wcsicmp(cls, L"Progman") != 0 &&
+                _wcsicmp(cls, L"WorkerW") != 0 &&
+                _wcsicmp(cls, L"Shell_TrayWnd") != 0 &&
+                _wcsicmp(cls, L"Shell_SecondaryTrayWnd") != 0 &&
+                _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") != 0;
+        }
+
+        RECT clip{};
+        if (GetClipCursor(&clip))
+        {
+            int dispW = std::max(1L, targetDisplayRect.right - targetDisplayRect.left);
+            int dispH = std::max(1L, targetDisplayRect.bottom - targetDisplayRect.top);
+            int vw = std::max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+            int vh = std::max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            int clipW = clip.right - clip.left;
+            int clipH = clip.bottom - clip.top;
+            if (clipW > 0 && clipH > 0)
+            {
+                // Windowed / borderless game clipping cursor to its client rect or a sub-region
+                // (strictly smaller than target display, or strictly smaller than the virtual desktop
+                // on multi-monitor / Super Virtual Display setups while a non-shell window is active).
+                bool smallerThanTarget = (clipW < dispW - 4 || clipH < dispH - 4);
+                bool smallerThanVirtualDesk = fgIsNonShell && (clipW < vw - 4 || clipH < vh - 4);
+                if (smallerThanTarget || smallerThanVirtualDesk)
+                {
+                    return true;
+                }
+            }
+        }
+
+        if (fg && fgIsNonShell)
+        {
+            RECT wr{};
+            if (GetWindowRect(fg, &wr))
+            {
+                LONG style = GetWindowLongW(fg, GWL_STYLE);
+                bool noCaption = (style & WS_CAPTION) == 0;
+                if (noCaption &&
+                    wr.left <= targetDisplayRect.left &&
+                    wr.top <= targetDisplayRect.top &&
+                    wr.right >= targetDisplayRect.right &&
+                    wr.bottom >= targetDisplayRect.bottom)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    bool HostSystemAgent::EnsureSoftwareSasPolicyEnabled()
+    {
+        HKEY hKey = nullptr;
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kSasPolicySubkey, 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &hKey,
+                            nullptr) != ERROR_SUCCESS)
+        {
+            return false;
+        }
+
+        DWORD val = 0;
+        DWORD sz = sizeof(val);
+        DWORD type = 0;
+        if (RegQueryValueExW(hKey, kSasPolicyValue, nullptr, &type, reinterpret_cast<LPBYTE>(&val), &sz) ==
+            ERROR_SUCCESS &&
+            type == REG_DWORD)
+        {
+            if (!m_ModifiedSasReg)
+            {
+                m_HadOrigSasVal = true;
+                m_OrigSasVal = val;
+            }
+        }
+        else
+        {
+            if (!m_ModifiedSasReg)
+            {
+                m_HadOrigSasVal = false;
+                m_OrigSasVal = 0;
+            }
+        }
+
+        DWORD desired = val | 3;
+        LSTATUS st = RegSetValueExW(hKey, kSasPolicyValue, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&desired),
+                                    sizeof(desired));
+        RegCloseKey(hKey);
+        if (st == ERROR_SUCCESS)
+        {
+            m_ModifiedSasReg = true;
+            return true;
+        }
+        return false;
+    }
+
+    void HostSystemAgent::RestoreSoftwareSasPolicy()
+    {
+        if (!m_ModifiedSasReg) return;
+        HKEY hKey = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kSasPolicySubkey, 0, KEY_WRITE, &hKey) == ERROR_SUCCESS)
+        {
+            if (m_HadOrigSasVal)
+            {
+                RegSetValueExW(hKey, kSasPolicyValue, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&m_OrigSasVal),
+                               sizeof(m_OrigSasVal));
+            }
+            else
+            {
+                RegDeleteValueW(hKey, kSasPolicyValue);
+            }
+            RegCloseKey(hKey);
+        }
+        m_ModifiedSasReg = false;
+    }
+
+    bool HostSystemAgent::InvokeSasViaLocalSystemHelper()
+    {
+        HANDLE hPipe = CreateFileW(kSysPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hPipe != INVALID_HANDLE_VALUE)
+        {
+            const char cmd[] = "SAS";
+            DWORD written = 0;
+            BOOL ok = WriteFile(hPipe, cmd, 3, &written, nullptr);
+            char reply[32]{};
+            DWORD rd = 0;
+            if (ok) ReadFile(hPipe, reply, sizeof(reply) - 1, &rd, nullptr);
+            CloseHandle(hPipe);
+            return ok && strncmp(reply, "OK", 2) == 0;
+        }
+
+        if (!DriverSetupHelper::IsProcessElevated()) return false;
+
+        wchar_t exePath[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+        std::wstring binCmd = std::wstring(L"\"") + exePath + L"\" --sas-once";
+
+        SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
+        if (!scm) return false;
+
+        SC_HANDLE svc = OpenServiceW(scm, kOneShotSvcName, SERVICE_ALL_ACCESS);
+        if (!svc)
+        {
+            svc = CreateServiceW(
+                scm, kOneShotSvcName, L"Osmium One-Shot SAS Helper",
+                SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_DEMAND_START,
+                SERVICE_ERROR_IGNORE, binCmd.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
+        }
+        bool started = false;
+        if (svc)
+        {
+            if (StartServiceW(svc, 0, nullptr) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING)
+            {
+                started = true;
+                Sleep(450);
+            }
+            DeleteService(svc);
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(scm);
+        return started;
+    }
+
+    bool HostSystemAgent::SendCtrlAltDel()
+    {
+        EnsureSoftwareSasPolicyEnabled();
+
+        if (DriverSetupHelper::IsRunningAsSystem())
+        {
+            auto fn = ResolveSendSas();
+            if (fn)
+            {
+                fn(FALSE);
+                OSM_LOG_INFO("Sent SAS (Ctrl+Alt+Del) natively via LocalSystem");
+                return true;
+            }
+        }
+
+        if (InvokeSasViaLocalSystemHelper())
+        {
+            OSM_LOG_INFO("Sent SAS (Ctrl+Alt+Del) via LocalSystem helper");
+            return true;
+        }
+
+        if (auto fn = ResolveSendSas())
+        {
+            fn(TRUE);
+            OSM_LOG_INFO("Triggered SendSAS(TRUE) fallback");
+            return true;
+        }
+        return false;
+    }
+
+    bool HostSystemAgent::OpenTaskManager()
+    {
+        wchar_t sysDir[MAX_PATH]{};
+        GetSystemDirectoryW(sysDir, MAX_PATH);
+        std::wstring taskMgrPath = std::wstring(sysDir) + L"\\taskmgr.exe";
+
+        if (DriverSetupHelper::IsRunningAsSystem())
+        {
+            DWORD sid = WTSGetActiveConsoleSessionId();
+            HANDLE userToken = nullptr;
+            if (WTSQueryUserToken(sid, &userToken))
+            {
+                LPVOID env = nullptr;
+                CreateEnvironmentBlock(&env, userToken, FALSE);
+
+                STARTUPINFOW si{};
+                si.cb = sizeof(si);
+                wchar_t desk[] = L"winsta0\\default";
+                si.lpDesktop = desk;
+                PROCESS_INFORMATION pi{};
+                BOOL ok = CreateProcessAsUserW(
+                    userToken, taskMgrPath.c_str(), nullptr, nullptr, nullptr, FALSE,
+                    CREATE_UNICODE_ENVIRONMENT, env, sysDir, &si, &pi);
+                if (ok)
+                {
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                }
+                if (env) DestroyEnvironmentBlock(env);
+                CloseHandle(userToken);
+                if (ok) return true;
+            }
+        }
+
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.lpVerb = L"open";
+        sei.lpFile = taskMgrPath.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        if (ShellExecuteExW(&sei))
+        {
+            return true;
+        }
+
+        SyncThreadDesktopToInput();
+        SendKeyVk(VK_LCONTROL, true);
+        SendKeyVk(VK_LSHIFT, true);
+        SendKeyVk(VK_ESCAPE, true);
+        SendKeyVk(VK_ESCAPE, false);
+        SendKeyVk(VK_LSHIFT, false);
+        SendKeyVk(VK_LCONTROL, false);
+        return true;
+    }
+
+    void HostSystemAgent::ResetOnDisconnect()
+    {
+        RestoreSoftwareSasPolicy();
+    }
+
+    namespace
+    {
+        SERVICE_STATUS_HANDLE g_SvcStatusHandle = nullptr;
+        HANDLE g_SvcStopEvent = nullptr;
+        HANDLE g_SvcSessionKickEvent = nullptr;
+
+        void ReportSvcStatus(DWORD state, DWORD exitCode = NO_ERROR, DWORD waitHint = 0,
+                             bool acceptSessionChange = false)
+        {
+            if (!g_SvcStatusHandle) return;
+            SERVICE_STATUS st{};
+            st.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+            st.dwCurrentState = state;
+            st.dwWin32ExitCode = exitCode;
+            st.dwWaitHint = waitHint;
+            st.dwControlsAccepted = (state == SERVICE_RUNNING)
+                                        ? (SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN |
+                                            (acceptSessionChange ? SERVICE_ACCEPT_SESSIONCHANGE : 0))
+                                        : 0;
+            SetServiceStatus(g_SvcStatusHandle, &st);
+        }
+
+        class SessionAgentSupervisor
+        {
+        public:
+            SessionAgentSupervisor()
+            {
+                m_Job = CreateJobObjectW(nullptr, nullptr);
+                if (m_Job)
+                {
+                    JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+                    jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                    SetInformationJobObject(m_Job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+                }
+            }
+
+            ~SessionAgentSupervisor()
+            {
+                StopAll();
+                if (m_Job)
+                {
+                    CloseHandle(m_Job);
+                    m_Job = nullptr;
+                }
+            }
+
+            bool EnsureAgentForSession(DWORD sessionId)
+            {
+                if (sessionId == 0 || sessionId == 0xFFFFFFFF)
+                {
+                    return false;
+                }
+
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                auto it = m_Agents.find(sessionId);
+                if (it != m_Agents.end())
+                {
+                    if (it->second.hProcess && WaitForSingleObject(it->second.hProcess, 0) == WAIT_TIMEOUT)
+                    {
+                        return true;
+                    }
+                    if (it->second.hProcess) CloseHandle(it->second.hProcess);
+                    if (it->second.hStopEvent) CloseHandle(it->second.hStopEvent);
+                    m_Agents.erase(it);
+                }
+
+                std::wstring stopName = GetInputAgentStopEventName(sessionId);
+                PSECURITY_DESCRIPTOR pSd = CreateSystemOnlySecurityDescriptor();
+                SECURITY_ATTRIBUTES sa{};
+                sa.nLength = sizeof(sa);
+                sa.lpSecurityDescriptor = pSd;
+                HANDLE hStop = CreateEventW(pSd ? &sa : nullptr, TRUE, FALSE, stopName.c_str());
+                if (pSd) LocalFree(pSd);
+                if (hStop)
+                {
+                    // Ensure any leftover instance from a previous service run isn't kept signaled.
+                    ResetEvent(hStop);
+                }
+
+                EnableProcessPrivilege(SE_TCB_NAME);
+                EnableProcessPrivilege(SE_ASSIGNPRIMARYTOKEN_NAME);
+                EnableProcessPrivilege(SE_INCREASE_QUOTA_NAME);
+
+                HANDLE selfToken = nullptr;
+                if (!OpenProcessToken(
+                    GetCurrentProcess(),
+                    TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT |
+                    TOKEN_ADJUST_SESSIONID,
+                    &selfToken))
+                {
+                    OSM_LOG_ERROR("OsmiumSvc OpenProcessToken failed (err=%lu)", GetLastError());
+                    if (hStop) CloseHandle(hStop);
+                    return false;
+                }
+
+                HANDLE dupToken = nullptr;
+                BOOL dupOk = DuplicateTokenEx(
+                    selfToken,
+                    MAXIMUM_ALLOWED,
+                    nullptr,
+                    SecurityIdentification,
+                    TokenPrimary,
+                    &dupToken);
+                CloseHandle(selfToken);
+                if (!dupOk || !dupToken)
+                {
+                    OSM_LOG_ERROR("OsmiumSvc DuplicateTokenEx failed (err=%lu)", GetLastError());
+                    if (hStop) CloseHandle(hStop);
+                    return false;
+                }
+
+                if (!SetTokenInformation(dupToken, TokenSessionId, &sessionId, sizeof(sessionId)))
+                {
+                    OSM_LOG_ERROR("OsmiumSvc SetTokenInformation(Session=%lu) failed (err=%lu)",
+                                  sessionId, GetLastError());
+                    CloseHandle(dupToken);
+                    if (hStop) CloseHandle(hStop);
+                    return false;
+                }
+
+                // Grant TokenUIAccess=1 so the SYSTEM input agent bypasses UIPI on UAC (consent.exe)
+                // and other High/System UIAccess windows on the Winlogon secure desktop!
+                DWORD uiAccess = 1;
+                const BOOL uiAccessSet = SetTokenInformation(dupToken, TokenUIAccess, &uiAccess, sizeof(uiAccess));
+                if (!uiAccessSet)
+                {
+                    OSM_LOG_WARN("OsmiumSvc SetTokenInformation(TokenUIAccess=1) failed (err=%lu)", GetLastError());
+                }
+
+                std::wstring exePath = GetCurrentExePath();
+                std::wstring exeDir = GetParentDir(exePath);
+                std::wstring cmdLine = L"\"" + exePath + L"\" --input-agent";
+                std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+                cmdBuf.push_back(L'\0');
+
+                STARTUPINFOW si{};
+                si.cb = sizeof(si);
+                wchar_t desktop[] = L"winsta0\\default";
+                si.lpDesktop = desktop;
+
+                PROCESS_INFORMATION pi{};
+                BOOL created = CreateProcessAsUserW(
+                    dupToken,
+                    exePath.c_str(),
+                    cmdBuf.data(),
+                    nullptr,
+                    nullptr,
+                    FALSE,
+                    CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS,
+                    nullptr,
+                    exeDir.empty() ? nullptr : exeDir.c_str(),
+                    &si,
+                    &pi);
+                DWORD createErr = created ? 0 : GetLastError();
+                if (!created && uiAccessSet)
+                {
+                    OSM_LOG_WARN("OsmiumSvc CreateProcessAsUserW with UIAccess=1 failed (err=%lu), retrying with UIAccess=0",
+                                 createErr);
+                    DWORD zeroUi = 0;
+                    SetTokenInformation(dupToken, TokenUIAccess, &zeroUi, sizeof(zeroUi));
+                    created = CreateProcessAsUserW(
+                        dupToken,
+                        exePath.c_str(),
+                        cmdBuf.data(),
+                        nullptr,
+                        nullptr,
+                        FALSE,
+                        CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS,
+                        nullptr,
+                        exeDir.empty() ? nullptr : exeDir.c_str(),
+                        &si,
+                        &pi);
+                    createErr = created ? 0 : GetLastError();
+                }
+                CloseHandle(dupToken);
+
+                if (!created)
+                {
+                    OSM_LOG_WARN("OsmiumSvc CreateProcessAsUserW(--input-agent, session=%lu) failed (err=%lu)",
+                                 sessionId, createErr);
+                    if (hStop) CloseHandle(hStop);
+                    return false;
+                }
+
+                if (m_Job)
+                {
+                    AssignProcessToJobObject(m_Job, pi.hProcess);
+                }
+                CloseHandle(pi.hThread);
+
+                AgentEntry entry{};
+                entry.hProcess = pi.hProcess;
+                entry.hStopEvent = hStop;
+                m_Agents[sessionId] = entry;
+
+                OSM_LOG_INFO("OsmiumSvc launched SYSTEM input agent pid=%lu in session=%lu",
+                             pi.dwProcessId, sessionId);
+                return true;
+            }
+
+            bool WaitPipeReady(DWORD sessionId, DWORD timeoutMs)
+            {
+                std::wstring pipeName = HostSystemAgent::GetInputAgentPipeName(sessionId);
+                const uint64_t deadline = NowMillis() + timeoutMs;
+                while (NowMillis() <= deadline)
+                {
+                    if (WaitNamedPipeW(pipeName.c_str(), 100))
+                    {
+                        return true;
+                    }
+                    DWORD err = GetLastError();
+                    if (err == ERROR_SEM_TIMEOUT)
+                    {
+                        return true;
+                    }
+                    Sleep(50);
+                }
+                return false;
+            }
+
+            void StopAll()
+            {
+                std::vector<HANDLE> procs;
+                {
+                    std::lock_guard<std::mutex> lock(m_Mutex);
+                    for (auto& kv : m_Agents)
+                    {
+                        if (kv.second.hStopEvent) SetEvent(kv.second.hStopEvent);
+                        if (kv.second.hProcess) procs.push_back(kv.second.hProcess);
+                    }
+                }
+
+                if (!procs.empty())
+                {
+                    DWORD count = static_cast<DWORD>(std::min<size_t>(procs.size(), MAXIMUM_WAIT_OBJECTS));
+                    WaitForMultipleObjects(count, procs.data(), TRUE, 2000);
+                }
+
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                for (auto& kv : m_Agents)
+                {
+                    if (kv.second.hProcess)
+                    {
+                        if (WaitForSingleObject(kv.second.hProcess, 0) == WAIT_TIMEOUT)
+                        {
+                            TerminateProcess(kv.second.hProcess, 0);
+                        }
+                        CloseHandle(kv.second.hProcess);
+                    }
+                    if (kv.second.hStopEvent)
+                    {
+                        CloseHandle(kv.second.hStopEvent);
+                    }
+                }
+                m_Agents.clear();
+            }
+
+        private:
+            struct AgentEntry
+            {
+                HANDLE hProcess = nullptr;
+                HANDLE hStopEvent = nullptr;
+            };
+
+            HANDLE m_Job = nullptr;
+            std::mutex m_Mutex;
+            std::unordered_map<DWORD, AgentEntry> m_Agents;
+        };
+
+        VOID WINAPI OneShotSasCtrlHandler(DWORD ctrl)
+        {
+            if (ctrl == SERVICE_CONTROL_STOP || ctrl == SERVICE_CONTROL_SHUTDOWN)
+            {
+                ReportSvcStatus(SERVICE_STOPPED);
+            }
+        }
+
+        VOID WINAPI OneShotSasServiceMain(DWORD, LPWSTR*)
+        {
+            g_SvcStatusHandle = RegisterServiceCtrlHandlerW(kOneShotSvcName, OneShotSasCtrlHandler);
+            ReportSvcStatus(SERVICE_RUNNING);
+
+            EnsureSoftwareSasPolicyForService();
+            if (auto fn = ResolveSendSas())
+            {
+                fn(FALSE);
+            }
+
+            ReportSvcStatus(SERVICE_STOPPED);
+        }
+
+        DWORD WINAPI SystemSvcCtrlHandlerEx(DWORD ctrl, DWORD eventType, LPVOID, LPVOID)
+        {
+            if (ctrl == SERVICE_CONTROL_STOP || ctrl == SERVICE_CONTROL_SHUTDOWN)
+            {
+                ReportSvcStatus(SERVICE_STOP_PENDING, NO_ERROR, 3000);
+                if (g_SvcStopEvent) SetEvent(g_SvcStopEvent);
+                return NO_ERROR;
+            }
+            if (ctrl == SERVICE_CONTROL_SESSIONCHANGE)
+            {
+                if (eventType == WTS_CONSOLE_CONNECT ||
+                    eventType == WTS_REMOTE_CONNECT ||
+                    eventType == WTS_SESSION_LOGON ||
+                    eventType == WTS_SESSION_UNLOCK)
+                {
+                    if (g_SvcSessionKickEvent) SetEvent(g_SvcSessionKickEvent);
+                }
+                return NO_ERROR;
+            }
+            if (ctrl == SERVICE_CONTROL_INTERROGATE)
+            {
+                return NO_ERROR;
+            }
+            return ERROR_CALL_NOT_IMPLEMENTED;
+        }
+
+        class VddLeaseManager
+        {
+        public:
+            VddLeaseManager()
+            {
+                m_ChangedEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            }
+
+            ~VddLeaseManager()
+            {
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                for (auto& kv : m_Leases)
+                {
+                    if (kv.second.hProc) CloseHandle(kv.second.hProc);
+                }
+                m_Leases.clear();
+                if (m_ChangedEvent)
+                {
+                    CloseHandle(m_ChangedEvent);
+                    m_ChangedEvent = nullptr;
+                }
+            }
+
+            HANDLE ChangedEvent() const { return m_ChangedEvent; }
+
+            void AcquireLease(DWORD pid, DWORD sessionId)
+            {
+                if (pid == 0) return;
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                auto it = m_Leases.find(pid);
+                if (it != m_Leases.end())
+                {
+                    if (sessionId != 0) it->second.sessionId = sessionId;
+                    return;
+                }
+                HANDLE hProc = OpenProcess(SYNCHRONIZE, FALSE, pid);
+                if (!hProc)
+                {
+                    OSM_LOG_WARN("OsmiumSvc VddLeaseManager OpenProcess(pid=%lu) failed (err=%lu)", pid, GetLastError());
+                    return;
+                }
+                m_Leases[pid] = LeaseEntry{hProc, sessionId};
+                if (m_ChangedEvent) SetEvent(m_ChangedEvent);
+                OSM_LOG_INFO("OsmiumSvc acquired VDD watchdog lease for pid=%lu (session=%lu, total=%zu)",
+                             pid, sessionId, m_Leases.size());
+            }
+
+            void ReleaseLease(DWORD pid)
+            {
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                auto it = m_Leases.find(pid);
+                if (it != m_Leases.end())
+                {
+                    if (it->second.hProc) CloseHandle(it->second.hProc);
+                    m_Leases.erase(it);
+                    if (m_ChangedEvent) SetEvent(m_ChangedEvent);
+                    OSM_LOG_INFO("OsmiumSvc released VDD watchdog lease for pid=%lu (remaining=%zu)",
+                                 pid, m_Leases.size());
+                }
+            }
+
+            bool PruneDeadLeases(std::vector<DWORD>& outDeadPids, DWORD& outLastSessionId)
+            {
+                outDeadPids.clear();
+                outLastSessionId = 0;
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                for (auto it = m_Leases.begin(); it != m_Leases.end();)
+                {
+                    if (!it->second.hProc || WaitForSingleObject(it->second.hProc, 0) == WAIT_OBJECT_0)
+                    {
+                        outDeadPids.push_back(it->first);
+                        if (it->second.sessionId != 0) outLastSessionId = it->second.sessionId;
+                        if (it->second.hProc) CloseHandle(it->second.hProc);
+                        it = m_Leases.erase(it);
+                    }
+                    else
+                    {
+                        ++it;
+                    }
+                }
+                return m_Leases.empty();
+            }
+
+            bool HasAnyLiveLease()
+            {
+                std::vector<DWORD> dead;
+                DWORD lastSid = 0;
+                return !PruneDeadLeases(dead, lastSid);
+            }
+
+            void FillWaitHandles(HANDLE stopEvent, std::vector<HANDLE>& outHandles)
+            {
+                outHandles.clear();
+                if (stopEvent) outHandles.push_back(stopEvent);
+                if (m_ChangedEvent) outHandles.push_back(m_ChangedEvent);
+                std::lock_guard<std::mutex> lock(m_Mutex);
+                for (const auto& kv : m_Leases)
+                {
+                    if (kv.second.hProc && outHandles.size() < MAXIMUM_WAIT_OBJECTS)
+                    {
+                        outHandles.push_back(kv.second.hProc);
+                    }
+                }
+            }
+
+        private:
+            struct LeaseEntry
+            {
+                HANDLE hProc = nullptr;
+                DWORD sessionId = 0;
+            };
+
+            std::mutex m_Mutex;
+            std::unordered_map<DWORD, LeaseEntry> m_Leases;
+            HANDLE m_ChangedEvent = nullptr;
+        };
+
+        void EnsureVddDirectoryAcl()
+        {
+            // Ensure WUDFHost (NT AUTHORITY\LOCAL SERVICE) can always read C:\ProgramData\Osmium\vdd\vdd_settings.xml
+            // and both user-mode Osmium.exe and SYSTEM agents can read/write active_topology_snapshot.json.
+            wchar_t commonAppData[MAX_PATH]{};
+            if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, commonAppData)) &&
+                commonAppData[0] != L'\0')
+            {
+                std::wstring vddDir = std::wstring(commonAppData) + L"\\Osmium\\vdd";
+                CreateDirectoryW((std::wstring(commonAppData) + L"\\Osmium").c_str(), nullptr);
+                CreateDirectoryW(vddDir.c_str(), nullptr);
+                PSECURITY_DESCRIPTOR pVddSd = nullptr;
+                if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        L"D:(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;LS)(A;OICI;GRGWSDWD;;;AU)(A;OICI;GR;;;BU)(A;OICI;GR;;;WD)",
+                        SDDL_REVISION_1, &pVddSd, nullptr))
+                {
+                    PACL pDacl = nullptr;
+                    BOOL daclPresent = FALSE, daclDefaulted = FALSE;
+                    if (GetSecurityDescriptorDacl(pVddSd, &daclPresent, &pDacl, &daclDefaulted) &&
+                        daclPresent && pDacl)
+                    {
+                        SetNamedSecurityInfoW(
+                            const_cast<LPWSTR>(vddDir.c_str()),
+                            SE_FILE_OBJECT,
+                            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                            nullptr, nullptr, pDacl, nullptr);
+                    }
+                    LocalFree(pVddSd);
+                }
+            }
+        }
+
+        bool TriggerSessionDisplayRestore(SessionAgentSupervisor& supervisor, DWORD sessionId)
+        {
+            DWORD targetSid = (sessionId != 0 && sessionId != 0xFFFFFFFF) ? sessionId : WTSGetActiveConsoleSessionId();
+            if (targetSid == 0 || targetSid == 0xFFFFFFFF) return false;
+            if (!supervisor.EnsureAgentForSession(targetSid)) return false;
+            if (!supervisor.WaitPipeReady(targetSid, 2000)) return false;
+
+            std::wstring pipeName = HostSystemAgent::GetInputAgentPipeName(targetSid);
+            HANDLE hPipe = CreateFileW(pipeName.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                       OPEN_EXISTING, 0, nullptr);
+            if (hPipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY)
+            {
+                if (WaitNamedPipeW(pipeName.c_str(), 1500))
+                {
+                    hPipe = CreateFileW(pipeName.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                        OPEN_EXISTING, 0, nullptr);
+                }
+            }
+            if (hPipe == INVALID_HANDLE_VALUE) return false;
+
+            DWORD mode = PIPE_READMODE_MESSAGE;
+            SetNamedPipeHandleState(hPipe, &mode, nullptr, nullptr);
+
+            AgentInputMsgHeader hdr{};
+            hdr.magic = kAgentInputMagic;
+            hdr.op = static_cast<uint8_t>(AgentInputOp::RestoreDisplayTopology);
+            hdr.payloadLen = 0;
+
+            DWORD written = 0;
+            BOOL ok = WriteFile(hPipe, &hdr, sizeof(hdr), &written, nullptr);
+            char reply[16]{};
+            DWORD rd = 0;
+            if (ok)
+            {
+                ok = ReadFile(hPipe, reply, sizeof(reply) - 1, &rd, nullptr);
+            }
+            CloseHandle(hPipe);
+            return ok && rd >= 2 && strncmp(reply, "OK", 2) == 0;
+        }
+
+        VOID WINAPI SystemSvcMain(DWORD, LPWSTR*)
+        {
+            g_SvcStatusHandle = RegisterServiceCtrlHandlerExW(kServiceName, SystemSvcCtrlHandlerEx, nullptr);
+            g_SvcStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            g_SvcSessionKickEvent = CreateEventW(nullptr, FALSE, TRUE, nullptr);
+            ReportSvcStatus(SERVICE_RUNNING, NO_ERROR, 0, true);
+
+            SessionAgentSupervisor supervisor;
+            VddLeaseManager vddLeases;
+            std::mutex vddPnpMutex;
+
+            auto disableIdleMttVddLocked = [&](const char* reason)
+            {
+                std::lock_guard<std::mutex> pnpLock(vddPnpMutex);
+                if (vddLeases.HasAnyLiveLease()) return;
+                bool running = false;
+                if (DriverSetupHelper::IsDeviceInstalled(L"Root\\MttVDD", &running) && running)
+                {
+                    bool disOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", false);
+                    OSM_LOG_WARN("OsmiumSvc (%s): physically unplugged idle Root\\MttVDD (ok=%d)",
+                                 reason, disOk ? 1 : 0);
+                }
+            };
+
+            std::thread monitorThread([&]()
+            {
+                HANDLE waitHandles[2] = {g_SvcStopEvent, g_SvcSessionKickEvent};
+                while (WaitForSingleObject(g_SvcStopEvent, 0) == WAIT_TIMEOUT)
+                {
+                    DWORD activeSid = WTSGetActiveConsoleSessionId();
+                    if (activeSid != 0 && activeSid != 0xFFFFFFFF)
+                    {
+                        supervisor.EnsureAgentForSession(activeSid);
+                        // If no Osmium.exe holds a VDD lease and an interrupted recovery journal remains
+                        // (e.g. force-kill happened while PC was locked or before login), complete recovery now.
+                        if (!vddLeases.HasAnyLiveLease() && VirtualDisplayManager::HasRecoveryJournal())
+                        {
+                            disableIdleMttVddLocked("journal-recovery");
+                            Sleep(250);
+                            TriggerSessionDisplayRestore(supervisor, activeSid);
+                        }
+                    }
+                    DWORD w = WaitForMultipleObjects(2, waitHandles, FALSE, 1500);
+                    if (w == WAIT_OBJECT_0)
+                    {
+                        break;
+                    }
+                }
+            });
+
+            std::thread vddWatchdogThread([&]()
+            {
+                // Startup / reboot hygiene: never allow an orphaned Root\MttVDD to linger plugged in
+                // when OsmiumSvc starts with zero active host leases.
+                if (WaitForSingleObject(g_SvcStopEvent, 400) == WAIT_TIMEOUT)
+                {
+                    disableIdleMttVddLocked("service-startup");
+                    if (!vddLeases.HasAnyLiveLease() && VirtualDisplayManager::HasRecoveryJournal())
+                    {
+                        Sleep(300);
+                        TriggerSessionDisplayRestore(supervisor, WTSGetActiveConsoleSessionId());
+                    }
+                }
+
+                std::vector<HANDLE> waitHandles;
+                while (WaitForSingleObject(g_SvcStopEvent, 0) == WAIT_TIMEOUT)
+                {
+                    vddLeases.FillWaitHandles(g_SvcStopEvent, waitHandles);
+                    DWORD w = WaitForMultipleObjects(
+                        static_cast<DWORD>(waitHandles.size()),
+                        waitHandles.data(),
+                        FALSE,
+                        INFINITE);
+                    if (w == WAIT_OBJECT_0 || w == WAIT_FAILED)
+                    {
+                        break;
+                    }
+
+                    std::vector<DWORD> deadPids;
+                    DWORD lastSid = 0;
+                    const bool nowEmpty = vddLeases.PruneDeadLeases(deadPids, lastSid);
+                    if (!deadPids.empty() && nowEmpty)
+                    {
+                        OSM_LOG_WARN("OsmiumSvc detected unexpected exit/force-kill of VDD lease holder (pid=%lu); unplugging Root\\MttVDD",
+                                     deadPids.front());
+                        disableIdleMttVddLocked("lease-holder-exited");
+                        Sleep(350);
+                        TriggerSessionDisplayRestore(supervisor, lastSid);
+                    }
+                }
+            });
+
+            PSECURITY_DESCRIPTOR pSd = CreatePipeSecurityDescriptor();
+            SECURITY_ATTRIBUTES sa{};
+            sa.nLength = sizeof(sa);
+            sa.lpSecurityDescriptor = pSd;
+
+            while (WaitForSingleObject(g_SvcStopEvent, 0) == WAIT_TIMEOUT)
+            {
+                HANDLE pipe = CreateNamedPipeW(
+                    kSysPipeName,
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                    8, 1024, 1024, 0, pSd ? &sa : nullptr);
+                if (pipe == INVALID_HANDLE_VALUE)
+                {
+                    if (WaitForSingleObject(g_SvcStopEvent, 250) == WAIT_OBJECT_0) break;
+                    continue;
+                }
+
+                if (!WaitConnectNamedPipe(pipe, g_SvcStopEvent))
+                {
+                    CloseHandle(pipe);
+                    if (WaitForSingleObject(g_SvcStopEvent, 0) == WAIT_OBJECT_0) break;
+                    continue;
+                }
+
+                DWORD clientSid = 0;
+                DWORD clientPid = 0;
+                if (!IsAuthorizedPipeClient(pipe, &clientSid, &clientPid))
+                {
+                    OSM_LOG_WARN("OsmiumSvc rejected unauthorized client on control pipe (pid=%lu)", clientPid);
+                    DisconnectNamedPipe(pipe);
+                    CloseHandle(pipe);
+                    continue;
+                }
+
+                char buf[512]{};
+                DWORD rd = 0;
+                if (ReadPipeWithStop(pipe, buf, sizeof(buf) - 1, &rd, g_SvcStopEvent, 2000) && rd > 0)
+                {
+                    std::string cmd(buf, rd);
+                    bool ok = false;
+                    if (cmd == "PING")
+                    {
+                        ok = true;
+                    }
+                    else if (cmd == "SAS")
+                    {
+                        EnsureSoftwareSasPolicyForService();
+                        if (auto fn = ResolveSendSas())
+                        {
+                            fn(FALSE);
+                            ok = true;
+                        }
+                    }
+                    else if (cmd == "ENSURE_INPUT_AGENT")
+                    {
+                        DWORD targetSid = (clientSid != 0) ? clientSid : WTSGetActiveConsoleSessionId();
+                        if (targetSid != 0 && targetSid != 0xFFFFFFFF && supervisor.EnsureAgentForSession(targetSid))
+                        {
+                            ok = supervisor.WaitPipeReady(targetSid, 2000);
+                        }
+                    }
+                    else if (cmd == "ENABLE_VDD")
+                    {
+                        EnsureVddDirectoryAcl();
+                        std::lock_guard<std::mutex> pnpLock(vddPnpMutex);
+                        vddLeases.AcquireLease(clientPid, clientSid);
+                        bool running = false;
+                        if (DriverSetupHelper::IsDeviceInstalled(L"Root\\MttVDD", &running))
+                        {
+                            ok = running ? true : DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", true);
+                        }
+                        OSM_LOG_INFO("OsmiumSvc ENABLE_VDD completed (pid=%lu, wasRunning=%d, ok=%d)",
+                                     clientPid, running ? 1 : 0, ok ? 1 : 0);
+                    }
+                    else if (cmd == "DISABLE_VDD")
+                    {
+                        std::lock_guard<std::mutex> pnpLock(vddPnpMutex);
+                        vddLeases.ReleaseLease(clientPid);
+                        if (!vddLeases.HasAnyLiveLease())
+                        {
+                            bool running = false;
+                            if (DriverSetupHelper::IsDeviceInstalled(L"Root\\MttVDD", &running) && running)
+                            {
+                                ok = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", false);
+                            }
+                            else
+                            {
+                                ok = true;
+                            }
+                        }
+                        else
+                        {
+                            ok = true;
+                        }
+                        OSM_LOG_INFO("OsmiumSvc DISABLE_VDD completed (pid=%lu, ok=%d)",
+                                     clientPid, ok ? 1 : 0);
+                    }
+                    else if (cmd == "RESTART_VDD")
+                    {
+                        EnsureVddDirectoryAcl();
+                        std::lock_guard<std::mutex> pnpLock(vddPnpMutex);
+                        vddLeases.AcquireLease(clientPid, clientSid);
+
+                        // Clean PnP disable+enable of Root\MttVDD reloads vdd_settings.xml and recovers from any
+                        // prior UMDF offline state WITHOUT calling MttVDD's crashing RELOAD_DRIVER pipe handler.
+                        bool disOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", false);
+                        Sleep(350);
+                        bool enOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", true);
+                        ok = enOk;
+                        OSM_LOG_INFO("OsmiumSvc RESTART_VDD completed (pid=%lu, disable=%d, enable=%d)",
+                                     clientPid, disOk ? 1 : 0, enOk ? 1 : 0);
+                    }
+                    else if (cmd == "ENSURE_WEBCLIENT")
+                    {
+                        // Raise WebClient file size limit to 4GB (default 50MB blocks large files on remote USB drives)
+                        HKEY hWcKey = nullptr;
+                        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                                          L"SYSTEM\\CurrentControlSet\\Services\\WebClient\\Parameters",
+                                          0, KEY_QUERY_VALUE | KEY_SET_VALUE, &hWcKey) == ERROR_SUCCESS)
+                        {
+                            DWORD curLimit = 0, cb = sizeof(curLimit), type = 0;
+                            if (RegQueryValueExW(hWcKey, L"FileSizeLimitInBytes", nullptr, &type,
+                                                 reinterpret_cast<BYTE*>(&curLimit), &cb) != ERROR_SUCCESS ||
+                                type != REG_DWORD || curLimit < 0x80000000u)
+                            {
+                                DWORD maxLimit = 0xFFFFFFFFu;
+                                RegSetValueExW(hWcKey, L"FileSizeLimitInBytes", 0, REG_DWORD,
+                                               reinterpret_cast<const BYTE*>(&maxLimit), sizeof(maxLimit));
+                            }
+                            RegCloseKey(hWcKey);
+                        }
+
+                        SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+                        if (scm)
+                        {
+                            SC_HANDLE wcSvc = OpenServiceW(
+                                scm, L"WebClient", SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG | SERVICE_START);
+                            if (wcSvc)
+                            {
+                                DWORD needed = 0;
+                                QueryServiceConfigW(wcSvc, nullptr, 0, &needed);
+                                if (needed > 0)
+                                {
+                                    std::vector<uint8_t> cfgBuf(needed);
+                                    auto* cfg = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(cfgBuf.data());
+                                    if (QueryServiceConfigW(wcSvc, cfg, needed, &needed) &&
+                                        cfg->dwStartType == SERVICE_DISABLED)
+                                    {
+                                        ChangeServiceConfigW(wcSvc, SERVICE_NO_CHANGE, SERVICE_DEMAND_START,
+                                                             SERVICE_NO_CHANGE, nullptr, nullptr, nullptr,
+                                                             nullptr, nullptr, nullptr, nullptr);
+                                    }
+                                }
+
+                                SERVICE_STATUS_PROCESS ssp{};
+                                DWORD cbNeeded = 0;
+                                if (QueryServiceStatusEx(wcSvc, SC_STATUS_PROCESS_INFO,
+                                                         reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &cbNeeded))
+                                {
+                                    if (ssp.dwCurrentState == SERVICE_RUNNING)
+                                    {
+                                        ok = true;
+                                    }
+                                    else
+                                    {
+                                        if (ssp.dwCurrentState == SERVICE_STOPPED)
+                                        {
+                                            StartServiceW(wcSvc, 0, nullptr);
+                                        }
+                                        const uint64_t dl = NowMillis() + 5000ULL;
+                                        while (NowMillis() < dl)
+                                        {
+                                            Sleep(120);
+                                            if (QueryServiceStatusEx(wcSvc, SC_STATUS_PROCESS_INFO,
+                                                                     reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &cbNeeded) &&
+                                                ssp.dwCurrentState == SERVICE_RUNNING)
+                                            {
+                                                ok = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                CloseServiceHandle(wcSvc);
+                            }
+                            CloseServiceHandle(scm);
+                        }
+                        OSM_LOG_INFO("OsmiumSvc ENSURE_WEBCLIENT completed (ok=%d)", ok ? 1 : 0);
+                    }
+                    SecureZeroMemory(cmd.data(), cmd.size());
+                    const char* rep = ok ? "OK" : "ERR";
+                    WritePipeWithTimeout(pipe, rep, static_cast<DWORD>(strlen(rep)), 2000);
+                }
+
+                DisconnectNamedPipe(pipe);
+                CloseHandle(pipe);
+            }
+
+            if (vddWatchdogThread.joinable())
+            {
+                vddWatchdogThread.join();
+            }
+            if (monitorThread.joinable())
+            {
+                monitorThread.join();
+            }
+            {
+                // Service stopping/system shutting down: ensure Root\MttVDD is parked disabled.
+                std::lock_guard<std::mutex> pnpLock(vddPnpMutex);
+                bool running = false;
+                if (DriverSetupHelper::IsDeviceInstalled(L"Root\\MttVDD", &running) && running)
+                {
+                    DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", false);
+                }
+            }
+            supervisor.StopAll();
+
+            if (pSd) LocalFree(pSd);
+            if (g_SvcSessionKickEvent)
+            {
+                CloseHandle(g_SvcSessionKickEvent);
+                g_SvcSessionKickEvent = nullptr;
+            }
+            if (g_SvcStopEvent)
+            {
+                CloseHandle(g_SvcStopEvent);
+                g_SvcStopEvent = nullptr;
+            }
+            ReportSvcStatus(SERVICE_STOPPED);
+        }
+
+        struct InputAgentWorker
+        {
+            std::thread th;
+            std::atomic<bool> done{false};
+        };
+
+        void ServeInputAgentClient(HANDLE pipe, HANDLE stopEvent, std::atomic<bool>* doneFlag)
+        {
+            // Dedicated non-COM thread with no windows/hooks so SetThreadDesktop can freely switch
+            // between Default and Winlogon (UAC / Lock Screen) desktops.
+            HostInputInjector injector(/*allowAgentForwarding=*/false);
+            std::vector<uint8_t> msgBuf(sizeof(AgentInputMsgHeader) + 65536);
+
+            while (WaitForSingleObject(stopEvent, 0) == WAIT_TIMEOUT)
+            {
+                DWORD bytesRead = 0;
+                if (!ReadPipeWithStop(pipe, msgBuf.data(), static_cast<DWORD>(msgBuf.size()), &bytesRead, stopEvent))
+                {
+                    break;
+                }
+                if (bytesRead < sizeof(AgentInputMsgHeader))
+                {
+                    continue;
+                }
+
+                const auto* hdr = reinterpret_cast<const AgentInputMsgHeader*>(msgBuf.data());
+                if (hdr->magic != kAgentInputMagic ||
+                    hdr->payloadLen > 65536 ||
+                    bytesRead != sizeof(AgentInputMsgHeader) + hdr->payloadLen)
+                {
+                    continue;
+                }
+
+                const uint8_t* payload = msgBuf.data() + sizeof(AgentInputMsgHeader);
+                switch (static_cast<AgentInputOp>(hdr->op))
+                {
+                case AgentInputOp::Ping:
+                    WritePipeWithTimeout(pipe, "OK", 2, 1000);
+                    break;
+                case AgentInputOp::SetDisplayRect:
+                    if (hdr->payloadLen == sizeof(RECT))
+                    {
+                        RECT rect{};
+                        memcpy(&rect, payload, sizeof(RECT));
+                        injector.SetTargetDisplayRect(rect);
+                    }
+                    break;
+                case AgentInputOp::InjectPacket:
+                    if (hdr->payloadLen >= sizeof(proto::AppPacketHeader))
+                    {
+                        injector.InjectPacket(payload, hdr->payloadLen);
+                    }
+                    break;
+                case AgentInputOp::ReleaseAllInputs:
+                    injector.ReleaseAllInputs();
+                    break;
+                case AgentInputOp::SetConfineRelative:
+                    if (hdr->payloadLen == sizeof(uint8_t))
+                    {
+                        injector.SetConfineRelativeToTargetRect(payload[0] != 0);
+                    }
+                    break;
+                case AgentInputOp::RestoreDisplayTopology:
+                    {
+                        HostSystemAgent::SyncThreadDesktopToInput(nullptr, true);
+                        bool restored = VirtualDisplayManager::RestoreFromJournalInSession();
+                        const char* rep = restored ? "OK" : "ERR";
+                        WritePipeWithTimeout(pipe, rep, static_cast<DWORD>(strlen(rep)), 2000);
+                    }
+                    break;
+                default:
+                    break;
+                }
+            }
+
+            injector.ReleaseAllInputs();
+            DisconnectNamedPipe(pipe);
+            CloseHandle(pipe);
+            if (doneFlag) doneFlag->store(true);
+        }
+    }
+
+    std::wstring HostSystemAgent::GetInputAgentPipeName(DWORD sessionId)
+    {
+        return L"\\\\.\\pipe\\OsmiumInputAgentPipe_" + std::to_wstring(sessionId);
+    }
+
+    bool HostSystemAgent::RequestServiceEnsureInputAgent(DWORD timeoutMs)
+    {
+        HANDLE hPipe = CreateFileW(kSysPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hPipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY)
+        {
+            if (WaitNamedPipeW(kSysPipeName, timeoutMs))
+            {
+                hPipe = CreateFileW(kSysPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            }
+        }
+        if (hPipe == INVALID_HANDLE_VALUE)
+        {
+            return false;
+        }
+
+        DWORD mode = PIPE_READMODE_MESSAGE;
+        SetNamedPipeHandleState(hPipe, &mode, nullptr, nullptr);
+
+        static constexpr char kCmd[] = "ENSURE_INPUT_AGENT";
+        DWORD written = 0;
+        BOOL ok = WriteFile(hPipe, kCmd, static_cast<DWORD>(sizeof(kCmd) - 1), &written, nullptr);
+        char reply[32]{};
+        DWORD rd = 0;
+        if (ok)
+        {
+            ok = ReadFile(hPipe, reply, sizeof(reply) - 1, &rd, nullptr);
+        }
+        CloseHandle(hPipe);
+        return ok && rd >= 2 && strncmp(reply, "OK", 2) == 0;
+    }
+
+    bool HostSystemAgent::RequestServiceRestartVirtualDisplay(DWORD timeoutMs)
+    {
+        HANDLE hPipe = CreateFileW(kSysPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hPipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY)
+        {
+            if (WaitNamedPipeW(kSysPipeName, std::min<DWORD>(timeoutMs, 2000)))
+            {
+                hPipe = CreateFileW(kSysPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            }
+        }
+        if (hPipe == INVALID_HANDLE_VALUE)
+        {
+            return false;
+        }
+
+        const char cmd[] = "RESTART_VDD";
+        DWORD written = 0;
+        BOOL ok = WriteFile(hPipe, cmd, static_cast<DWORD>(sizeof(cmd) - 1), &written, nullptr);
+        char reply[32]{};
+        DWORD rd = 0;
+        if (ok)
+        {
+            ReadFile(hPipe, reply, sizeof(reply) - 1, &rd, nullptr);
+        }
+        CloseHandle(hPipe);
+        return ok && rd >= 2 && strncmp(reply, "OK", 2) == 0;
+    }
+
+    bool HostSystemAgent::EnsureWebClientServiceRunning(DWORD timeoutMs)
+    {
+        // 1. Fast check: is WebClient already running?
+        SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+        if (scm)
+        {
+            SC_HANDLE svc = OpenServiceW(scm, L"WebClient", SERVICE_QUERY_STATUS);
+            if (svc)
+            {
+                SERVICE_STATUS_PROCESS ssp{};
+                DWORD cb = 0;
+                const bool running =
+                    QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &cb) &&
+                    ssp.dwCurrentState == SERVICE_RUNNING;
+                CloseServiceHandle(svc);
+                if (running)
+                {
+                    CloseServiceHandle(scm);
+                    return true;
+                }
+            }
+            CloseServiceHandle(scm);
+        }
+
+        // 2. Ask OsmiumSvc (SYSTEM) to enable & start WebClient cleanly with zero UAC prompt
+        HANDLE hPipe = CreateFileW(kSysPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (hPipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY)
+        {
+            if (WaitNamedPipeW(kSysPipeName, std::min<DWORD>(timeoutMs, 2000)))
+            {
+                hPipe = CreateFileW(kSysPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            }
+        }
+        if (hPipe != INVALID_HANDLE_VALUE)
+        {
+            const char cmd[] = "ENSURE_WEBCLIENT";
+            DWORD written = 0;
+            BOOL ok = WriteFile(hPipe, cmd, static_cast<DWORD>(sizeof(cmd) - 1), &written, nullptr);
+            char reply[32]{};
+            DWORD rd = 0;
+            if (ok)
+            {
+                ReadFile(hPipe, reply, sizeof(reply) - 1, &rd, nullptr);
+            }
+            CloseHandle(hPipe);
+            if (ok && rd >= 2 && strncmp(reply, "OK", 2) == 0)
+            {
+                return true;
+            }
+        }
+
+        // 3. Direct SCM start fallback (succeeds if current process is elevated)
+        scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+        if (!scm) return false;
+        bool started = false;
+        SC_HANDLE svc = OpenServiceW(scm, L"WebClient", SERVICE_QUERY_STATUS | SERVICE_START);
+        if (svc)
+        {
+            StartServiceW(svc, 0, nullptr);
+            const uint64_t dl = NowMillis() + static_cast<uint64_t>(std::max<DWORD>(1000, timeoutMs));
+            while (NowMillis() < dl)
+            {
+                SERVICE_STATUS_PROCESS ssp{};
+                DWORD cb = 0;
+                if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp), sizeof(ssp), &cb) &&
+                    ssp.dwCurrentState == SERVICE_RUNNING)
+                {
+                    started = true;
+                    break;
+                }
+                Sleep(120);
+            }
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(scm);
+        return started;
+    }
+
+    int HostSystemAgent::RunInputAgentMain()
+    {
+        SetPerMonitorV2DpiAwareness();
+
+        DWORD mySid = 0;
+        if (!ProcessIdToSessionId(GetCurrentProcessId(), &mySid))
+        {
+            return static_cast<int>(GetLastError());
+        }
+
+        PSECURITY_DESCRIPTOR pStopSd = CreateSystemOnlySecurityDescriptor();
+        SECURITY_ATTRIBUTES stopSa{};
+        stopSa.nLength = sizeof(stopSa);
+        stopSa.lpSecurityDescriptor = pStopSd;
+        std::wstring stopName = GetInputAgentStopEventName(mySid);
+        HANDLE stopEvent = CreateEventW(pStopSd ? &stopSa : nullptr, TRUE, FALSE, stopName.c_str());
+        if (pStopSd) LocalFree(pStopSd);
+        if (!stopEvent)
+        {
+            return static_cast<int>(GetLastError());
+        }
+
+        PSECURITY_DESCRIPTOR pPipeSd = CreatePipeSecurityDescriptor();
+        SECURITY_ATTRIBUTES pipeSa{};
+        pipeSa.nLength = sizeof(pipeSa);
+        pipeSa.lpSecurityDescriptor = pPipeSd;
+
+        std::wstring pipeName = GetInputAgentPipeName(mySid);
+        std::vector<std::unique_ptr<InputAgentWorker>> workers;
+
+        auto pruneFinishedWorkers = [&]()
+        {
+            for (auto it = workers.begin(); it != workers.end();)
+            {
+                if ((*it)->done.load())
+                {
+                    if ((*it)->th.joinable()) (*it)->th.join();
+                    it = workers.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+        };
+
+        OSM_LOG_INFO("Osmium SYSTEM input agent listening on session=%lu", mySid);
+
+        // Capture runs on its own thread so secure-desktop GDI work never delays pipe workers.
+        std::thread secureCaptureThread([stopEvent]()
+        {
+            SecureDesktopCapturePublisher publisher;
+            publisher.Run(stopEvent);
+        });
+
+        while (WaitForSingleObject(stopEvent, 0) == WAIT_TIMEOUT)
+        {
+            pruneFinishedWorkers();
+
+            HANDLE pipe = CreateNamedPipeW(
+                pipeName.c_str(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES,
+                65536,
+                65536,
+                0,
+                pPipeSd ? &pipeSa : nullptr);
+            if (pipe == INVALID_HANDLE_VALUE)
+            {
+                if (WaitForSingleObject(stopEvent, 250) == WAIT_OBJECT_0) break;
+                continue;
+            }
+
+            if (!WaitConnectNamedPipe(pipe, stopEvent))
+            {
+                CloseHandle(pipe);
+                if (WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0) break;
+                continue;
+            }
+
+            DWORD clientSid = 0;
+            DWORD clientPid = 0;
+            if (!IsAuthorizedPipeClient(pipe, &clientSid, &clientPid) || clientSid != mySid)
+            {
+                OSM_LOG_WARN("Input agent rejected unauthorized client (pid=%lu, clientSid=%lu, mySid=%lu)",
+                             clientPid, clientSid, mySid);
+                DisconnectNamedPipe(pipe);
+                CloseHandle(pipe);
+                continue;
+            }
+
+            auto worker = std::make_unique<InputAgentWorker>();
+            auto* donePtr = &worker->done;
+            worker->th = std::thread([pipe, stopEvent, donePtr]()
+            {
+                ServeInputAgentClient(pipe, stopEvent, donePtr);
+            });
+            workers.push_back(std::move(worker));
+        }
+
+        if (secureCaptureThread.joinable()) secureCaptureThread.join();
+
+        for (auto& w : workers)
+        {
+            if (w->th.joinable()) w->th.join();
+        }
+        workers.clear();
+
+        if (pPipeSd) LocalFree(pPipeSd);
+        CloseHandle(stopEvent);
+        return 0;
+    }
+
+    bool HostSystemAgent::InstallSystemService()
+    {
+        if (!DriverSetupHelper::IsProcessElevated())
+        {
+            return RunElevatedSelfArg(L"--install-service", 30000);
+        }
+
+        std::wstring exePath = GetCurrentExePath();
+        if (exePath.empty()) return false;
+        std::wstring binCmd = L"\"" + exePath + L"\" --service";
+
+        SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
+        if (!scm)
+        {
+            OSM_LOG_ERROR("InstallSystemService OpenSCManagerW failed (err=%lu)", GetLastError());
+            return false;
+        }
+
+        SC_HANDLE svc = OpenServiceW(scm, kServiceName, SERVICE_ALL_ACCESS);
+        if (svc)
+        {
+            SERVICE_STATUS st{};
+            if (QueryServiceStatus(svc, &st) && st.dwCurrentState != SERVICE_STOPPED)
+            {
+                ControlService(svc, SERVICE_CONTROL_STOP, &st);
+                const uint64_t deadline = NowMillis() + 8000;
+                while (NowMillis() < deadline)
+                {
+                    if (!QueryServiceStatus(svc, &st) || st.dwCurrentState == SERVICE_STOPPED) break;
+                    Sleep(150);
+                }
+            }
+
+            if (!ChangeServiceConfigW(
+                svc,
+                SERVICE_WIN32_OWN_PROCESS,
+                SERVICE_AUTO_START,
+                SERVICE_ERROR_NORMAL,
+                binCmd.c_str(),
+                nullptr,
+                nullptr,
+                nullptr,
+                L"LocalSystem",
+                nullptr,
+                kServiceDisplayName))
+            {
+                OSM_LOG_ERROR("InstallSystemService ChangeServiceConfigW failed (err=%lu)", GetLastError());
+                CloseServiceHandle(svc);
+                CloseServiceHandle(scm);
+                return false;
+            }
+        }
+        else
+        {
+            svc = CreateServiceW(
+                scm,
+                kServiceName,
+                kServiceDisplayName,
+                SERVICE_ALL_ACCESS,
+                SERVICE_WIN32_OWN_PROCESS,
+                SERVICE_AUTO_START,
+                SERVICE_ERROR_NORMAL,
+                binCmd.c_str(),
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr);
+            if (!svc)
+            {
+                OSM_LOG_ERROR("InstallSystemService CreateServiceW failed (err=%lu)", GetLastError());
+                CloseServiceHandle(scm);
+                return false;
+            }
+        }
+
+        SERVICE_DESCRIPTIONW desc{};
+        desc.lpDescription = const_cast<LPWSTR>(kServiceDescription);
+        ChangeServiceConfig2W(svc, SERVICE_CONFIG_DESCRIPTION, &desc);
+
+        SC_ACTION actions[3] = {
+            {SC_ACTION_RESTART, 2000},
+            {SC_ACTION_RESTART, 2000},
+            {SC_ACTION_RESTART, 5000}
+        };
+        SERVICE_FAILURE_ACTIONSW fa{};
+        fa.dwResetPeriod = 60;
+        fa.cActions = 3;
+        fa.lpsaActions = actions;
+        ChangeServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS, &fa);
+
+        bool started = StartServiceW(svc, 0, nullptr) != FALSE || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING;
+        bool running = false;
+        if (started)
+        {
+            const uint64_t deadline = NowMillis() + 10000;
+            while (NowMillis() < deadline)
+            {
+                SERVICE_STATUS st{};
+                if (QueryServiceStatus(svc, &st))
+                {
+                    if (st.dwCurrentState == SERVICE_RUNNING)
+                    {
+                        running = true;
+                        break;
+                    }
+                    if (st.dwCurrentState == SERVICE_STOPPED)
+                    {
+                        break;
+                    }
+                }
+                Sleep(150);
+            }
+        }
+        else
+        {
+            OSM_LOG_ERROR("InstallSystemService StartServiceW failed (err=%lu)", GetLastError());
+        }
+
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        return running;
+    }
+
+    bool HostSystemAgent::UninstallSystemService()
+    {
+        if (!DriverSetupHelper::IsProcessElevated())
+        {
+            return RunElevatedSelfArg(L"--uninstall-service", 30000);
+        }
+
+        SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+        if (!scm) return false;
+
+        SC_HANDLE svc = OpenServiceW(scm, kServiceName, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
+        if (!svc)
+        {
+            DWORD err = GetLastError();
+            CloseServiceHandle(scm);
+            return err == ERROR_SERVICE_DOES_NOT_EXIST;
+        }
+
+        SERVICE_STATUS st{};
+        if (QueryServiceStatus(svc, &st) && st.dwCurrentState != SERVICE_STOPPED)
+        {
+            ControlService(svc, SERVICE_CONTROL_STOP, &st);
+            const uint64_t deadline = NowMillis() + 8000;
+            while (NowMillis() < deadline)
+            {
+                if (!QueryServiceStatus(svc, &st) || st.dwCurrentState == SERVICE_STOPPED) break;
+                Sleep(150);
+            }
+        }
+
+        BOOL delOk = DeleteService(svc);
+        DWORD delErr = delOk ? 0 : GetLastError();
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        return delOk != FALSE || delErr == ERROR_SERVICE_MARKED_FOR_DELETE;
+    }
+
+    bool HostSystemAgent::IsSystemServiceRunning()
+    {
+        SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+        if (!scm) return false;
+
+        bool canQueryConfig = true;
+        SC_HANDLE svc = OpenServiceW(scm, kServiceName, SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+        if (!svc)
+        {
+            canQueryConfig = false;
+            svc = OpenServiceW(scm, kServiceName, SERVICE_QUERY_STATUS);
+        }
+        if (!svc)
+        {
+            CloseServiceHandle(scm);
+            return false;
+        }
+
+        SERVICE_STATUS st{};
+        bool running = QueryServiceStatus(svc, &st) && st.dwCurrentState == SERVICE_RUNNING;
+        if (running && canQueryConfig)
+        {
+            DWORD needed = 0;
+            QueryServiceConfigW(svc, nullptr, 0, &needed);
+            if (needed > 0)
+            {
+                std::vector<uint8_t> buf(needed);
+                auto* cfg = reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buf.data());
+                if (QueryServiceConfigW(svc, cfg, needed, &needed) && cfg->lpBinaryPathName)
+                {
+                    std::wstring svcExe = ExtractExePathFromServiceBinPath(cfg->lpBinaryPathName);
+                    std::wstring myExe = GetCurrentExePath();
+                    if (!svcExe.empty() && !myExe.empty() && !AreSameFile(svcExe, myExe))
+                    {
+                        running = false;
+                    }
+                }
+            }
+        }
+
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        return running;
+    }
+
+    int HostSystemAgent::RunOneShotSasServiceMain()
+    {
+        SERVICE_TABLE_ENTRYW tbl[] = {
+            {const_cast<LPWSTR>(kOneShotSvcName), OneShotSasServiceMain},
+            {nullptr, nullptr}
+        };
+        return StartServiceCtrlDispatcherW(tbl) ? 0 : static_cast<int>(GetLastError());
+    }
+
+    int HostSystemAgent::RunSystemServiceMain()
+    {
+        SERVICE_TABLE_ENTRYW tbl[] = {
+            {const_cast<LPWSTR>(kServiceName), SystemSvcMain},
+            {nullptr, nullptr}
+        };
+        return StartServiceCtrlDispatcherW(tbl) ? 0 : static_cast<int>(GetLastError());
+    }
+}
