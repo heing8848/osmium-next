@@ -31,7 +31,7 @@ class MeTab extends ConsumerStatefulWidget {
   ConsumerState<MeTab> createState() => _MeTabState();
 }
 
-class _MeTabState extends ConsumerState<MeTab> {
+class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   final TextEditingController _nameCtrl = TextEditingController();
   final TextEditingController _nicknameCtrl = TextEditingController();
   final TextEditingController _emailPasswordCtrl = TextEditingController();
@@ -132,6 +132,39 @@ class _MeTabState extends ConsumerState<MeTab> {
   bool _copied = false;
   Timer? _copiedTimer;
   ValueNotifier<bool>? _dockHidden;
+  bool _notifListenerEnabled = false;
+  bool _accessibilityEnabled = false;
+  bool _screenCaptureReady = false;
+  String? _notifyTestFeedback;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_refreshNativePermissionStates());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshNativePermissionStates());
+    }
+  }
+
+  Future<void> _refreshNativePermissionStates() async {
+    final bridge = ref.read(platformBridgeProvider);
+    final results = await Future.wait<bool>([
+      bridge.isNotificationListenerEnabled(),
+      bridge.isAccessibilityEnabled(),
+      bridge.isScreenCaptureReady(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _notifListenerEnabled = results[0];
+      _accessibilityEnabled = results[1];
+      _screenCaptureReady = results[2];
+    });
+  }
 
   @override
   void didChangeDependencies() {
@@ -151,6 +184,7 @@ class _MeTabState extends ConsumerState<MeTab> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _dockHidden?.value = false;
     _stopOAuthBindPolling(cancelRemote: true);
     _accountSuccessTimer?.cancel();
@@ -1929,6 +1963,196 @@ class _MeTabState extends ConsumerState<MeTab> {
                                     );
                                   },
                                 ),
+                              ],
+                            ),
+                          ),
+                          const OsmiumSectionHeader('跨设备通知与被控模式'),
+                          OsmiumSurfaceCard(
+                            child: Column(
+                              children: [
+                                MiuixSwitchPreference(
+                                  title: '跨设备通知同步（常驻）',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.notifications_active_outlined,
+                                  ),
+                                  value: s.enableNotificationMirroring,
+                                  onChanged: (v) async {
+                                    _update(
+                                      s.copyWith(
+                                        enableNotificationMirroring: v,
+                                      ),
+                                    );
+                                    if (v) {
+                                      await ref
+                                          .read(platformBridgeProvider)
+                                          .requestPostNotificationsPermission();
+                                      await _refreshNativePermissionStates();
+                                    }
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixArrowPreference(
+                                  title: '通知读取权限（同步手机通知到电脑）',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.mark_chat_unread_outlined,
+                                  ),
+                                  endActions: [
+                                    MiuixText(
+                                      _notifListenerEnabled ? '已授权' : '去开启',
+                                      style: theme.textStyles.body2,
+                                      color: _notifListenerEnabled
+                                          ? const Color(0xFF10B981)
+                                          : colors.primary,
+                                    ),
+                                  ],
+                                  onClick: () async {
+                                    OsmiumHaptics.selection();
+                                    await ref
+                                        .read(platformBridgeProvider)
+                                        .openNotificationListenerSettings();
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixArrowPreference(
+                                  title: '发送测试通知到其他设备',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.send_to_mobile_outlined,
+                                  ),
+                                  endActions: _notifyTestFeedback != null
+                                      ? [
+                                          MiuixText(
+                                            _notifyTestFeedback!,
+                                            style: theme.textStyles.body2,
+                                            color: colors.primary,
+                                          ),
+                                        ]
+                                      : const [],
+                                  onClick: () async {
+                                    OsmiumHaptics.confirm();
+                                    final count = await app
+                                        .broadcastLocalNotification(
+                                          appName: 'Osmium',
+                                          title: '跨设备通知测试',
+                                          body:
+                                              '来自「${app.identity.deviceName}」的实时通知推送',
+                                          force: true,
+                                        );
+                                    if (!mounted) return;
+                                    setState(() {
+                                      _notifyTestFeedback = count > 0
+                                          ? '已发至 $count 台'
+                                          : '无在线同账号设备';
+                                    });
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
+                                  title: '允许本机被远程控制（Android 被控）',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.phonelink_setup_rounded,
+                                  ),
+                                  value: s.allowRemoteControl,
+                                  onChanged: (v) async {
+                                    _update(s.copyWith(allowRemoteControl: v));
+                                    if (v && !_screenCaptureReady) {
+                                      await ref
+                                          .read(platformBridgeProvider)
+                                          .requestScreenCapturePermission();
+                                      await _refreshNativePermissionStates();
+                                    }
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixArrowPreference(
+                                  title: '屏幕共享授权（MediaProjection）',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.cast_connected_rounded,
+                                  ),
+                                  endActions: [
+                                    MiuixText(
+                                      _screenCaptureReady ? '已就绪' : '点击授权',
+                                      style: theme.textStyles.body2,
+                                      color: _screenCaptureReady
+                                          ? const Color(0xFF10B981)
+                                          : colors.primary,
+                                    ),
+                                  ],
+                                  onClick: () async {
+                                    OsmiumHaptics.selection();
+                                    await ref
+                                        .read(platformBridgeProvider)
+                                        .requestScreenCapturePermission();
+                                    await _refreshNativePermissionStates();
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixArrowPreference(
+                                  title: '远程触控权限（无障碍服务）',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.touch_app_outlined,
+                                  ),
+                                  endActions: [
+                                    MiuixText(
+                                      _accessibilityEnabled ? '已开启' : '去开启',
+                                      style: theme.textStyles.body2,
+                                      color: _accessibilityEnabled
+                                          ? const Color(0xFF10B981)
+                                          : colors.primary,
+                                    ),
+                                  ],
+                                  onClick: () async {
+                                    OsmiumHaptics.selection();
+                                    await ref
+                                        .read(platformBridgeProvider)
+                                        .openAccessibilitySettings();
+                                  },
+                                ),
+                                if (s.allowRemoteControl ||
+                                    app.hostController.isActive) ...[
+                                  const OsmiumCardDivider(),
+                                  MiuixBasicComponent(
+                                    title: '本机被控状态',
+                                    startAction: const OsmiumPrefIcon(
+                                      Icons.sensors_rounded,
+                                    ),
+                                    endActions: [
+                                      Flexible(
+                                        child: MiuixText(
+                                          app.hostController.statusText,
+                                          style: theme.textStyles.body2,
+                                          color: app.hostController.isStreaming
+                                              ? const Color(0xFF10B981)
+                                              : colors.onSurfaceVariantSummary,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                                if (app.hostController.isActive) ...[
+                                  const OsmiumCardDivider(),
+                                  MiuixArrowPreference(
+                                    title: '断开当前远程控制',
+                                    startAction: const OsmiumPrefIcon(
+                                      Icons.link_off_rounded,
+                                    ),
+                                    titleColor: MiuixBasicComponentColors(
+                                      color: OsmiumColors.dangerFg(isDark),
+                                      disabledColor:
+                                          colors.disabledOnSecondaryVariant,
+                                    ),
+                                    onClick: () {
+                                      OsmiumHaptics.confirm();
+                                      unawaited(
+                                        app.hostController.stopActiveSession(
+                                          notifyPeer: true,
+                                          reason: 'Android host user disconnected',
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
                               ],
                             ),
                           ),

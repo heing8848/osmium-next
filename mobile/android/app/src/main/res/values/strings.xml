@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_service_desc">允许 Osmium 在您主动授权后执行远程点击、滑动、返回与文字输入操作</string>
+</resources>

@@ -105,6 +105,8 @@ class OsmiumSettings {
     this.gameOverlayOpacity = 0.62,
     this.gameOverlayPresetId = GameKeyPresets.fps,
     this.gameKeyItems,
+    this.enableNotificationMirroring = false,
+    this.allowRemoteControl = false,
   });
 
   final ControlMode controlMode;
@@ -214,6 +216,8 @@ class OsmiumSettings {
   final double gameOverlayOpacity;
   final String gameOverlayPresetId;
   final List<GameKeyItem>? gameKeyItems;
+  final bool enableNotificationMirroring;
+  final bool allowRemoteControl;
 
   List<CustomKeyCombo> get effectiveKeyCombos =>
       customKeyCombos ?? CustomKeyCombo.defaultCombos;
@@ -400,6 +404,8 @@ class OsmiumSettings {
     String? gameOverlayPresetId,
     List<GameKeyItem>? gameKeyItems,
     bool resetGameKeyItems = false,
+    bool? enableNotificationMirroring,
+    bool? allowRemoteControl,
   }) {
     return OsmiumSettings(
       controlMode: controlMode ?? this.controlMode,
@@ -471,6 +477,9 @@ class OsmiumSettings {
       gameKeyItems: resetGameKeyItems
           ? null
           : (gameKeyItems ?? this.gameKeyItems),
+      enableNotificationMirroring:
+          enableNotificationMirroring ?? this.enableNotificationMirroring,
+      allowRemoteControl: allowRemoteControl ?? this.allowRemoteControl,
     );
   }
 
@@ -528,6 +537,8 @@ class OsmiumSettings {
     'gameOverlayPresetId': gameOverlayPresetId,
     if (gameKeyItems != null)
       'gameKeyItems': gameKeyItems!.map((k) => k.toJson()).toList(),
+    'enableNotificationMirroring': enableNotificationMirroring,
+    'allowRemoteControl': allowRemoteControl,
   };
 
   factory OsmiumSettings.fromJson(Map<String, dynamic> json) {
@@ -648,6 +659,8 @@ class OsmiumSettings {
       gameOverlayPresetId: (json['gameOverlayPresetId'] ?? GameKeyPresets.fps)
           .toString(),
       gameKeyItems: _parseGameKeyItems(json['gameKeyItems']),
+      enableNotificationMirroring: json['enableNotificationMirroring'] == true,
+      allowRemoteControl: json['allowRemoteControl'] == true,
     );
   }
 

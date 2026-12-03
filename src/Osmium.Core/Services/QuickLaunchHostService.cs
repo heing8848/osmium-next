@@ -42,6 +42,11 @@ public sealed class QuickLaunchHostService : IDisposable
 {
     public const string PreviewScreenSentinel = "__OSMIUM_PREVIEW_SCREEN__";
     public const string PreviewWallpaperSentinel = "__OSMIUM_PREVIEW_WALLPAPER__";
+    public const string AgentRpcPrefix = "__OSMIUM_AGENT__:";
+    public const string NotifyMirrorPrefix = "__OSMIUM_NOTIFY__:";
+
+    public AgentHarnessService? AgentHarness { get; set; }
+    public NotificationMirrorService? NotificationMirror { get; set; }
 
     private const int IconSize = 64;
     private const int MaxIconDataChars = 90000;
@@ -658,6 +663,62 @@ public sealed class QuickLaunchHostService : IDisposable
         }
     }
 
+    public async Task<(bool Ok, string JsonPayload, string? Reason)> QueryRemoteAgentAsync(
+        string targetDeviceId,
+        string requestJson,
+        CancellationToken ct = default)
+    {
+        string normTarget = DeviceIdentity.NormalizeDeviceId(targetDeviceId);
+        string localId = DeviceIdentity.NormalizeDeviceId(_settings.Identity.DeviceId);
+        if (string.IsNullOrEmpty(normTarget) || string.Equals(normTarget, localId, StringComparison.Ordinal))
+        {
+            if (AgentHarness == null)
+            {
+                return (false, string.Empty, "AGENT_SERVICE_UNAVAILABLE");
+            }
+            string localJson = await AgentHarness.HandleRpcAsync(requestJson, ct);
+            return (true, localJson, null);
+        }
+
+        string reqId = "ag_" + Guid.NewGuid().ToString("N")[..12];
+        var tcs = new TaskCompletionSource<QuickLaunchValidateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingValidate[reqId] = tcs;
+        try
+        {
+            bool sent = await _signaling.SendQuickLaunchValidateRequestAsync(reqId, normTarget, AgentRpcPrefix + requestJson);
+            if (!sent) return (false, string.Empty, "SIGNALING_DISCONNECTED");
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+            var res = await tcs.Task.WaitAsync(timeoutCts.Token);
+            if (!res.Ok || string.IsNullOrWhiteSpace(res.IconData))
+            {
+                return (false, string.Empty, string.IsNullOrWhiteSpace(res.Reason) ? "AGENT_RPC_FAILED" : res.Reason);
+            }
+
+            string raw = res.IconData.Trim();
+            int comma = raw.IndexOf(',');
+            if (raw.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && comma > 0)
+            {
+                raw = raw[(comma + 1)..];
+            }
+            string decoded = Encoding.UTF8.GetString(Convert.FromBase64String(raw));
+            return (true, decoded, null);
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, string.Empty, "TIMEOUT");
+        }
+        catch (Exception ex)
+        {
+            return (false, string.Empty, ex.Message);
+        }
+        finally
+        {
+            _pendingValidate.TryRemove(reqId, out _);
+        }
+    }
+
     private void OnValidateRequest(QuickLaunchValidateRequestEventArgs req)
     {
         _ = Task.Run(async () =>
@@ -672,6 +733,45 @@ public sealed class QuickLaunchHostService : IDisposable
                     Code = OsmiumErrorCode.Forbidden,
                     Reason = "FORBIDDEN"
                 };
+            }
+            else if (req.Path.StartsWith(NotifyMirrorPrefix, StringComparison.Ordinal))
+            {
+                string payloadB64 = req.Path[NotifyMirrorPrefix.Length..];
+                bool handled = NotificationMirror?.HandleIncomingPayload(req.RequesterDeviceId, payloadB64) ?? false;
+                res = new QuickLaunchValidateResult
+                {
+                    RequestId = req.RequestId,
+                    Ok = handled,
+                    Code = 0,
+                    Reason = handled ? "NOTIFY_OK" : "NOTIFY_DISABLED"
+                };
+            }
+            else if (req.Path.StartsWith(AgentRpcPrefix, StringComparison.Ordinal))
+            {
+                if (AgentHarness == null)
+                {
+                    res = new QuickLaunchValidateResult
+                    {
+                        RequestId = req.RequestId,
+                        Ok = false,
+                        Code = 0,
+                        Reason = "AGENT_UNAVAILABLE"
+                    };
+                }
+                else
+                {
+                    string reqJson = req.Path[AgentRpcPrefix.Length..];
+                    string respJson = await AgentHarness.HandleRpcAsync(reqJson);
+                    string dataUri = "data:image/png;base64," + Convert.ToBase64String(Encoding.UTF8.GetBytes(respJson));
+                    res = new QuickLaunchValidateResult
+                    {
+                        RequestId = req.RequestId,
+                        Ok = dataUri.Length <= MaxIconDataChars,
+                        Code = 0,
+                        Reason = dataUri.Length <= MaxIconDataChars ? "AGENT_OK" : "AGENT_PAYLOAD_TOO_LARGE",
+                        IconData = dataUri.Length <= MaxIconDataChars ? dataUri : string.Empty
+                    };
+                }
             }
             else if (string.Equals(req.Path, PreviewScreenSentinel, StringComparison.Ordinal))
             {

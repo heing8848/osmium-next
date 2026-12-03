@@ -1,25 +1,36 @@
 package com.osmium.osmium_mobile
 
+import android.Manifest
+import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.view.WindowCompat
@@ -33,6 +44,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
 class MainActivity : FlutterActivity() {
@@ -50,6 +62,15 @@ class MainActivity : FlutterActivity() {
     @Volatile private var lastSelfClipboardWriteMs: Long = 0L
     private var lastClipboardEmitMs: Long = 0L
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
+    private var notificationSink: EventChannel.EventSink? = null
+    private var pendingProjectionResult: MethodChannel.Result? = null
+    private val mirrorNotifIdGen = AtomicInteger(5200)
+
+    companion object {
+        private const val REQUEST_MEDIA_PROJECTION = 4201
+        private const val REQUEST_POST_NOTIFICATIONS = 4202
+        private const val MIRROR_NOTIF_CHANNEL_ID = "osmium_mirrored_notifications"
+    }
 
     private val clipboardChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
         val now = SystemClock.elapsedRealtime()
@@ -316,6 +337,25 @@ class MainActivity : FlutterActivity() {
             }
         })
 
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.osmium.mobile/notifications"
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                notificationSink = events
+                OsmiumNotificationListenerService.onNotificationPostedCallback = { payload ->
+                    runOnUiThread {
+                        notificationSink?.success(payload)
+                    }
+                }
+            }
+
+            override fun onCancel(arguments: Any?) {
+                notificationSink = null
+                OsmiumNotificationListenerService.onNotificationPostedCallback = null
+            }
+        })
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.osmium.mobile/native"
@@ -452,6 +492,82 @@ class MainActivity : FlutterActivity() {
                                 }
                             }
                         }
+                    }
+                }
+                "showMirroredNotification" -> {
+                    val title = call.argument<String>("title")?.trim() ?: ""
+                    val body = call.argument<String>("body")?.trim() ?: ""
+                    val appName = call.argument<String>("appName")?.trim() ?: ""
+                    val fromDevice = call.argument<String>("fromDevice")?.trim() ?: ""
+                    result.success(showMirroredNotification(title, body, appName, fromDevice))
+                }
+                "requestPostNotificationsPermission" -> {
+                    result.success(requestPostNotificationsPermission())
+                }
+                "isNotificationListenerEnabled" -> {
+                    result.success(isNotificationListenerEnabled())
+                }
+                "openNotificationListenerSettings" -> {
+                    try {
+                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "isAccessibilityEnabled" -> {
+                    result.success(isRemoteAccessibilityEnabled())
+                }
+                "openAccessibilitySettings" -> {
+                    try {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "isScreenCaptureReady" -> {
+                    val ready = ScreenCaptureService.pendingProjectionResultCode == Activity.RESULT_OK &&
+                        ScreenCaptureService.pendingProjectionData != null
+                    result.success(ready)
+                }
+                "isHostStreaming" -> {
+                    result.success(ScreenCaptureService.isStreamingActive)
+                }
+                "requestScreenCapturePermission" -> {
+                    try {
+                        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                        pendingProjectionResult?.success(false)
+                        pendingProjectionResult = result
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(mpm.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
+                    } catch (_: Exception) {
+                        pendingProjectionResult = null
+                        result.success(false)
+                    }
+                }
+                "startHostScreenStream" -> {
+                    val fps = call.argument<Int>("fps") ?: 30
+                    val bitrate = call.argument<Int>("bitrate") ?: 3_500_000
+                    val ok = startHostScreenStream(fps, bitrate)
+                    result.success(ok)
+                }
+                "stopHostScreenStream" -> {
+                    stopHostScreenStream()
+                    result.success(true)
+                }
+                "requestHostKeyFrame" -> {
+                    ScreenCaptureService.currentInstance?.requestSyncFrame()
+                    result.success(true)
+                }
+                "injectRemoteInputJson" -> {
+                    val json = call.argument<String>("json") ?: ""
+                    val svc = RemoteAccessibilityService.instance
+                    if (svc != null && json.isNotEmpty()) {
+                        svc.handleInputJson(json)
+                        result.success(true)
+                    } else {
+                        result.success(false)
                     }
                 }
                 else -> result.notImplemented()
@@ -869,7 +985,169 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQUEST_MEDIA_PROJECTION) {
+            val cb = pendingProjectionResult
+            pendingProjectionResult = null
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                ScreenCaptureService.pendingProjectionResultCode = resultCode
+                ScreenCaptureService.pendingProjectionData = data
+                cb?.success(true)
+            } else {
+                cb?.success(false)
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    private fun requestPostNotificationsPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return true
+        }
+        try {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_POST_NOTIFICATIONS
+            )
+        } catch (_: Exception) {
+        }
+        return false
+    }
+
+    private fun showMirroredNotification(
+        title: String,
+        body: String,
+        appName: String,
+        fromDevice: String
+    ): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                requestPostNotificationsPermission()
+                return false
+            }
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    MIRROR_NOTIF_CHANNEL_ID,
+                    "跨设备通知同步",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "来自其他 Osmium 设备的通知与 AI Agent 审批提醒"
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, piFlags)
+            val prefix = buildString {
+                if (fromDevice.isNotEmpty()) append("[").append(fromDevice).append("]")
+                if (appName.isNotEmpty() && !title.contains(appName, ignoreCase = true)) {
+                    if (isNotEmpty()) append(" ")
+                    append(appName)
+                }
+            }
+            val displayTitle = when {
+                prefix.isNotEmpty() && title.isNotEmpty() -> "$prefix · $title"
+                title.isNotEmpty() -> title
+                prefix.isNotEmpty() -> prefix
+                else -> "Osmium 跨设备通知"
+            }
+            val displayBody = body.ifEmpty { displayTitle }
+            val notif = NotificationCompat.Builder(this, MIRROR_NOTIF_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(displayTitle)
+                .setContentText(displayBody)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(displayBody))
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(pendingIntent)
+                .build()
+            nm.notify(mirrorNotifIdGen.incrementAndGet(), notif)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isNotificationListenerEnabled(): Boolean {
+        return try {
+            val enabled = Settings.Secure.getString(
+                contentResolver,
+                "enabled_notification_listeners"
+            ) ?: return false
+            enabled.contains(packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isRemoteAccessibilityEnabled(): Boolean {
+        if (RemoteAccessibilityService.instance != null) return true
+        return try {
+            val enabled = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
+            enabled.contains("${packageName}/${RemoteAccessibilityService::class.java.name}") ||
+                enabled.contains("${packageName}/.RemoteAccessibilityService")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun startHostScreenStream(fps: Int, bitrate: Int): Boolean {
+        val resCode = ScreenCaptureService.pendingProjectionResultCode
+        val resData = ScreenCaptureService.pendingProjectionData
+        if (resCode != Activity.RESULT_OK || resData == null) return false
+        return try {
+            val intent = Intent(this, ScreenCaptureService::class.java).apply {
+                action = ScreenCaptureService.ACTION_START
+                putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resCode)
+                putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, resData)
+                putExtra(ScreenCaptureService.EXTRA_FPS, fps)
+                putExtra(ScreenCaptureService.EXTRA_BITRATE, bitrate)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun stopHostScreenStream() {
+        try {
+            val intent = Intent(this, ScreenCaptureService::class.java).apply {
+                action = ScreenCaptureService.ACTION_STOP
+            }
+            startService(intent)
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onDestroy() {
+        OsmiumNotificationListenerService.onNotificationPostedCallback = null
+        notificationSink = null
+        pendingProjectionResult?.success(false)
+        pendingProjectionResult = null
         unregisterClipboardListener()
         setLowLatencyWifiLock(false)
         lowLatencyWifiLock = null

@@ -757,7 +757,6 @@ namespace osmium::mobile
         if (m_Sock4 < 0 || !sessionToken) return false;
         const int32_t attempt = ++m_PunchAttemptCount;
         std::memcpy(m_SessionToken, sessionToken, 16);
-        m_LocalRole = proto::PeerRole::Client;
         outTransportRoute = 0;
 
         auto setNonBlock = [](int s)
@@ -1031,7 +1030,6 @@ namespace osmium::mobile
         if (!sessionToken || m_Closed.load(std::memory_order_acquire)) return false;
         StopKcp();
         std::memcpy(m_SessionToken, sessionToken, 16);
-        m_LocalRole = proto::PeerRole::Client;
 
         int s4 = m_Sock4;
         int s6 = m_Sock6;
@@ -1140,8 +1138,9 @@ namespace osmium::mobile
             return false;
         }
 
-        // Mobile is always Client: encrypt with c2h, decrypt with h2c
-        bool ok = m_EncCtx.SetKey(c2hKey) && m_DecCtx.SetKey(h2cKey);
+        bool ok = (m_LocalRole == proto::PeerRole::Host)
+                      ? (m_EncCtx.SetKey(h2cKey) && m_DecCtx.SetKey(c2hKey))
+                      : (m_EncCtx.SetKey(c2hKey) && m_DecCtx.SetKey(h2cKey));
         std::memset(c2hKey, 0, sizeof(c2hKey));
         std::memset(h2cKey, 0, sizeof(h2cKey));
         return ok;
@@ -1314,7 +1313,7 @@ namespace osmium::mobile
         {
             return false;
         }
-        if (hdr->nonce[4] != static_cast<uint8_t>(proto::PeerRole::Host)) return false;
+        if (hdr->nonce[4] != static_cast<uint8_t>(ExpectedRemoteRole())) return false;
 
         const uint64_t seq = (static_cast<uint64_t>(hdr->flags) << 32) | static_cast<uint64_t>(hdr->sequence);
         if (seq == 0) return false;
@@ -1352,7 +1351,7 @@ namespace osmium::mobile
         {
             return false;
         }
-        if (hdr->nonce[4] != static_cast<uint8_t>(proto::PeerRole::Host)) return false;
+        if (hdr->nonce[4] != static_cast<uint8_t>(ExpectedRemoteRole())) return false;
 
         const uint64_t seq = (static_cast<uint64_t>(hdr->flags) << 32) | static_cast<uint64_t>(hdr->sequence);
         if (seq == 0) return false;

@@ -44,6 +44,17 @@ public sealed partial class PeerDevicePage : Page
         }
     }
 
+    private void OpenAgentMonitor_Click(object sender, RoutedEventArgs e)
+    {
+        var dev = App.Engine.AccountService.FindPeerDevice(_targetDeviceId);
+        if (dev == null || !dev.IsOnline) return;
+        string displayName = string.IsNullOrWhiteSpace(dev.DeviceName)
+            ? DeviceIdentity.FormatDeviceId(dev.DeviceId)
+            : dev.DeviceName;
+        var win = new AgentMonitorWindow(_targetDeviceId, displayName);
+        win.Activate();
+    }
+
     private void TogglePreviewMode_Click(object sender, RoutedEventArgs e)
     {
         string key = DeviceIdentity.NormalizeDeviceId(_targetDeviceId);
@@ -75,7 +86,7 @@ public sealed partial class PeerDevicePage : Page
 
     private void SyncPreviewPipeline(AccountDeviceDto? dev)
     {
-        if (!_isPageLoaded || dev == null || !dev.IsOnline || !dev.IsComputerDevice || !dev.AllowRemote)
+        if (!_isPageLoaded || dev == null || !dev.IsOnline || !dev.AllowRemote)
         {
             StopLivePreviewLoop();
             if (HeroLockHintBadge != null) HeroLockHintBadge.Visibility = Visibility.Collapsed;

@@ -72,11 +72,15 @@ class PlatformBridge {
     'com.osmium.mobile/shared_files',
   );
   static const _clipboardChannel = EventChannel('com.osmium.mobile/clipboard');
+  static const _notificationsChannel = EventChannel(
+    'com.osmium.mobile/notifications',
+  );
 
   Stream<NativeInputEvent>? _events;
   Stream<String>? _deepLinks;
   Stream<List<String>>? _sharedFiles;
   Stream<String>? _clipboardEvents;
+  Stream<Map<String, dynamic>>? _postedNotifications;
 
   Stream<String> get deepLinks {
     if (!Platform.isAndroid) {
@@ -342,6 +346,171 @@ class PlatformBridge {
       return res;
     } catch (_) {
       return null;
+    }
+  }
+
+  Stream<Map<String, dynamic>> get postedNotifications {
+    if (!Platform.isAndroid) {
+      return const Stream.empty();
+    }
+    _postedNotifications ??= _notificationsChannel
+        .receiveBroadcastStream()
+        .where((e) => e is Map)
+        .map((e) => Map<String, dynamic>.from(e as Map));
+    return _postedNotifications!;
+  }
+
+  Future<bool> showMirroredNotification({
+    required String title,
+    required String body,
+    String appName = '',
+    String fromDevice = '',
+  }) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>('showMirroredNotification', {
+            'title': title,
+            'body': body,
+            'appName': appName,
+            'fromDevice': fromDevice,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> requestPostNotificationsPermission() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'requestPostNotificationsPermission',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isNotificationListenerEnabled() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'isNotificationListenerEnabled',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openNotificationListenerSettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'openNotificationListenerSettings',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isAccessibilityEnabled() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'isAccessibilityEnabled',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openAccessibilitySettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'openAccessibilitySettings',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isScreenCaptureReady() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>('isScreenCaptureReady') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isHostStreaming() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>('isHostStreaming') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> requestScreenCapturePermission() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'requestScreenCapturePermission',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> startHostScreenStream({
+    int fps = 30,
+    int bitrate = 3500000,
+  }) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>('startHostScreenStream', {
+            'fps': fps,
+            'bitrate': bitrate,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> stopHostScreenStream() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod<bool>('stopHostScreenStream');
+    } catch (_) {}
+  }
+
+  Future<void> requestHostKeyFrame() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod<bool>('requestHostKeyFrame');
+    } catch (_) {}
+  }
+
+  Future<bool> injectRemoteInputJson(String json) async {
+    if (!Platform.isAndroid || json.isEmpty) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>('injectRemoteInputJson', {
+            'json': json,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
     }
   }
 }

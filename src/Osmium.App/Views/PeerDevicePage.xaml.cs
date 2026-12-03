@@ -246,6 +246,14 @@ public sealed partial class PeerDevicePage : Page
             : "设备离线";
         HeroEnterDesktopBtn.IsEnabled = canConnect;
         DockFileTransferBtn.IsEnabled = canConnect || selfControlling;
+        bool showAgent = dev is { IsComputerDevice: true };
+        if (DockAgentMonitorBtn != null && DockAgentDivider != null && ColDockAgent != null)
+        {
+            DockAgentMonitorBtn.Visibility = showAgent ? Visibility.Visible : Visibility.Collapsed;
+            DockAgentDivider.Visibility = showAgent ? Visibility.Visible : Visibility.Collapsed;
+            ColDockAgent.Width = showAgent ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+            DockAgentMonitorBtn.IsEnabled = dev is { IsOnline: true, IsComputerDevice: true };
+        }
         DockViewOnlyBtn.IsEnabled = canConnect;
         MenuConnectItem.IsEnabled = canConnect;
         MenuFileTransferItem.IsEnabled = DockFileTransferBtn.IsEnabled;

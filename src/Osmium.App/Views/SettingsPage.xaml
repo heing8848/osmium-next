@@ -251,6 +251,23 @@
                                             CornerRadius="6"
                                             Click="ClearTransferCacheBtn_Click" />
                                 </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                <controls:SettingsRowCard x:Name="RowNotificationMirroring" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="跨设备通知同步（常驻）"
+                                                          Description="开启后，即使未连接远控，同账号手机与电脑收到的通知及 AI Agent 审批提醒也会实时推送至本机">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <Button x:Name="TestNotifyMirrorBtn"
+                                                Content="发送测试"
+                                                CornerRadius="6"
+                                                Click="TestNotifyMirrorBtn_Click" />
+                                        <ToggleSwitch x:Name="NotificationMirrorSwitch"
+                                                      Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                      Toggled="NotificationMirrorSwitch_Toggled" />
+                                    </StackPanel>
+                                </controls:SettingsRowCard>
                             </StackPanel>
                         </Border>
                     </StackPanel>

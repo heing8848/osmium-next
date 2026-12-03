@@ -151,6 +151,60 @@ class QuickLaunchValidateResponseEvent {
   final String suggestedName;
 }
 
+class IncomingQuickLaunchValidateReqEvent {
+  const IncomingQuickLaunchValidateReqEvent({
+    required this.requestId,
+    required this.requesterDeviceId,
+    required this.requesterUserId,
+    required this.path,
+  });
+
+  final String requestId;
+  final String requesterDeviceId;
+  final String requesterUserId;
+  final String path;
+}
+
+class IncomingConnectEvent {
+  const IncomingConnectEvent({
+    required this.sessionId,
+    required this.clientDeviceId,
+    required this.clientName,
+    this.controllerUserId,
+    required this.clientPublicKeyBase64,
+    required this.enableEncryption,
+    required this.sameAccountVerified,
+    this.sameAccountAuthSecret,
+    required this.viewOnlyRequested,
+    required this.webrtcRequested,
+    required this.candidatesJson,
+  });
+
+  final String sessionId;
+  final String clientDeviceId;
+  final String clientName;
+  final String? controllerUserId;
+  final String clientPublicKeyBase64;
+  final bool enableEncryption;
+  final bool sameAccountVerified;
+  final String? sameAccountAuthSecret;
+  final bool viewOnlyRequested;
+  final bool webrtcRequested;
+  final String candidatesJson;
+}
+
+class IncomingConnectAuthEvent {
+  const IncomingConnectAuthEvent({
+    required this.sessionId,
+    required this.clientDeviceId,
+    required this.authTagBase64,
+  });
+
+  final String sessionId;
+  final String clientDeviceId;
+  final String authTagBase64;
+}
+
 class SignalingClient {
   /// session_end reason when the server tore the session down only because the
   /// peer's signaling socket dropped; a direct media path may still be alive.
@@ -182,6 +236,7 @@ class SignalingClient {
   String _pendingFallbackDeviceSecret = '';
   final String _instanceId = DeviceIdentity.generateDeviceSecret().substring(0, 24);
   String _deviceName = 'Osmium Mobile';
+  bool _allowRemote = false;
   String _ltoken = '';
   String _registeredLtoken = '';
 
@@ -210,6 +265,12 @@ class SignalingClient {
       StreamController<QuickLaunchStartResponseEvent>.broadcast();
   final _quickLaunchValidateResCtrl =
       StreamController<QuickLaunchValidateResponseEvent>.broadcast();
+  final _incomingValidateReqCtrl =
+      StreamController<IncomingQuickLaunchValidateReqEvent>.broadcast();
+  final _incomingConnectCtrl =
+      StreamController<IncomingConnectEvent>.broadcast();
+  final _incomingConnectAuthCtrl =
+      StreamController<IncomingConnectAuthEvent>.broadcast();
   final _deviceIdReassignedCtrl = StreamController<(String, String?)>.broadcast();
   final _accountAuthCtrl = StreamController<bool>.broadcast();
   final _activityCtrl = StreamController<DateTime>.broadcast();
@@ -236,6 +297,12 @@ class SignalingClient {
   Stream<QuickLaunchValidateResponseEvent>
       get quickLaunchValidateResponseStream =>
           _quickLaunchValidateResCtrl.stream;
+  Stream<IncomingQuickLaunchValidateReqEvent> get incomingValidateReqStream =>
+      _incomingValidateReqCtrl.stream;
+  Stream<IncomingConnectEvent> get incomingConnectStream =>
+      _incomingConnectCtrl.stream;
+  Stream<IncomingConnectAuthEvent> get incomingConnectAuthStream =>
+      _incomingConnectAuthCtrl.stream;
   Stream<(String, String?)> get deviceIdReassignedStream =>
       _deviceIdReassignedCtrl.stream;
 
@@ -270,11 +337,13 @@ class SignalingClient {
     required String deviceName,
     String deviceSecret = '',
     String? ltoken,
+    bool allowRemote = false,
   }) {
     _serverUrl = normalizeServerUrl(serverUrl);
     _deviceId = DeviceIdentity.normalizeDeviceId(deviceId);
     _deviceSecret = deviceSecret.trim();
     _deviceName = deviceName;
+    _allowRemote = allowRemote;
     _ltoken = ltoken ?? '';
     _running = true;
     _reconnectAttempt = 0;
@@ -328,7 +397,7 @@ class SignalingClient {
         'instanceId': _instanceId,
         'supportsDeviceIdReassign': true,
         'deviceName': _deviceName,
-        'allowRemote': false,
+        'allowRemote': _allowRemote,
         'clientVersion': OsmiumConstants.protocolVersion,
         'osVersion': Platform.isAndroid ? 'Android' : Platform.operatingSystem,
         'ltoken': _ltoken,
@@ -492,7 +561,19 @@ class SignalingClient {
     if (_registered) {
       sendJson({
         'type': 'update_status',
-        'allowRemote': false,
+        'allowRemote': _allowRemote,
+        'deviceName': _deviceName,
+      });
+    }
+  }
+
+  void updateAllowRemote(bool allowRemote) {
+    if (_allowRemote == allowRemote && !_registered) return;
+    _allowRemote = allowRemote;
+    if (_registered) {
+      sendJson({
+        'type': 'update_status',
+        'allowRemote': _allowRemote,
         'deviceName': _deviceName,
       });
     }
@@ -551,7 +632,7 @@ class SignalingClient {
         'instanceId': _instanceId,
         'supportsDeviceIdReassign': true,
         'deviceName': _deviceName,
-        'allowRemote': false,
+        'allowRemote': _allowRemote,
         'clientVersion': OsmiumConstants.protocolVersion,
         'osVersion': Platform.isAndroid ? 'Android' : Platform.operatingSystem,
         'ltoken': _ltoken,
@@ -886,6 +967,46 @@ class SignalingClient {
         );
         break;
 
+      case 'quick_launch_validate_req':
+        _incomingValidateReqCtrl.add(
+          IncomingQuickLaunchValidateReqEvent(
+            requestId: (root['requestId'] ?? '').toString(),
+            requesterDeviceId: (root['requesterDeviceId'] ?? '').toString(),
+            requesterUserId: (root['requesterUserId'] ?? '').toString(),
+            path: (root['path'] ?? '').toString(),
+          ),
+        );
+        break;
+
+      case 'incoming_connect':
+        final cands = root['candidates'];
+        _incomingConnectCtrl.add(
+          IncomingConnectEvent(
+            sessionId: (root['sessionId'] ?? '').toString(),
+            clientDeviceId: (root['clientDeviceId'] ?? '').toString(),
+            clientName: (root['clientName'] ?? 'Remote Peer').toString(),
+            controllerUserId: root['controllerUserId'] as String?,
+            clientPublicKeyBase64: (root['clientPublicKey'] ?? '').toString(),
+            enableEncryption: root['enableEncryption'] != false,
+            sameAccountVerified: root['sameAccountVerified'] == true,
+            sameAccountAuthSecret: root['sameAccountAuthSecret'] as String?,
+            viewOnlyRequested: root['viewOnlyRequested'] == true,
+            webrtcRequested: root['webrtcRequested'] == true,
+            candidatesJson: cands != null ? jsonEncode(cands) : '[]',
+          ),
+        );
+        break;
+
+      case 'connect_auth':
+        _incomingConnectAuthCtrl.add(
+          IncomingConnectAuthEvent(
+            sessionId: (root['sessionId'] ?? '').toString(),
+            clientDeviceId: (root['clientDeviceId'] ?? '').toString(),
+            authTagBase64: (root['authTag'] ?? '').toString(),
+          ),
+        );
+        break;
+
       case 'quick_launch_validate_res':
         _quickLaunchValidateResCtrl.add(
           QuickLaunchValidateResponseEvent(
@@ -949,6 +1070,7 @@ class SignalingClient {
     required String sessionId,
     required String candidatesJson,
     String audioCandidatesJson = '[]',
+    List<String> transportCaps = const ['kcp-v1', 'audio-sep-v2'],
   }) {
     dynamic parsed = const <dynamic>[];
     try {
@@ -963,7 +1085,7 @@ class SignalingClient {
       'sessionId': sessionId,
       'candidates': parsed,
       'audioCandidates': parsedAudio,
-      'transportCaps': const ['kcp-v1', 'audio-sep-v2'],
+      'transportCaps': transportCaps,
     });
   }
 
@@ -987,6 +1109,7 @@ class SignalingClient {
     required String sessionId,
     required String targetDeviceId,
     required String reason,
+    String role = 'client',
     bool failed = false,
   }) {
     sendJson({
@@ -994,8 +1117,86 @@ class SignalingClient {
       'sessionId': sessionId,
       'targetDeviceId': DeviceIdentity.normalizeDeviceId(targetDeviceId),
       'reason': reason,
-      'role': 'client',
+      'role': role,
       'failed': failed,
+    });
+  }
+
+  bool sendConnectChallenge({
+    required String sessionId,
+    required String targetClientDeviceId,
+    required String hostPublicKeyBase64,
+    required String hostChallengeNonceBase64,
+    bool enableEncryption = true,
+    bool webrtcSupported = false,
+  }) {
+    return sendJson({
+      'type': 'connect_challenge',
+      'sessionId': sessionId,
+      'targetClientDeviceId': DeviceIdentity.normalizeDeviceId(
+        targetClientDeviceId,
+      ),
+      'hostPublicKey': hostPublicKeyBase64,
+      'hostChallengeNonce': hostChallengeNonceBase64,
+      'enableEncryption': enableEncryption,
+      'webrtcSupported': webrtcSupported,
+    });
+  }
+
+  bool sendConnectAuthVerified({
+    required String sessionId,
+    required String targetClientDeviceId,
+  }) {
+    return sendJson({
+      'type': 'connect_auth_verified',
+      'sessionId': sessionId,
+      'targetClientDeviceId': DeviceIdentity.normalizeDeviceId(
+        targetClientDeviceId,
+      ),
+      'hostVersion': OsmiumConstants.protocolVersion,
+    });
+  }
+
+  bool sendConnectReject({
+    required String sessionId,
+    required String targetClientDeviceId,
+    required String code,
+    required String reason,
+  }) {
+    return sendJson({
+      'type': 'connect_reject',
+      'sessionId': sessionId,
+      'targetClientDeviceId': DeviceIdentity.normalizeDeviceId(
+        targetClientDeviceId,
+      ),
+      'code': code,
+      'reason': reason,
+    });
+  }
+
+  bool sendQuickLaunchValidateResponse({
+    required String requestId,
+    required String requesterDeviceId,
+    required bool ok,
+    int code = 0,
+    String reason = '',
+    String suggestedName = '',
+    String iconData = '',
+  }) {
+    if (!_registered) return false;
+    return sendJson({
+      'type': 'quick_launch_validate_res',
+      'requestId': requestId,
+      'requesterDeviceId': DeviceIdentity.normalizeDeviceId(requesterDeviceId),
+      'ok': ok,
+      'code': code,
+      'reason': reason,
+      'needsExeSelection': false,
+      'directoryPath': '',
+      'resolvedExePath': '',
+      'suggestedName': suggestedName,
+      'iconData': iconData,
+      'candidates': const <dynamic>[],
     });
   }
 
@@ -1076,6 +1277,9 @@ class SignalingClient {
     _quickLaunchSyncCtrl.close();
     _quickLaunchStartResCtrl.close();
     _quickLaunchValidateResCtrl.close();
+    _incomingValidateReqCtrl.close();
+    _incomingConnectCtrl.close();
+    _incomingConnectAuthCtrl.close();
     _deviceIdReassignedCtrl.close();
     _accountAuthCtrl.close();
     _activityCtrl.close();

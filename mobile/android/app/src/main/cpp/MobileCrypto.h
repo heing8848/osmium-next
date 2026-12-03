@@ -30,7 +30,8 @@ namespace osmium::mobile
         size_t nonceLen,
         const char* accessCodeUtf8,
         uint8_t outAesKey32[32],
-        uint8_t outAuthTag32[32]);
+        uint8_t outAuthTag32[32],
+        bool localIsHost = false);
 
     bool DeriveDirectionalSubkey(
         const uint8_t masterKey32[32],

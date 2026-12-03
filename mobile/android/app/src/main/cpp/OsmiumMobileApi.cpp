@@ -1764,4 +1764,536 @@ extern "C"
         std::memcpy(buf.data() + sizeof(osmium::proto::AppPacketHeader), data, static_cast<size_t>(len));
         return ctx->transport->SendEncrypted(osmium::proto::AppPacketType::AuxData, buf.data(), buf.size()) ? 1 : 0;
     }
+
+    // -------------------------------------------------------------------------
+    // Android Host Mode (PC -> Phone / Phone -> Phone)
+    // -------------------------------------------------------------------------
+
+    struct MobileHostEventItem
+    {
+        int32_t type = 0;
+        int32_t flags = 0;
+        std::vector<uint8_t> payload;
+    };
+
+    struct MobileHostContext
+    {
+        MobileTransport* transport = nullptr;
+        uint8_t expectedAuthTag[32]{};
+        std::atomic<int32_t> width{720};
+        std::atomic<int32_t> height{1600};
+        std::atomic<int32_t> fps{30};
+        std::atomic<bool> stopFlag{false};
+        std::atomic<bool> authenticated{false};
+        std::atomic<uint32_t> frameIdCounter{1};
+        std::atomic<uint64_t> lastIdrReqMs{0};
+
+        std::mutex spsMutex;
+        std::vector<uint8_t> spsPpsCache;
+
+        std::mutex eventMutex;
+        std::deque<MobileHostEventItem> eventQueue;
+
+        uint16_t seenSeqs[64]{};
+        size_t seenSeqCursor = 0;
+
+        std::thread recvThread;
+
+        void PushEvent(int32_t type, const void* data = nullptr, size_t len = 0, int32_t flags = 0)
+        {
+            std::lock_guard<std::mutex> lock(eventMutex);
+            if (eventQueue.size() > 512) eventQueue.pop_front();
+            MobileHostEventItem ev;
+            ev.type = type;
+            ev.flags = flags;
+            if (data && len > 0)
+            {
+                const auto* b = static_cast<const uint8_t*>(data);
+                ev.payload.assign(b, b + len);
+            }
+            eventQueue.push_back(std::move(ev));
+        }
+
+        void PushEventStr(int32_t type, const std::string& s)
+        {
+            PushEvent(type, s.data(), s.size());
+        }
+
+        bool IsDuplicateActionSeq(uint16_t seq)
+        {
+            if (seq == 0) return false;
+            for (uint16_t s : seenSeqs)
+            {
+                if (s == seq) return true;
+            }
+            seenSeqs[seenSeqCursor] = seq;
+            seenSeqCursor = (seenSeqCursor + 1) % 64;
+            return false;
+        }
+
+        void SendControlFeedback(uint16_t actionSeq)
+        {
+            if (actionSeq == 0 || !transport || !transport->IsConnected()) return;
+            osmium::proto::ControlFeedbackPayload fb{};
+            fb.actionSeq = actionSeq;
+            fb.status = 1;
+            transport->SendEncrypted(osmium::proto::AppPacketType::ControlFeedback, &fb, sizeof(fb));
+        }
+
+        void SendHostStatus()
+        {
+            if (!transport || !transport->IsConnected()) return;
+            const int32_t w = width.load(std::memory_order_relaxed);
+            const int32_t h = height.load(std::memory_order_relaxed);
+            const int32_t f = fps.load(std::memory_order_relaxed);
+            char json[512];
+            int n = std::snprintf(
+                json, sizeof(json),
+                "{\"activeDisplayIndex\":0,\"nativeWidth\":%d,\"nativeHeight\":%d,"
+                "\"streamWidth\":%d,\"streamHeight\":%d,\"fps\":%d,\"bitrateKbps\":4000,"
+                "\"touchInput\":true,\"displays\":[{\"index\":0,\"width\":%d,\"height\":%d,"
+                "\"refreshRate\":%d,\"isPrimary\":true,\"name\":\"Android Screen\",\"deviceName\":\"ANDROID0\"}]}",
+                w, h, w, h, f, w, h, f);
+            if (n <= 0) return;
+            std::vector<uint8_t> pkt(sizeof(osmium::proto::AppPacketHeader) + static_cast<size_t>(n), 0);
+            std::memcpy(pkt.data() + sizeof(osmium::proto::AppPacketHeader), json, static_cast<size_t>(n));
+            transport->SendEncrypted(osmium::proto::AppPacketType::HostStatusJson, pkt.data(), pkt.size());
+        }
+
+        static std::string EscapeJson(const char* s, size_t len)
+        {
+            std::string out;
+            out.reserve(len + 8);
+            for (size_t i = 0; i < len; ++i)
+            {
+                unsigned char c = static_cast<unsigned char>(s[i]);
+                if (c == '"' || c == '\\') { out.push_back('\\'); out.push_back(static_cast<char>(c)); }
+                else if (c == '\n') out += "\\n";
+                else if (c == '\r') out += "\\r";
+                else if (c == '\t') out += "\\t";
+                else if (c >= 0x20) out.push_back(static_cast<char>(c));
+            }
+            return out;
+        }
+
+        static bool ContainsSpsNal(const uint8_t* data, size_t len)
+        {
+            for (size_t i = 0; i + 4 < len; ++i)
+            {
+                if (data[i] == 0 && data[i + 1] == 0)
+                {
+                    if (data[i + 2] == 1 && i + 3 < len && (data[i + 3] & 0x1F) == 7) return true;
+                    if (data[i + 2] == 0 && data[i + 3] == 1 && i + 4 < len && (data[i + 4] & 0x1F) == 7) return true;
+                }
+            }
+            return false;
+        }
+
+        bool SendH264Frame(const uint8_t* data, size_t len, int32_t w, int32_t h, int32_t flags, uint64_t ptsUs)
+        {
+            if (stopFlag.load(std::memory_order_acquire) || !transport || !transport->IsConnected() || !data || len == 0)
+                return false;
+
+            if (w > 0 && h > 0)
+            {
+                width.store(w, std::memory_order_relaxed);
+                height.store(h, std::memory_order_relaxed);
+            }
+
+            if (flags == 2)
+            {
+                std::lock_guard<std::mutex> lock(spsMutex);
+                spsPpsCache.assign(data, data + len);
+                return true;
+            }
+
+            if (!authenticated.load(std::memory_order_acquire)) return false;
+
+            const bool isKey = (flags == 1);
+            std::vector<uint8_t> combined;
+            const uint8_t* payloadPtr = data;
+            size_t payloadLen = len;
+
+            if (isKey && !ContainsSpsNal(data, len))
+            {
+                std::lock_guard<std::mutex> lock(spsMutex);
+                if (!spsPpsCache.empty())
+                {
+                    combined.reserve(spsPpsCache.size() + len);
+                    combined.insert(combined.end(), spsPpsCache.begin(), spsPpsCache.end());
+                    combined.insert(combined.end(), data, data + len);
+                    payloadPtr = combined.data();
+                    payloadLen = combined.size();
+                }
+            }
+
+            size_t maxChunk = 1152;
+            if (transport->IsRelayMode()) maxChunk = 16384;
+            else if (transport->GetRoute() == static_cast<int32_t>(TransportRoute::Tailscale)) maxChunk = 1024;
+            else if (transport->GetRoute() == static_cast<int32_t>(TransportRoute::LanIPv4)) maxChunk = 1380;
+
+            const uint32_t totalChunks = static_cast<uint32_t>((payloadLen + maxChunk - 1) / maxChunk);
+            if (totalChunks == 0 || totalChunks > 65535) return false;
+            const uint32_t frameId = frameIdCounter.fetch_add(1, std::memory_order_relaxed);
+            const uint64_t capUs = ptsUs > 0 ? ptsUs : MobileTransport::NowMicros();
+            const int copies = (isKey && !transport->IsRelayMode()) ? 2 : 1;
+
+            std::vector<uint8_t> pkt(sizeof(osmium::proto::VideoChunkHeader) + maxChunk);
+            for (int copy = 0; copy < copies; ++copy)
+            {
+                for (uint32_t ci = 0; ci < totalChunks; ++ci)
+                {
+                    const size_t off = static_cast<size_t>(ci) * maxChunk;
+                    const size_t sliceLen = std::min(maxChunk, payloadLen - off);
+                    const size_t pktSize = sizeof(osmium::proto::VideoChunkHeader) + sliceLen;
+                    auto* hdr = reinterpret_cast<osmium::proto::VideoChunkHeader*>(pkt.data());
+                    std::memset(hdr, 0, sizeof(*hdr));
+                    hdr->frameId = frameId;
+                    hdr->chunkIndex = static_cast<uint16_t>(ci);
+                    hdr->totalChunks = static_cast<uint16_t>(totalChunks);
+                    hdr->codecId = static_cast<uint8_t>(osmium::proto::VideoCodecId::H264);
+                    hdr->isKeyFrame = isKey ? 1 : 0;
+                    hdr->width = static_cast<uint16_t>(width.load(std::memory_order_relaxed));
+                    hdr->height = static_cast<uint16_t>(height.load(std::memory_order_relaxed));
+                    hdr->colorFlags = 0;
+                    hdr->captureTimeUs = capUs;
+                    std::memcpy(pkt.data() + sizeof(osmium::proto::VideoChunkHeader), payloadPtr + off, sliceLen);
+                    transport->SendEncrypted(osmium::proto::AppPacketType::VideoChunk, pkt.data(), pktSize);
+                }
+            }
+            return true;
+        }
+
+        void RecvLoop()
+        {
+            uint64_t lastRxMs = MobileTransport::NowMillis();
+            uint64_t lastStatusMs = 0;
+            std::vector<uint8_t> plain;
+
+            while (!stopFlag.load(std::memory_order_acquire) && transport && transport->IsConnected())
+            {
+                const uint64_t nowMs = MobileTransport::NowMillis();
+                if (authenticated.load(std::memory_order_acquire) && nowMs - lastStatusMs >= 2000ULL)
+                {
+                    lastStatusMs = nowMs;
+                    SendHostStatus();
+                }
+
+                int rc = transport->ReceiveEncrypted(plain, 25);
+                if (rc < 0)
+                {
+                    PushEventStr(4, "连接已断开");
+                    break;
+                }
+                if (rc == 0)
+                {
+                    if (MobileTransport::NowMillis() - lastRxMs > 20000ULL)
+                    {
+                        PushEventStr(4, "主控端连接超时");
+                        break;
+                    }
+                    continue;
+                }
+                if (plain.size() < sizeof(osmium::proto::AppPacketHeader)) continue;
+                lastRxMs = MobileTransport::NowMillis();
+
+                const auto* hdr = reinterpret_cast<const osmium::proto::AppPacketHeader*>(plain.data());
+                const auto type = static_cast<osmium::proto::AppPacketType>(hdr->type);
+
+                if (type == osmium::proto::AppPacketType::AuthRequest &&
+                    plain.size() >= sizeof(osmium::proto::AuthRequestPayload))
+                {
+                    const auto* req = reinterpret_cast<const osmium::proto::AuthRequestPayload*>(plain.data());
+                    uint8_t diff = 0;
+                    for (int i = 0; i < 32; ++i) diff |= (req->authTag[i] ^ expectedAuthTag[i]);
+
+                    osmium::proto::AuthResponsePayload resp{};
+                    resp.accepted = (diff == 0) ? 1 : 0;
+                    resp.errorCode = (diff == 0) ? 0 : 1;
+                    std::snprintf(resp.message, sizeof(resp.message), "%s",
+                                  diff == 0 ? "Authenticated" : "Invalid auth tag");
+                    transport->SendEncrypted(osmium::proto::AppPacketType::AuthResponse, &resp, sizeof(resp));
+                    if (!transport->IsRelayMode())
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        transport->SendEncrypted(osmium::proto::AppPacketType::AuthResponse, &resp, sizeof(resp));
+                    }
+                    if (diff == 0)
+                    {
+                        bool firstAuth = !authenticated.exchange(true, std::memory_order_acq_rel);
+                        if (firstAuth)
+                        {
+                            SendHostStatus();
+                            lastStatusMs = MobileTransport::NowMillis();
+                            PushEvent(10); // HostAuthenticated
+                            PushEvent(11); // Request initial IDR immediately
+                        }
+                    }
+                    else
+                    {
+                        PushEventStr(4, "安全凭证校验失败");
+                        break;
+                    }
+                    continue;
+                }
+
+                if (type == osmium::proto::AppPacketType::Ping &&
+                    plain.size() >= sizeof(osmium::proto::PingPongPayload))
+                {
+                    osmium::proto::PingPongPayload pong{};
+                    std::memcpy(&pong, plain.data(), sizeof(pong));
+                    pong.hdr.flags = 0;
+                    pong.hdr.reserved = 0;
+                    pong.hostTimeUs = MobileTransport::NowMicros();
+                    transport->SendEncrypted(osmium::proto::AppPacketType::Pong, &pong, sizeof(pong));
+                    continue;
+                }
+
+                if (type == osmium::proto::AppPacketType::Disconnect)
+                {
+                    PushEventStr(4, "对方已断开连接");
+                    break;
+                }
+
+                if (!authenticated.load(std::memory_order_acquire)) continue;
+
+                if (type == osmium::proto::AppPacketType::VideoIdrRequest)
+                {
+                    uint64_t tNow = MobileTransport::NowMillis();
+                    if (tNow - lastIdrReqMs.load(std::memory_order_relaxed) >= 250ULL)
+                    {
+                        lastIdrReqMs.store(tNow, std::memory_order_relaxed);
+                        PushEvent(11);
+                    }
+                    continue;
+                }
+
+                // Reliable input feedback & deduplication
+                const bool hasSeq = (hdr->flags & osmium::proto::kAppFlagHasActionSeq) != 0 && hdr->reserved != 0;
+                if (hasSeq)
+                {
+                    SendControlFeedback(hdr->reserved);
+                    if (IsDuplicateActionSeq(hdr->reserved)) continue;
+                }
+
+                char jbuf[512];
+                if (type == osmium::proto::AppPacketType::InputMouseMove &&
+                    plain.size() >= sizeof(osmium::proto::InputMouseMovePayload))
+                {
+                    const auto* p = reinterpret_cast<const osmium::proto::InputMouseMovePayload*>(plain.data());
+                    int n = std::snprintf(jbuf, sizeof(jbuf),
+                                          "{\"k\":\"mm\",\"a\":%u,\"x\":%.5f,\"y\":%.5f}",
+                                          p->isAbsolute, p->xOrDeltaX, p->yOrDeltaY);
+                    if (n > 0) PushEvent(12, jbuf, static_cast<size_t>(n));
+                }
+                else if (type == osmium::proto::AppPacketType::InputMouseButton &&
+                         plain.size() >= sizeof(osmium::proto::InputMouseButtonPayload))
+                {
+                    const auto* p = reinterpret_cast<const osmium::proto::InputMouseButtonPayload*>(plain.data());
+                    int n = std::snprintf(jbuf, sizeof(jbuf),
+                                          "{\"k\":\"mb\",\"b\":%u,\"d\":%u}", p->button, p->isDown);
+                    if (n > 0) PushEvent(12, jbuf, static_cast<size_t>(n));
+                }
+                else if (type == osmium::proto::AppPacketType::InputMouseWheel &&
+                         plain.size() >= sizeof(osmium::proto::InputMouseWheelPayload))
+                {
+                    const auto* p = reinterpret_cast<const osmium::proto::InputMouseWheelPayload*>(plain.data());
+                    int n = std::snprintf(jbuf, sizeof(jbuf),
+                                          "{\"k\":\"mw\",\"dx\":%d,\"dy\":%d}",
+                                          static_cast<int>(p->deltaX), static_cast<int>(p->deltaY));
+                    if (n > 0) PushEvent(12, jbuf, static_cast<size_t>(n));
+                }
+                else if (type == osmium::proto::AppPacketType::InputTouch &&
+                         plain.size() >= osmium::proto::kInputTouchHeaderSize)
+                {
+                    const uint8_t rawCount = plain.data()[sizeof(osmium::proto::AppPacketHeader)];
+                    const size_t cnt = std::min<size_t>(rawCount, osmium::proto::kMaxTouchContacts);
+                    if (plain.size() >= osmium::proto::kInputTouchHeaderSize + cnt * sizeof(osmium::proto::InputTouchContact))
+                    {
+                        const auto* cs = reinterpret_cast<const osmium::proto::InputTouchContact*>(
+                            plain.data() + osmium::proto::kInputTouchHeaderSize);
+                        std::string s = "{\"k\":\"tc\",\"c\":[";
+                        for (size_t i = 0; i < cnt; ++i)
+                        {
+                            if (i > 0) s.push_back(',');
+                            char item[96];
+                            std::snprintf(item, sizeof(item),
+                                          "{\"i\":%u,\"p\":%u,\"x\":%.5f,\"y\":%.5f}",
+                                          cs[i].id, cs[i].phase, cs[i].x, cs[i].y);
+                            s += item;
+                        }
+                        s += "]}";
+                        PushEventStr(12, s);
+                    }
+                }
+                else if (type == osmium::proto::AppPacketType::InputKey &&
+                         plain.size() >= sizeof(osmium::proto::InputKeyPayload))
+                {
+                    const auto* p = reinterpret_cast<const osmium::proto::InputKeyPayload*>(plain.data());
+                    int n = std::snprintf(jbuf, sizeof(jbuf),
+                                          "{\"k\":\"ky\",\"vk\":%u,\"d\":%u}",
+                                          static_cast<unsigned>(p->vkCode), p->isDown);
+                    if (n > 0) PushEvent(12, jbuf, static_cast<size_t>(n));
+                }
+                else if (type == osmium::proto::AppPacketType::InputUnicodeText &&
+                         plain.size() > sizeof(osmium::proto::AppPacketHeader))
+                {
+                    const char* txt = reinterpret_cast<const char*>(plain.data() + sizeof(osmium::proto::AppPacketHeader));
+                    size_t txtLen = plain.size() - sizeof(osmium::proto::AppPacketHeader);
+                    std::string s = "{\"k\":\"tx\",\"t\":\"" + EscapeJson(txt, txtLen) + "\"}";
+                    PushEventStr(12, s);
+                }
+            }
+        }
+    };
+
+    static std::mutex g_ActiveHostMutex;
+    static MobileHostContext* g_ActiveHostCtx = nullptr;
+
+    int32_t OsmiumMobile_DeriveHostSessionMaterial(
+        void* keyHandle,
+        const uint8_t* clientPubSpkiDer,
+        int32_t clientPubLen,
+        const uint8_t* sessionToken16,
+        const uint8_t* challengeNonce,
+        int32_t nonceLen,
+        const char* accessCodeUtf8,
+        uint8_t* outAesKey32,
+        uint8_t* outAuthTag32)
+    {
+        if (!keyHandle || !clientPubSpkiDer || clientPubLen <= 0 || !sessionToken16 ||
+            !outAesKey32 || !outAuthTag32)
+        {
+            return 0;
+        }
+        auto* pair = static_cast<EcdhKeyPair*>(keyHandle);
+        return DeriveSessionMaterial(
+                   *pair,
+                   clientPubSpkiDer,
+                   static_cast<size_t>(clientPubLen),
+                   sessionToken16,
+                   challengeNonce,
+                   nonceLen > 0 ? static_cast<size_t>(nonceLen) : 0,
+                   accessCodeUtf8 ? accessCodeUtf8 : "",
+                   outAesKey32,
+                   outAuthTag32,
+                   true)
+                   ? 1
+                   : 0;
+    }
+
+    int32_t OsmiumMobile_SetTransportRole(void* transport, int32_t role)
+    {
+        if (!transport) return 0;
+        auto* tx = static_cast<MobileTransport*>(transport);
+        tx->SetLocalRole(role == 2 ? osmium::proto::PeerRole::Host : osmium::proto::PeerRole::Client);
+        return 1;
+    }
+
+    void* OsmiumMobile_StartHostSession(
+        void* transport,
+        const uint8_t* expectedAuthTag32,
+        int32_t screenWidth,
+        int32_t screenHeight,
+        int32_t targetFps)
+    {
+        if (!transport || !expectedAuthTag32) return nullptr;
+        auto* ctx = new MobileHostContext();
+        ctx->transport = static_cast<MobileTransport*>(transport);
+        std::memcpy(ctx->expectedAuthTag, expectedAuthTag32, 32);
+        ctx->width.store(screenWidth > 0 ? screenWidth : 720, std::memory_order_relaxed);
+        ctx->height.store(screenHeight > 0 ? screenHeight : 1600, std::memory_order_relaxed);
+        ctx->fps.store(targetFps > 0 ? targetFps : 30, std::memory_order_relaxed);
+
+        {
+            std::lock_guard<std::mutex> lock(g_ActiveHostMutex);
+            g_ActiveHostCtx = ctx;
+        }
+
+        ctx->recvThread = std::thread([ctx]() { ctx->RecvLoop(); });
+        return ctx;
+    }
+
+    void OsmiumMobile_StopHostSession(void* hostSession)
+    {
+        if (!hostSession) return;
+        auto* ctx = static_cast<MobileHostContext*>(hostSession);
+        ctx->stopFlag.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(g_ActiveHostMutex);
+            if (g_ActiveHostCtx == ctx) g_ActiveHostCtx = nullptr;
+        }
+        if (ctx->transport && ctx->transport->IsConnected())
+        {
+            osmium::proto::AppPacketHeader disc{};
+            ctx->transport->SendEncrypted(osmium::proto::AppPacketType::Disconnect, &disc, sizeof(disc));
+        }
+        if (ctx->recvThread.joinable()) ctx->recvThread.join();
+        delete ctx;
+    }
+
+    int32_t OsmiumMobile_PollHostEvent(
+        void* hostSession,
+        OsmiumMobileEvent* outEvent,
+        uint8_t* outPayload,
+        int32_t payloadCap)
+    {
+        if (!hostSession || !outEvent) return 0;
+        auto* ctx = static_cast<MobileHostContext*>(hostSession);
+        std::lock_guard<std::mutex> lock(ctx->eventMutex);
+        if (ctx->eventQueue.empty()) return 0;
+        auto ev = std::move(ctx->eventQueue.front());
+        ctx->eventQueue.pop_front();
+        outEvent->type = ev.type;
+        outEvent->flags = ev.flags;
+        const int32_t copyLen = std::min<int32_t>(static_cast<int32_t>(ev.payload.size()), payloadCap);
+        outEvent->payloadLen = copyLen;
+        if (copyLen > 0 && outPayload)
+        {
+            std::memcpy(outPayload, ev.payload.data(), static_cast<size_t>(copyLen));
+        }
+        return 1;
+    }
+
+    int32_t OsmiumMobile_HostSendH264(
+        void* hostSession,
+        const uint8_t* data,
+        int32_t len,
+        int32_t width,
+        int32_t height,
+        int32_t flags,
+        uint64_t captureTimeUs)
+    {
+        if (!hostSession || !data || len <= 0) return 0;
+        auto* ctx = static_cast<MobileHostContext*>(hostSession);
+        return ctx->SendH264Frame(data, static_cast<size_t>(len), width, height, flags, captureTimeUs) ? 1 : 0;
+    }
+
+    JNIEXPORT jboolean JNICALL
+    Java_com_osmium_osmium_1mobile_ScreenCaptureService_nativePushH264(
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jbyteArray dataArr,
+        jint offset,
+        jint length,
+        jint width,
+        jint height,
+        jint flags,
+        jlong ptsUs)
+    {
+        if (!dataArr || length <= 0 || offset < 0) return JNI_FALSE;
+        std::lock_guard<std::mutex> lock(g_ActiveHostMutex);
+        if (!g_ActiveHostCtx) return JNI_FALSE;
+        jbyte* elems = env->GetByteArrayElements(dataArr, nullptr);
+        if (!elems) return JNI_FALSE;
+        bool ok = g_ActiveHostCtx->SendH264Frame(
+            reinterpret_cast<const uint8_t*>(elems + offset),
+            static_cast<size_t>(length),
+            width,
+            height,
+            flags,
+            ptsUs > 0 ? static_cast<uint64_t>(ptsUs) : 0ULL);
+        env->ReleaseByteArrayElements(dataArr, elems, JNI_ABORT);
+        return ok ? JNI_TRUE : JNI_FALSE;
+    }
 }

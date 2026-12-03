@@ -85,6 +85,15 @@ public sealed partial class MainWindow : Window
         App.Engine.Coordinator.HostSessionEnded += _ => DispatcherQueue.TryEnqueue(OnHostSessionEnded);
         App.Engine.QuickLaunch.AppLaunchedOnHost += args =>
             DispatcherQueue.TryEnqueue(() => OnQuickLaunchAppStartedOnHost(args));
+        App.Engine.NotificationMirror.RemoteNotificationReceived += dto =>
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                string title = $"[{dto.SourceDeviceName}] {dto.AppName}";
+                string body = string.IsNullOrWhiteSpace(dto.Body)
+                    ? dto.Title
+                    : (string.IsNullOrWhiteSpace(dto.Title) ? dto.Body : $"{dto.Title}：{dto.Body}");
+                _trayIcon?.ShowNotification(title, body);
+            });
         App.Engine.AccountService.SessionChanged += () => DispatcherQueue.TryEnqueue(() =>
         {
             ApplyLocalization();

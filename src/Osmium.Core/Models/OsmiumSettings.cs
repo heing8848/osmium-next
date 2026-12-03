@@ -584,6 +584,12 @@ public sealed class OsmiumSettings
         set;
     } = true;
 
+    public bool EnableNotificationMirroring
+    {
+        get;
+        set;
+    } = false;
+
     public bool HostAllowFileTransfer
     {
         get;

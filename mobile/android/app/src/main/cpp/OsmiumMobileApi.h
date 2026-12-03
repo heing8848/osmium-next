@@ -307,6 +307,48 @@ OSMIUM_MOBILE_API int32_t OsmiumMobile_SendAuxData(
     const uint8_t* data,
     int32_t len);
 
+// ---------------------------------------------------------------------------
+// Android Host Mode (PC -> Phone / Phone -> Phone)
+// ---------------------------------------------------------------------------
+OSMIUM_MOBILE_API int32_t OsmiumMobile_DeriveHostSessionMaterial(
+    void* keyHandle,
+    const uint8_t* clientPubSpkiDer,
+    int32_t clientPubLen,
+    const uint8_t* sessionToken16,
+    const uint8_t* challengeNonce,
+    int32_t nonceLen,
+    const char* accessCodeUtf8,
+    uint8_t* outAesKey32,
+    uint8_t* outAuthTag32);
+
+OSMIUM_MOBILE_API int32_t OsmiumMobile_SetTransportRole(
+    void* transport,
+    int32_t role); // 1=Client, 2=Host
+
+OSMIUM_MOBILE_API void* OsmiumMobile_StartHostSession(
+    void* transport,
+    const uint8_t* expectedAuthTag32,
+    int32_t screenWidth,
+    int32_t screenHeight,
+    int32_t targetFps);
+
+OSMIUM_MOBILE_API void OsmiumMobile_StopHostSession(void* hostSession);
+
+OSMIUM_MOBILE_API int32_t OsmiumMobile_PollHostEvent(
+    void* hostSession,
+    OsmiumMobileEvent* outEvent,
+    uint8_t* outPayload,
+    int32_t payloadCap);
+
+OSMIUM_MOBILE_API int32_t OsmiumMobile_HostSendH264(
+    void* hostSession,
+    const uint8_t* data,
+    int32_t len,
+    int32_t width,
+    int32_t height,
+    int32_t flags, // 0=P-frame, 1=IDR, 2=SPS/PPS codec config
+    uint64_t captureTimeUs);
+
 #ifdef __cplusplus
 }
 #endif

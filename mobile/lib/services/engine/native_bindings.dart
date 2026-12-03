@@ -463,6 +463,110 @@ class NativeBindings {
           Int32 Function(Pointer<Void>, Pointer<Uint8>, Int32),
           int Function(Pointer<Void>, Pointer<Uint8>, int)
         >('OsmiumMobile_SendAuxData');
+
+    try {
+      deriveHostSessionMaterial = _lib
+          .lookupFunction<
+            Int32 Function(
+              Pointer<Void>,
+              Pointer<Uint8>,
+              Int32,
+              Pointer<Uint8>,
+              Pointer<Uint8>,
+              Int32,
+              Pointer<Utf8>,
+              Pointer<Uint8>,
+              Pointer<Uint8>,
+            ),
+            int Function(
+              Pointer<Void>,
+              Pointer<Uint8>,
+              int,
+              Pointer<Uint8>,
+              Pointer<Uint8>,
+              int,
+              Pointer<Utf8>,
+              Pointer<Uint8>,
+              Pointer<Uint8>,
+            )
+          >('OsmiumMobile_DeriveHostSessionMaterial');
+    } catch (_) {
+      deriveHostSessionMaterial = null;
+    }
+
+    try {
+      setTransportRole = _lib
+          .lookupFunction<
+            Int32 Function(Pointer<Void>, Int32),
+            int Function(Pointer<Void>, int)
+          >('OsmiumMobile_SetTransportRole');
+    } catch (_) {
+      setTransportRole = null;
+    }
+
+    try {
+      startHostSession = _lib
+          .lookupFunction<
+            Pointer<Void> Function(
+              Pointer<Void>,
+              Pointer<Uint8>,
+              Int32,
+              Int32,
+              Int32,
+            ),
+            Pointer<Void> Function(Pointer<Void>, Pointer<Uint8>, int, int, int)
+          >('OsmiumMobile_StartHostSession');
+    } catch (_) {
+      startHostSession = null;
+    }
+
+    try {
+      stopHostSession = _lib
+          .lookupFunction<
+            Void Function(Pointer<Void>),
+            void Function(Pointer<Void>)
+          >('OsmiumMobile_StopHostSession');
+    } catch (_) {
+      stopHostSession = null;
+    }
+
+    try {
+      pollHostEvent = _lib
+          .lookupFunction<
+            Int32 Function(
+              Pointer<Void>,
+              Pointer<OsmiumMobileEventStruct>,
+              Pointer<Uint8>,
+              Int32,
+            ),
+            int Function(
+              Pointer<Void>,
+              Pointer<OsmiumMobileEventStruct>,
+              Pointer<Uint8>,
+              int,
+            )
+          >('OsmiumMobile_PollHostEvent');
+    } catch (_) {
+      pollHostEvent = null;
+    }
+
+    try {
+      hostSendH264 = _lib
+          .lookupFunction<
+            Int32 Function(
+              Pointer<Void>,
+              Pointer<Uint8>,
+              Int32,
+              Int32,
+              Int32,
+              Int32,
+              Uint64,
+            ),
+            int Function(Pointer<Void>, Pointer<Uint8>, int, int, int, int, int)
+          >('OsmiumMobile_HostSendH264');
+    } catch (_) {
+      hostSendH264 = null;
+    }
   }
 
   final DynamicLibrary _lib;
@@ -593,4 +697,44 @@ class NativeBindings {
   late final void Function(Pointer<Void>, int) sendSystemAction;
   late final void Function(Pointer<Void>) requestIdr;
   late final int Function(Pointer<Void>, Pointer<Uint8>, int) sendAuxData;
+
+  late final int Function(
+    Pointer<Void>,
+    Pointer<Uint8>,
+    int,
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+    int,
+    Pointer<Utf8>,
+    Pointer<Uint8>,
+    Pointer<Uint8>,
+  )?
+  deriveHostSessionMaterial;
+  late final int Function(Pointer<Void>, int)? setTransportRole;
+  late final Pointer<Void> Function(
+    Pointer<Void>,
+    Pointer<Uint8>,
+    int,
+    int,
+    int,
+  )?
+  startHostSession;
+  late final void Function(Pointer<Void>)? stopHostSession;
+  late final int Function(
+    Pointer<Void>,
+    Pointer<OsmiumMobileEventStruct>,
+    Pointer<Uint8>,
+    int,
+  )?
+  pollHostEvent;
+  late final int Function(
+    Pointer<Void>,
+    Pointer<Uint8>,
+    int,
+    int,
+    int,
+    int,
+    int,
+  )?
+  hostSendH264;
 }

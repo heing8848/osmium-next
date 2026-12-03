@@ -745,6 +745,141 @@ class OsmiumEngine {
     return (_bindings?.sendAuxData(session, ptr, data.length) ?? 0) != 0;
   }
 
+  // ---------------------------------------------------------------------------
+  // Android Host Mode (PC -> Phone / Phone -> Phone)
+  // ---------------------------------------------------------------------------
+
+  bool get isHostModeSupported =>
+      _bindings?.startHostSession != null &&
+      _bindings?.deriveHostSessionMaterial != null &&
+      _bindings?.setTransportRole != null;
+
+  DerivedSessionMaterial? deriveHostSessionMaterial({
+    required Pointer<Void> keyHandle,
+    required Uint8List clientPubSpkiDer,
+    required Uint8List sessionToken16,
+    required Uint8List challengeNonce,
+    required String accessCode,
+  }) {
+    final fn = _bindings?.deriveHostSessionMaterial;
+    if (fn == null || keyHandle == nullptr) return null;
+
+    final peerPtr = calloc<Uint8>(clientPubSpkiDer.length);
+    final tokenPtr = calloc<Uint8>(16);
+    final noncePtr = calloc<Uint8>(challengeNonce.length);
+    final codePtr = accessCode.toNativeUtf8();
+    final aesOut = calloc<Uint8>(32);
+    final tagOut = calloc<Uint8>(32);
+
+    try {
+      peerPtr.asTypedList(clientPubSpkiDer.length).setAll(0, clientPubSpkiDer);
+      tokenPtr.asTypedList(16).setAll(0, sessionToken16.take(16));
+      noncePtr.asTypedList(challengeNonce.length).setAll(0, challengeNonce);
+
+      final ok = fn(
+        keyHandle,
+        peerPtr,
+        clientPubSpkiDer.length,
+        tokenPtr,
+        noncePtr,
+        challengeNonce.length,
+        codePtr,
+        aesOut,
+        tagOut,
+      );
+      if (ok == 0) return null;
+      return DerivedSessionMaterial(
+        aesKey32: Uint8List.fromList(aesOut.asTypedList(32)),
+        authTag32: Uint8List.fromList(tagOut.asTypedList(32)),
+      );
+    } finally {
+      calloc.free(peerPtr);
+      calloc.free(tokenPtr);
+      calloc.free(noncePtr);
+      calloc.free(codePtr);
+      calloc.free(aesOut);
+      calloc.free(tagOut);
+    }
+  }
+
+  bool setTransportRole(Pointer<Void> transport, int role) {
+    final fn = _bindings?.setTransportRole;
+    if (fn == null || transport == nullptr) return false;
+    return fn(transport, role) != 0;
+  }
+
+  Pointer<Void>? startHostSession({
+    required Pointer<Void> transport,
+    required Uint8List expectedAuthTag32,
+    required int screenWidth,
+    required int screenHeight,
+    int targetFps = 30,
+  }) {
+    final fn = _bindings?.startHostSession;
+    if (fn == null || transport == nullptr || expectedAuthTag32.length < 32) {
+      return null;
+    }
+    final tagPtr = calloc<Uint8>(32);
+    try {
+      tagPtr.asTypedList(32).setAll(0, expectedAuthTag32.take(32));
+      final handle = fn(
+        transport,
+        tagPtr,
+        screenWidth,
+        screenHeight,
+        targetFps,
+      );
+      return handle == nullptr ? null : handle;
+    } finally {
+      calloc.free(tagPtr);
+    }
+  }
+
+  void stopHostSession(Pointer<Void>? hostSession) {
+    if (hostSession == null || hostSession == nullptr) return;
+    _bindings?.stopHostSession?.call(hostSession);
+  }
+
+  NativeEngineEvent? pollHostEvent(Pointer<Void>? hostSession) {
+    final fn = _bindings?.pollHostEvent;
+    if (fn == null || hostSession == null || hostSession == nullptr) {
+      return null;
+    }
+    final ev = _pollEventStruct ??= calloc<OsmiumMobileEventStruct>();
+    var buf = _ensurePollEventBuf(36864);
+    var res = fn(hostSession, ev, buf, _pollEventBufCap);
+    if (res == -1 &&
+        ev.ref.payloadLen > _pollEventBufCap &&
+        ev.ref.payloadLen <= 2 * 1024 * 1024) {
+      buf = _ensurePollEventBuf(ev.ref.payloadLen);
+      res = fn(hostSession, ev, buf, _pollEventBufCap);
+    }
+    if (res <= 0) return null;
+    final len = ev.ref.payloadLen.clamp(0, _pollEventBufCap);
+    return NativeEngineEvent(
+      type: ev.ref.type,
+      flags: ev.ref.flags,
+      payload: len > 0
+          ? Uint8List.fromList(buf.asTypedList(len))
+          : Uint8List(0),
+    );
+  }
+
+  bool hostSendH264({
+    required Pointer<Void> hostSession,
+    required Uint8List data,
+    required int width,
+    required int height,
+    required int flags,
+    required int captureTimeUs,
+  }) {
+    final fn = _bindings?.hostSendH264;
+    if (fn == null || hostSession == nullptr || data.isEmpty) return false;
+    final ptr = _ensureAuxSendBuf(data.length);
+    ptr.asTypedList(data.length).setAll(0, data);
+    return fn(hostSession, ptr, data.length, width, height, flags, captureTimeUs) != 0;
+  }
+
   Pointer<OsmiumMobileClientConfigStruct> _allocConfig(OsmiumSettings s) {
     final ptr = calloc<OsmiumMobileClientConfigStruct>();
     ptr.ref

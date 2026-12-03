@@ -106,6 +106,30 @@ public sealed partial class SettingsPage : Page
         RefreshPrivacyWallpaperButtons();
     }
 
+    private void NotificationMirrorSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        App.Engine.SettingsService.Settings.EnableNotificationMirroring = NotificationMirrorSwitch.IsOn;
+        App.Engine.SettingsService.SaveSettings();
+    }
+
+    private async void TestNotifyMirrorBtn_Click(object sender, RoutedEventArgs e)
+    {
+        TestNotifyMirrorBtn.IsEnabled = false;
+        try
+        {
+            await App.Engine.NotificationMirror.BroadcastLocalNotificationAsync(
+                appName: "Osmium",
+                title: "跨设备通知同步测试",
+                body: $"来自 {Environment.MachineName} 的测试通知（未连接远控也可送达）",
+                forceEvenIfMirrorDisabled: true);
+        }
+        finally
+        {
+            TestNotifyMirrorBtn.IsEnabled = true;
+        }
+    }
+
     private void NetworkSetting_Toggled(object sender, RoutedEventArgs e)
     {
         if (_loading) return;

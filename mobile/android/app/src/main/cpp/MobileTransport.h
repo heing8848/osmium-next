@@ -53,6 +53,13 @@ namespace osmium::mobile
 
         void SetPreferTailscale(bool prefer) { m_PreferTailscale.store(prefer, std::memory_order_release); }
         bool GetPreferTailscale() const { return m_PreferTailscale.load(std::memory_order_acquire); }
+        void SetLocalRole(proto::PeerRole role) { m_LocalRole = role; }
+        proto::PeerRole GetLocalRole() const { return m_LocalRole; }
+        proto::PeerRole ExpectedRemoteRole() const
+        {
+            return m_LocalRole == proto::PeerRole::Host ? proto::PeerRole::Client : proto::PeerRole::Host;
+        }
+        bool IsRelayMode() const { return m_RelayMode.load(std::memory_order_acquire); }
 
         bool InitializeAndProbeStun(
             const char* stunHost,

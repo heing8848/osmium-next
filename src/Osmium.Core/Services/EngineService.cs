@@ -115,6 +115,16 @@ public sealed class EngineService : IDisposable
         get;
     }
 
+    public AgentHarnessService AgentHarness
+    {
+        get;
+    }
+
+    public NotificationMirrorService NotificationMirror
+    {
+        get;
+    }
+
     public OsmiumCapabilities Capabilities
     {
         get;
@@ -145,6 +155,26 @@ public sealed class EngineService : IDisposable
         PeerCredentials = new PeerCredentialStore(SettingsService.DataDirectory, Logging);
         RemotePower = new RemotePowerService(SettingsService, AccountService, Coordinator, Logging);
         QuickLaunch = new QuickLaunchHostService(SettingsService, AccountService, Signaling, Coordinator, Logging);
+        AgentHarness = new AgentHarnessService(SettingsService.DataDirectory, Logging);
+        NotificationMirror = new NotificationMirrorService(SettingsService, AccountService, Signaling, Logging);
+        QuickLaunch.AgentHarness = AgentHarness;
+        QuickLaunch.NotificationMirror = NotificationMirror;
+
+        AgentHarness.ApprovalRequested += alert =>
+        {
+            _ = NotificationMirror.BroadcastLocalNotificationAsync(
+                appName: $"AI Agent ({alert.Harness})",
+                title: alert.Title,
+                body: string.IsNullOrWhiteSpace(alert.Detail) ? "请在 Osmium AI Agent 控制台查看并审批" : alert.Detail,
+                kind: alert.Kind == "question" ? "agent_question" : "agent_approval",
+                extraJson: System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    requestId = alert.RequestId,
+                    harness = alert.Harness,
+                    sessionId = alert.SessionId
+                }),
+                forceEvenIfMirrorDisabled: true);
+        };
 
         AccountService.DeviceRemoved += deviceId => DeviceWallpapers.RemoveWallpaper(deviceId);
         AccountService.CanAdoptDeviceId = deviceId => !Signaling.IsDeviceIdRejectedForAuth(deviceId);
@@ -481,6 +511,8 @@ public sealed class EngineService : IDisposable
 
         _ltokenRefreshTimer.Dispose();
         QuickLaunch.Dispose();
+        AgentHarness.Dispose();
+        NotificationMirror.Dispose();
         Coordinator.Dispose();
         Signaling.Dispose();
         AccountService.Dispose();

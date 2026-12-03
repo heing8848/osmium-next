@@ -1,15 +1,15 @@
 {
-  "version": "next-1.10",
-  "buildNumber": 20,
+  "version": "next-1.11",
+  "buildNumber": 21,
   "releasedAt": "2026-12-03",
-  "notes": "Osmium next-1.10 更新内容：\n1. 彻底修复 USB/IP 虚拟声卡与虚拟麦克风无声根因：移除被 usbip2_ude.sys 内核拦截的 altSetting 门控，并打通主传输音频降级通道与 SDL3 音频流绑定，实机验证电脑↔电脑、手机↔电脑双向声音与麦克风完全恢复。\n2. 全面升级文件传输稳定性与生态体验：根治多通道传输中途卡死（消除双层 ARQ 重传风暴与 KCP 突发拥塞），Android 端支持点击已接收文件直接调用系统应用打开，新增系统分享面板 AirDrop 式单/多文件直发电脑，Windows 端新增资源管理器右键“通过 Osmium 发送到设备”及可配置默认接收目录。\n3. 升级双向实时剪贴板同步（文本与图片，PC↔PC、手机↔PC 均自动同步且防回环），设备预览卡右上角新增连接方式标签（LAN / Tailscale / IPv6 / P2P / 中继），桌面端连接默认全屏且被控端自动最小化。\n4. 手机端全新升级：新增游戏场景及 UU 远程风格多点触控 WASD 摇杆与悬浮虚拟按键编辑器、用户自定义组合键、大幅精简的悬浮球快捷面板。",
+  "notes": "Osmium next-1.11 更新内容：\n1. 全新 AI Agent Harness 远程控制台（Windows & Android 预览卡片下方直达）：实时监控本机/远端电脑上的 Claude Code、Codex、OpenCode、Hermes 会话列表、推理/工具调用时间线与实时状态，支持手机端直接派发新任务或续接历史会话，内置本地 HTTP 审批桥接与一键接入 Claude Code Hook，可在手机端直接回答模型提问或一键允许/拒绝工具调用。\n2. 跨设备常驻通知同步（双向可选开关，无需开启远程桌面）：Windows 自动读取系统操作中心通知、Android 通过系统通知监听服务实时双向推送至同账号在线设备，AI Agent 权限审批/模型提问也会即时推送提醒。\n3. 全方向设备互控（Android 被控模式，打通 电脑→手机、手机→手机）：Android 端「我的」页面支持开启“允许本机被远程控制”，基于 MediaProjection 硬件 H.264 低延迟编码、ECDH+AES-256-GCM 端到端加密通道（P2P/Tailscale/云端中继自动择优）与无障碍远程触控服务，实现多端全方向互控。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.10/Osmium-next-1.10-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.10/Osmium-next-1.10-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.11/Osmium-next-1.11-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.11/Osmium-next-1.11-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 20,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.10/Osmium-next-1.10-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.10/Osmium-next-1.10-Android.apk"
+    "versionCode": 21,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.11/Osmium-next-1.11-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.11/Osmium-next-1.11-Android.apk"
   }
 }

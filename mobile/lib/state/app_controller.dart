@@ -15,6 +15,7 @@ import '../services/account/account_service.dart';
 import '../services/engine/osmium_engine.dart';
 import '../services/engine/platform_bridge.dart';
 import '../services/network/wake_on_lan_service.dart';
+import '../services/session/android_host_controller.dart';
 import '../services/signaling/signaling_client.dart';
 import '../services/storage/device_wallpaper_store.dart';
 import '../services/storage/secure_storage_service.dart';
@@ -72,16 +73,33 @@ class AppController extends ChangeNotifier {
     required this.settingsRepo,
     required this.accountService,
     required this.signaling,
+    required this.engine,
+    required this.platformBridge,
     DeviceWallpaperStore? wallpaperStore,
   }) : wallpaperStore = wallpaperStore ?? DeviceWallpaperStore(),
        _account = accountService.session,
        // A saved sign-in shows device placeholders until the list arrives.
-       _refreshingDevices = accountService.isLoggedIn;
+       _refreshingDevices = accountService.isLoggedIn {
+    hostController = AndroidHostController(
+      engine: engine,
+      platformBridge: platformBridge,
+      signaling: signaling,
+      getSettings: () => _settings,
+    );
+    hostController.addListener(_onHostControllerChanged);
+  }
 
   final SettingsRepository settingsRepo;
   final AccountService accountService;
   final SignalingClient signaling;
+  final OsmiumEngine engine;
+  final PlatformBridge platformBridge;
   final DeviceWallpaperStore wallpaperStore;
+  late final AndroidHostController hostController;
+
+  void _onHostControllerChanged() {
+    notifyListeners();
+  }
 
   bool _initialized = false;
   bool get initialized => _initialized;
@@ -263,7 +281,10 @@ class AppController extends ChangeNotifier {
   StreamSubscription<void>? _sigUnreachableSub;
   StreamSubscription<void>? _sigQuickLaunchSyncSub;
   StreamSubscription<(String, String?)>? _sigDeviceIdSub;
+  StreamSubscription<IncomingQuickLaunchValidateReqEvent>? _sigValidateReqSub;
+  StreamSubscription<Map<String, dynamic>>? _postedNotifSub;
   StreamSubscription<AccountSessionData?>? _acctSub;
+  final Map<String, int> _recentNotifHashes = <String, int>{};
 
   // Startup-only alert: once signaling has registered, later drops just show
   // as an offline state, like the Windows client.
@@ -336,6 +357,25 @@ class AppController extends ChangeNotifier {
       unawaited(_adoptAssignedDeviceIdentity(newId, newSecret));
     });
 
+    _sigValidateReqSub = signaling.incomingValidateReqStream.listen((req) {
+      unawaited(_handleIncomingValidateRequest(req));
+    });
+
+    _postedNotifSub = platformBridge.postedNotifications.listen((payload) {
+      if (!_settings.enableNotificationMirroring) return;
+      final appName = (payload['appName'] ?? '').toString().trim();
+      final title = (payload['title'] ?? '').toString().trim();
+      final body = (payload['body'] ?? '').toString().trim();
+      if (title.isEmpty && body.isEmpty) return;
+      unawaited(
+        broadcastLocalNotification(
+          appName: appName.isNotEmpty ? appName : 'Android',
+          title: title,
+          body: body,
+        ),
+      );
+    });
+
     _acctSub = accountService.sessionStream.listen((session) {
       final prevUserId = _account?.userId;
       final prevLtoken = _account?.ltoken;
@@ -380,6 +420,7 @@ class AppController extends ChangeNotifier {
       deviceName: _identity.deviceName,
       deviceSecret: _identity.deviceSecret,
       ltoken: accountService.currentLtoken,
+      allowRemote: _settings.allowRemoteControl,
     );
 
     _ltokenRefreshTimer?.cancel();
@@ -698,6 +739,7 @@ class AppController extends ChangeNotifier {
       _settings.signalingServerUrl,
     );
     final prevBypass = _settings.bypassLocalProxy;
+    final prevAllowRemote = _settings.allowRemoteControl;
     final nextSig = SignalingClient.normalizeServerUrl(next.signalingServerUrl);
     _settings = next;
     OsmiumHttpOverrides.bypassLocalProxy = next.bypassLocalProxy;
@@ -707,6 +749,12 @@ class AppController extends ChangeNotifier {
       signaling.updateServerUrl(nextSig);
     } else if (next.bypassLocalProxy != prevBypass) {
       signaling.forceReconnect();
+    }
+    if (next.allowRemoteControl != prevAllowRemote) {
+      signaling.updateAllowRemote(next.allowRemoteControl);
+      if (!next.allowRemoteControl && hostController.isActive) {
+        unawaited(hostController.stopActiveSession(notifyPeer: true));
+      }
     }
     notifyListeners();
     await settingsRepo.saveSettings(next);
@@ -988,6 +1036,182 @@ class AppController extends ChangeNotifier {
 
   static const String previewScreenSentinel = '__OSMIUM_PREVIEW_SCREEN__';
   static const String previewWallpaperSentinel = '__OSMIUM_PREVIEW_WALLPAPER__';
+  static const String agentRpcPrefix = '__OSMIUM_AGENT__:';
+  static const String notifyMirrorPrefix = '__OSMIUM_NOTIFY__:';
+
+  Future<Map<String, dynamic>> queryRemoteAgent(
+    String targetDeviceId,
+    Map<String, dynamic> requestPayload,
+  ) async {
+    final normTarget = DeviceIdentity.normalizeDeviceId(targetDeviceId);
+    if (normTarget.isEmpty ||
+        signaling.state != SignalingConnectionState.connected) {
+      return const {'ok': false, 'error': '信令未连接，无法获取远程 AI Agent 状态'};
+    }
+
+    final reqId =
+        'agt_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(0xFFFFFF)}';
+    final completer = Completer<QuickLaunchValidateResponseEvent?>();
+    late final StreamSubscription<QuickLaunchValidateResponseEvent> sub;
+    sub = signaling.quickLaunchValidateResponseStream.listen((evt) {
+      if (evt.requestId == reqId && !completer.isCompleted) {
+        completer.complete(evt);
+      }
+    });
+
+    try {
+      final encodedReq = base64Encode(utf8.encode(jsonEncode(requestPayload)));
+      final sent = signaling.sendQuickLaunchValidateRequest(
+        requestId: reqId,
+        targetDeviceId: normTarget,
+        path: '$agentRpcPrefix$encodedReq',
+      );
+      if (!sent) {
+        return const {'ok': false, 'error': '发送 AI Agent 请求失败'};
+      }
+
+      final res = await completer.future.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () => null,
+      );
+      if (res == null) {
+        return const {'ok': false, 'error': '远程主机响应超时（请确认对方已升级到 Osmium next-1.11）'};
+      }
+
+      final rawIcon = res.iconData.trim();
+      if (rawIcon.isEmpty) {
+        return {
+          'ok': false,
+          'error': res.reason.isNotEmpty
+              ? res.reason
+              : '目标设备暂不支持 AI Agent 控制台（请升级电脑端至 next-1.11）',
+        };
+      }
+
+      final comma = rawIcon.indexOf(',');
+      final b64 = comma >= 0 ? rawIcon.substring(comma + 1) : rawIcon;
+      final decodedText = utf8.decode(base64Decode(b64));
+      final parsed = jsonDecode(decodedText);
+      if (parsed is Map<String, dynamic>) {
+        return parsed;
+      }
+      return const {'ok': false, 'error': '返回数据格式异常'};
+    } catch (e) {
+      return {'ok': false, 'error': '读取 AI Agent 状态失败: $e'};
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  Future<void> _handleIncomingValidateRequest(
+    IncomingQuickLaunchValidateReqEvent req,
+  ) async {
+    if (!req.path.startsWith(notifyMirrorPrefix)) {
+      return;
+    }
+    var ok = false;
+    try {
+      final b64 = req.path.substring(notifyMirrorPrefix.length).trim();
+      final decoded = jsonDecode(utf8.decode(base64Decode(b64)));
+      if (decoded is Map<String, dynamic>) {
+        final appName = (decoded['app'] ?? '').toString().trim();
+        final title = (decoded['title'] ?? '').toString().trim();
+        final body = (decoded['body'] ?? '').toString().trim();
+        final srcName = (decoded['srcName'] ?? '').toString().trim();
+        final kind = (decoded['kind'] ?? 'notification').toString().trim();
+        final isAgentUrgent =
+            kind == 'agent_approval' || kind == 'agent_question';
+        if ((_settings.enableNotificationMirroring || isAgentUrgent) &&
+            (title.isNotEmpty || body.isNotEmpty)) {
+          final dedupKey = 'in:${req.requesterDeviceId}:$appName:$title:$body';
+          if (_tryMarkNotifHash(dedupKey, 10000)) {
+            await platformBridge.showMirroredNotification(
+              title: title.isNotEmpty ? title : appName,
+              body: body.isNotEmpty ? body : title,
+              appName: appName,
+              fromDevice: srcName.isNotEmpty ? srcName : req.requesterDeviceId,
+            );
+          }
+          ok = true;
+        }
+      }
+    } catch (_) {}
+    signaling.sendQuickLaunchValidateResponse(
+      requestId: req.requestId,
+      requesterDeviceId: req.requesterDeviceId,
+      ok: ok,
+      reason: ok ? 'DELIVERED' : 'IGNORED',
+    );
+  }
+
+  Future<int> broadcastLocalNotification({
+    required String appName,
+    required String title,
+    required String body,
+    String kind = 'notification',
+    bool force = false,
+  }) async {
+    if (!force && !_settings.enableNotificationMirroring) return 0;
+    if (signaling.state != SignalingConnectionState.connected) return 0;
+    final cleanTitle = title.replaceAll('\r', '').trim();
+    final cleanBody = body.replaceAll('\r', '').trim();
+    if (cleanTitle.isEmpty && cleanBody.isEmpty) return 0;
+
+    if (!force && !_tryMarkNotifHash('out:$appName:$cleanTitle:$cleanBody', 8000)) {
+      return 0;
+    }
+
+    final localId = DeviceIdentity.normalizeDeviceId(_identity.deviceId);
+    final targets = _accountDevices
+        .where(
+          (d) =>
+              d.isOnline &&
+              DeviceIdentity.normalizeDeviceId(d.deviceId) != localId,
+        )
+        .take(8)
+        .toList();
+    if (targets.isEmpty) return 0;
+
+    String clip(String s, int maxLen) =>
+        s.length <= maxLen ? s : '${s.substring(0, maxLen)}…';
+
+    final payloadJson = jsonEncode({
+      'app': clip(appName.trim(), 48),
+      'title': clip(cleanTitle, 120),
+      'body': clip(cleanBody, 280),
+      'srcName': clip(_identity.deviceName, 48),
+      'kind': kind,
+      'ts': DateTime.now().millisecondsSinceEpoch,
+    });
+    final sentinelPath =
+        '$notifyMirrorPrefix${base64Encode(utf8.encode(payloadJson))}';
+
+    var sentCount = 0;
+    final rng = Random.secure();
+    for (final target in targets) {
+      final reqId =
+          'ntf_${DateTime.now().microsecondsSinceEpoch}_${rng.nextInt(0xFFFF)}';
+      if (signaling.sendQuickLaunchValidateRequest(
+        requestId: reqId,
+        targetDeviceId: target.deviceId,
+        path: sentinelPath,
+      )) {
+        sentCount++;
+      }
+    }
+    return sentCount;
+  }
+
+  bool _tryMarkNotifHash(String key, int ttlMs) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final prev = _recentNotifHashes[key];
+    if (prev != null && now - prev < ttlMs) return false;
+    _recentNotifHashes[key] = now;
+    if (_recentNotifHashes.length > 200) {
+      _recentNotifHashes.removeWhere((_, ts) => now - ts > 60000);
+    }
+    return true;
+  }
 
   /// Fetches a compressed live screen JPEG (or remote desktop wallpaper) over
   /// signaling using the exact same protocol as Windows `PeerDevicePage`.
@@ -1283,7 +1507,11 @@ class AppController extends ChangeNotifier {
     _sigUnreachableSub?.cancel();
     _sigQuickLaunchSyncSub?.cancel();
     _sigDeviceIdSub?.cancel();
+    _sigValidateReqSub?.cancel();
+    _postedNotifSub?.cancel();
     _acctSub?.cancel();
+    hostController.removeListener(_onHostControllerChanged);
+    hostController.dispose();
     _serverUnreachableCtrl.close();
     super.dispose();
   }
@@ -1294,6 +1522,8 @@ final appControllerProvider = ChangeNotifierProvider<AppController>((ref) {
     settingsRepo: ref.read(settingsRepositoryProvider),
     accountService: ref.read(accountServiceProvider),
     signaling: ref.read(signalingClientProvider),
+    engine: ref.read(osmiumEngineProvider),
+    platformBridge: ref.read(platformBridgeProvider),
     wallpaperStore: ref.read(deviceWallpaperStoreProvider),
   );
 });

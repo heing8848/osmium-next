@@ -528,6 +528,10 @@ public sealed partial class SettingsPage : Page
         {
             FileReceiveDirPathText.Text = s.ResolveFileReceiveDirectory();
         }
+        if (NotificationMirrorSwitch != null)
+        {
+            NotificationMirrorSwitch.IsOn = s.EnableNotificationMirroring;
+        }
         ShowSidebarDevicesSwitch.IsOn = s.ShowSameAccountDevicesInSidebar;
         LaunchOnStartupSwitch.IsOn = StartupHelper.IsAutoStartEnabled();
         ServiceAutoStartSwitch.IsOn = StartupHelper.IsServiceAutoStartEnabled();

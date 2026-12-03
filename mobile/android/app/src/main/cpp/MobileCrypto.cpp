@@ -157,7 +157,8 @@ namespace osmium::mobile
         size_t nonceLen,
         const char* accessCodeUtf8,
         uint8_t outAesKey32[32],
-        uint8_t outAuthTag32[32])
+        uint8_t outAuthTag32[32],
+        bool localIsHost)
     {
         if (!localPair.opaquePk || !peerPubSpkiDer || peerPubLen == 0 ||
             !sessionToken16 || !outAesKey32 || !outAuthTag32)
@@ -250,14 +251,19 @@ namespace osmium::mobile
                 codeHash,
                 0);
 
+            const uint8_t* firstPub = localIsHost ? peerPubSpkiDer : localPair.pubSpkiDer.data();
+            const size_t firstPubLen = localIsHost ? peerPubLen : localPair.pubSpkiDer.size();
+            const uint8_t* secondPub = localIsHost ? localPair.pubSpkiDer.data() : peerPubSpkiDer;
+            const size_t secondPubLen = localIsHost ? localPair.pubSpkiDer.size() : peerPubLen;
+
             mbedtls_md_context_t hmacCtx;
             mbedtls_md_init(&hmacCtx);
             if (mbedtls_md_setup(&hmacCtx, sha256Info, 1) == 0 &&
                 mbedtls_md_hmac_starts(&hmacCtx, codeHash, sizeof(codeHash)) == 0 &&
                 mbedtls_md_hmac_update(&hmacCtx, sessionToken16, 16) == 0 &&
                 (nonceLen == 0 || mbedtls_md_hmac_update(&hmacCtx, challengeNonce, nonceLen) == 0) &&
-                mbedtls_md_hmac_update(&hmacCtx, localPair.pubSpkiDer.data(), localPair.pubSpkiDer.size()) == 0 &&
-                mbedtls_md_hmac_update(&hmacCtx, peerPubSpkiDer, peerPubLen) == 0 &&
+                mbedtls_md_hmac_update(&hmacCtx, firstPub, firstPubLen) == 0 &&
+                mbedtls_md_hmac_update(&hmacCtx, secondPub, secondPubLen) == 0 &&
                 mbedtls_md_hmac_finish(&hmacCtx, outAuthTag32) == 0)
             {
                 ok = true;

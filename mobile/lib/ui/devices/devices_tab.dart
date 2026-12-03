@@ -12,6 +12,7 @@ import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
 import '../../services/session/remote_session_controller.dart';
 import '../../state/app_controller.dart';
+import '../agents/agent_monitor_page.dart';
 import '../auth/login_page.dart';
 import '../auth/qr_scanner_page.dart';
 import '../files/standalone_file_transfer_page.dart';
@@ -249,6 +250,25 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => StandaloneFileTransferPage(device: device),
+        ),
+      );
+    } finally {
+      _subPageActive = false;
+      if (mounted) unawaited(_pollLivePreviews());
+    }
+  }
+
+  Future<void> _openAgentMonitor(AccountDeviceDto device) async {
+    if (!device.isOnline) return;
+    OsmiumHaptics.selection();
+    _subPageActive = true;
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => AgentMonitorPage(
+            deviceId: device.deviceId,
+            deviceName: device.displayName,
+          ),
         ),
       );
     } finally {
@@ -731,6 +751,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                 powerBusy: _powerBusy,
                 onConnect: () => _connectDevice(device),
                 onFileTransfer: () => _openStandaloneFileTransfer(device),
+                onAgentMonitor: () => _openAgentMonitor(device),
                 onViewOnly: () => _connectDevice(device, viewOnly: true),
                 onMore: () => _showDeviceActions(device),
                 onPowerAction: (action) => _handlePowerMenuTap(device, action),
@@ -773,6 +794,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                   powerBusy: _powerBusy,
                   onConnect: () => _connectDevice(left),
                   onFileTransfer: () => _openStandaloneFileTransfer(left),
+                  onAgentMonitor: () => _openAgentMonitor(left),
                   onViewOnly: () => _connectDevice(left, viewOnly: true),
                   onMore: () => _showDeviceActions(left),
                   onPowerAction: (action) => _handlePowerMenuTap(left, action),
@@ -798,6 +820,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                         onConnect: () => _connectDevice(right),
                         onFileTransfer: () =>
                             _openStandaloneFileTransfer(right),
+                        onAgentMonitor: () => _openAgentMonitor(right),
                         onViewOnly: () =>
                             _connectDevice(right, viewOnly: true),
                         onMore: () => _showDeviceActions(right),
@@ -858,7 +881,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                   _connectDevice(device);
                 },
               ),
-              if (device.isComputerDevice)
+              if (device.isComputerDevice) ...[
                 MiuixArrowPreference(
                   title: '文件传输',
                   startAction: const OsmiumPrefIcon(Icons.folder_copy_outlined),
@@ -868,6 +891,16 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                     _openStandaloneFileTransfer(device);
                   },
                 ),
+                MiuixArrowPreference(
+                  title: 'AI Agent 控制台',
+                  startAction: const OsmiumPrefIcon(Icons.smart_toy_outlined),
+                  onClick: () {
+                    OsmiumHaptics.selection();
+                    _dismissSheet();
+                    _openAgentMonitor(device);
+                  },
+                ),
+              ],
               MiuixArrowPreference(
                 title: '仅观看',
                 startAction: const OsmiumPrefIcon(Icons.visibility_outlined),
@@ -1433,6 +1466,7 @@ class _DeviceWallpaperCard extends StatelessWidget {
     required this.powerBusy,
     required this.onConnect,
     required this.onFileTransfer,
+    this.onAgentMonitor,
     required this.onViewOnly,
     required this.onMore,
     required this.onPowerAction,
@@ -1449,6 +1483,7 @@ class _DeviceWallpaperCard extends StatelessWidget {
   final bool powerBusy;
   final VoidCallback onConnect;
   final VoidCallback onFileTransfer;
+  final VoidCallback? onAgentMonitor;
   final VoidCallback onViewOnly;
   final VoidCallback onMore;
   final ValueChanged<String> onPowerAction;
@@ -1473,7 +1508,8 @@ class _DeviceWallpaperCard extends StatelessWidget {
         device.wolMacs.isNotEmpty;
     final showOnlinePowerBtns =
         device.isComputerDevice && device.allowRemotePower && online;
-    final showQuickDock = online && device.isComputerDevice;
+    final showQuickDock =
+        online && (device.isComputerDevice || device.allowRemote);
 
     final String idFormatted = DeviceIdentity.formatDeviceId(device.deviceId);
     final String subtitle = !online
@@ -1752,35 +1788,53 @@ class _DeviceWallpaperCard extends StatelessWidget {
                                 Expanded(
                                   flex: compact ? 3 : 4,
                                   child: _CardDockChip(
-                                    icon: Icons.desktop_windows_rounded,
+                                    icon: device.isComputerDevice
+                                        ? Icons.desktop_windows_rounded
+                                        : Icons.smartphone_rounded,
                                     label: selfAccountControlling
-                                        ? '接管桌面'
-                                        : '进入桌面',
+                                        ? '接管画面'
+                                        : (device.isComputerDevice
+                                              ? '进入桌面'
+                                              : '控制手机'),
                                     compact: compact,
                                     primary: true,
                                     isDark: isDark,
                                     onTap: onConnect,
                                   ),
                                 ),
-                                SizedBox(width: compact ? 5 : 8),
-                                Expanded(
-                                  flex: compact ? 3 : 4,
-                                  child: _CardDockChip(
-                                    icon: Icons.folder_copy_outlined,
-                                    label: compact ? '传文件' : '文件传输',
-                                    compact: compact,
-                                    isDark: isDark,
-                                    onTap: onFileTransfer,
+                                if (device.isComputerDevice) ...[
+                                  SizedBox(width: compact ? 5 : 8),
+                                  Expanded(
+                                    flex: compact ? 3 : 4,
+                                    child: _CardDockChip(
+                                      icon: Icons.folder_copy_outlined,
+                                      label: compact ? '传文件' : '文件传输',
+                                      compact: compact,
+                                      isDark: isDark,
+                                      onTap: onFileTransfer,
+                                    ),
                                   ),
-                                ),
-                                if (!compact) ...[
-                                  const SizedBox(width: 8),
+                                  if (!compact && onAgentMonitor != null) ...[
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      flex: 3,
+                                      child: _CardDockChip(
+                                        icon: Icons.smart_toy_outlined,
+                                        label: 'AI Agent',
+                                        compact: false,
+                                        isDark: isDark,
+                                        onTap: onAgentMonitor!,
+                                      ),
+                                    ),
+                                  ],
+                                ] else ...[
+                                  SizedBox(width: compact ? 5 : 8),
                                   Expanded(
                                     flex: 3,
                                     child: _CardDockChip(
                                       icon: Icons.visibility_outlined,
                                       label: '观看',
-                                      compact: false,
+                                      compact: compact,
                                       isDark: isDark,
                                       onTap: onViewOnly,
                                     ),
