@@ -221,6 +221,11 @@ public sealed partial class AccountService : IDisposable
             _sameAccountDevices = filtered;
         }
 
+        if (filtered.Count > 0 && IsLoggedIn)
+        {
+            SavePersistedSession();
+        }
+
         SameAccountDevicesChanged?.Invoke(filtered);
     }
 

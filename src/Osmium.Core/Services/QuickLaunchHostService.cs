@@ -565,6 +565,15 @@ public sealed class QuickLaunchHostService : IDisposable
                 }
             }
 
+            if (!string.IsNullOrWhiteSpace(remoteTs4))
+            {
+                _signaling.RecordDirectPeerEndpoint(normTarget, remoteTs4);
+            }
+            foreach (string lanIp in remoteLan4)
+            {
+                _signaling.RecordDirectPeerEndpoint(normTarget, lanIp);
+            }
+
             var (localTs4, localLan4, localIpv6) = CollectLocalNetworkSummary();
             bool sameLan24 = false;
             foreach (string l in localLan4)

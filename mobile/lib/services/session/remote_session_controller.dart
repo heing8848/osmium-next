@@ -588,25 +588,59 @@ class RemoteSessionController extends ChangeNotifier {
     var curAuthRetried = authRetried;
 
     for (var round = 1; !aborted(); round++) {
+      Uint8List? directToken;
       final ready = await signaling.ensureConnectedAndResponsive(
-        timeout: const Duration(seconds: 7),
+        timeout: const Duration(seconds: 3),
       );
       if (aborted()) return;
       if (!ready || signaling.state != SignalingConnectionState.connected) {
         _setPhase(
           SessionPhase.requesting,
-          '信令暂未就绪，正在重试连接（第$round轮）…',
+          signaling.isUpstreamGatewayError
+              ? '官方信令服务器暂时异常（502），正在探测局域网/Tailscale无中心直连…'
+              : '信令暂未就绪，正在探测局域网/Tailscale无中心直连…',
         );
-        for (var w = 0; w < 10 && !aborted(); w++) {
-          await Future<void>.delayed(const Duration(milliseconds: 250));
+        final rng = Random.secure();
+        final probeToken = Uint8List.fromList(
+          List<int>.generate(16, (_) => rng.nextInt(256)),
+        );
+        final probeSid = probeToken
+            .map((b) => b.toRadixString(16).padLeft(2, '0'))
+            .join()
+            .toUpperCase();
+        final directRes = await signaling.tryOpenDirectPeerSession(
+          sessionId: probeSid,
+          targetDeviceId: req.targetDeviceId,
+        );
+        if (aborted()) {
+          signaling.closeDirectSession(probeSid);
+          return;
         }
-        continue;
+        if (directRes.success) {
+          directToken = probeToken;
+          _setPhase(
+            SessionPhase.requesting,
+            '已通过无中心直连联络主机（${directRes.peerIp}），正在握手…',
+          );
+        } else {
+          _setPhase(
+            SessionPhase.requesting,
+            signaling.isUpstreamGatewayError
+                ? '官方信令服务器暂时异常（502），未发现直连服务，正在重试（第$round轮）…'
+                : '信令暂未就绪，正在重试连接（第$round轮）…',
+          );
+          for (var w = 0; w < 10 && !aborted(); w++) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
+          continue;
+        }
       }
 
       final allowUnauthenticated =
-          (_settings.isCustomSignalingServer ||
-              signaling.guestControllerEnabled) &&
-          !req.sameAccount;
+          directToken != null ||
+          ((_settings.isCustomSignalingServer ||
+                  signaling.guestControllerEnabled) &&
+              !req.sameAccount);
       if (!allowUnauthenticated && curLtoken.trim().isEmpty) {
         if (!curAuthRetried && refreshAuthToken != null) {
           _setPhase(SessionPhase.requesting, '正在刷新登录状态');
@@ -631,6 +665,7 @@ class RemoteSessionController extends ChangeNotifier {
         authRetried: curAuthRetried,
         epoch: epoch,
         round: round,
+        preSessionToken: directToken,
       );
       if (aborted()) return;
       if (outcome.succeeded) return;
@@ -693,9 +728,9 @@ class RemoteSessionController extends ChangeNotifier {
     required bool authRetried,
     required int epoch,
     required int round,
+    Uint8List? preSessionToken,
   }) async {
     bool aborted() => _isStale(epoch);
-    final relayOnly = _settings.relayOnly;
     _bridgeReached = false;
     _signalingEndSent = false;
     _relayAttempts = 0;
@@ -707,9 +742,11 @@ class RemoteSessionController extends ChangeNotifier {
 
     // Generate 16-byte session token & uppercase hex sessionId (matches Osmium C# Convert.ToHexString)
     final rng = Random.secure();
-    final sessionToken = Uint8List.fromList(
-      List<int>.generate(16, (_) => rng.nextInt(256)),
-    );
+    final sessionToken = (preSessionToken != null && preSessionToken.length == 16)
+        ? preSessionToken
+        : Uint8List.fromList(
+            List<int>.generate(16, (_) => rng.nextInt(256)),
+          );
     final audioSessionToken = Uint8List.fromList(sessionToken);
     audioSessionToken[15] ^= 0xA5;
     final sid = sessionToken
@@ -717,6 +754,8 @@ class RemoteSessionController extends ChangeNotifier {
         .join()
         .toUpperCase();
     _sessionId = sid;
+    final isDirectSignaling = signaling.isDirectSession(sid);
+    final relayOnly = !isDirectSignaling && _settings.relayOnly;
 
     _setPhase(
       SessionPhase.requesting,
@@ -1201,9 +1240,11 @@ class RemoteSessionController extends ChangeNotifier {
 
       var usedRelay = false;
       if (!p2p.$1) {
-        if (!await switchToRelay()) {
+        if (isDirectSignaling || !await switchToRelay()) {
           return _ConnectRoundOutcome.retry(
-            skipDirectVideo ? '云端中继连接失败' : '直连与云端中继均失败',
+            isDirectSignaling
+                ? '无中心直连 UDP 握手失败'
+                : (skipDirectVideo ? '云端中继连接失败' : '直连与云端中继均失败'),
           );
         }
         usedRelay = true;
@@ -1218,6 +1259,7 @@ class RemoteSessionController extends ChangeNotifier {
         );
         onVerifiedRoute?.call(req.targetDeviceId, 'Relay');
       } else {
+        signaling.recordDirectPeerEndpoint(req.targetDeviceId, p2p.$3);
         final routeLabel = _routeName(p2p.$2);
         _diagnostics = _diagnostics.copyWith(
           stage: MobileConnectionStage.candidateSelected,

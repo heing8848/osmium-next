@@ -1,15 +1,15 @@
 {
-  "version": "next-1.16",
-  "buildNumber": 26,
+  "version": "next-1.17",
+  "buildNumber": 27,
   "releasedAt": "2026-12-04",
-  "notes": "Osmium next-1.16 虚拟麦克风广域网抗丢包与语音识别清晰度专项升级（Windows & Android 双端推荐升级）：\n1. 客户端→被控端麦克风上行链路升级为与扬声器同等级的广域网抗丢包架构（零协议破坏，兼容旧版）：\n   - Windows 与 Android 主控麦克风发送端新增前一帧 2x 比特精确冗余捎带（kAudioFlagHasPrevRedundant + redundantBytes）并启用 Opus 语音优化模式（OPUS_SIGNAL_VOICE、Complexity 6、10% Inband FEC）；\n   - 被控端 HostAudioCapture::PushClientMicOpus 新增序列号重排/去重、单包丢失 100% 无损冗余恢复、旧版客户端 Opus Inband FEC 回退与突发丢包 PLC 隐藏，彻底杜绝公网 UDP 乱序/丢包导致的 SILK 状态错乱和语音识别乱码。\n2. 被控端 USB/IP 虚拟麦克风（UacMicDevice）缓冲与边界平滑升级：\n   - 将起播抖动缓冲提升至 50ms（240ms 环形容量、160ms 上限防延迟堆积），并新增欠载 5ms 线性淡出/淡入与整包边界 2ms 零跳变平滑衰减，实测模拟 10% UDP 丢包 + 乱序 + 重复包 + 24ms 广域网抖动下直通 Windows usbaudio.sys / WASAPI 实现 0 断层、0 卡顿、78ms 低延迟。\n3. 麦克风设备选择与可见性增强：\n   - Windows 自动选麦避开系统立体声混音（Stereo Mix）及第三方远控虚拟声卡，开启或切换麦克风时在顶栏 Toast 与按钮悬停提示直接显示当前收音设备名称；\n   - Android 优先采用 VOICE_RECOGNITION 宽带语音识别收音预设（避免部分机型误切蓝牙 HFP 窄带通话模式或听筒路由），并修正非 48kHz 采样率跨缓冲线性重采样边界。",
+  "notes": "Osmium next-1.17 无中心直连信令（Tailscale / 局域网脱离云端服务器直连）紧急抗故障升级（Windows & Android 双端推荐升级）：\n1. 新增无中心点对点直连信令回退（DirectPeerSignaling，TCP/UDP 47991）：\n   - 当官方云端信令服务器（api.osmiumremote.org）发生 502/503 宕机或不可达时，不再直接报错“本机尚未连接到服务”，而是自动通过已缓存直连 IP、Tailscale 实时组网表（tailscale status --json）与局域网 UDP 广播在毫秒内发现目标主机并直连握手；\n   - 支持完整 ECDH P-256 + AES-256-GCM 端到端加密与零明文泄露 HMAC-SHA256 同账号免密验证（也支持直接输入 Tailscale/局域网 IP 如 100.108.91.97 直连），彻底摆脱对官方信令单点可用性的依赖。\n2. 离线设备列表持久化与清晰故障诊断：\n   - 本地加密会话持久化缓存同账号设备列表与直连端点，即便在官方信令宕机期间重启 Osmium 也能正常显示设备并一键直连；\n   - 设备详情页在云端信令离线时显示「官方信令异常 · 可直连 / 信令离线 · 可直连」并保持「直连桌面」与文件传输可用，同时明确区分 HTTP 502 服务端异常与本机网络故障。\n3. 完整继承 next-1.16 全部虚拟麦克风广域网抗丢包（2x 冗余 + FEC/PLC + 50ms 平滑缓冲）与 next-1.15 超级虚拟主屏修复。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.16/Osmium-next-1.16-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.16/Osmium-next-1.16-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.17/Osmium-next-1.17-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.17/Osmium-next-1.17-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 26,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.16/Osmium-next-1.16-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.16/Osmium-next-1.16-Android.apk"
+    "versionCode": 27,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.17/Osmium-next-1.17-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.17/Osmium-next-1.17-Android.apk"
   }
 }

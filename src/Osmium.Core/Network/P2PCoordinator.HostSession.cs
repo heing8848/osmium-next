@@ -577,7 +577,7 @@ public sealed partial class P2PCoordinator : IDisposable
                                 }
 
                                 bool aReady = aPunchOk != 0;
-                                if (!aReady && !audioCt.IsCancellationRequested)
+                                if (!aReady && !_signaling.IsDirectSession(sidForAudio) && !audioCt.IsCancellationRequested)
                                 {
                                     try
                                     {
@@ -727,6 +727,7 @@ public sealed partial class P2PCoordinator : IDisposable
 
                         if (punchOk != 0)
                         {
+                            _signaling.RecordDirectPeerEndpoint(args.ClientDeviceId, epSb.ToString());
                             break;
                         }
 

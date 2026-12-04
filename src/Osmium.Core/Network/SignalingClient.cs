@@ -1056,6 +1056,7 @@ public sealed partial class SignalingClient : IDisposable
         var cts = new CancellationTokenSource();
         _loopCts = cts;
         _loopTask = Task.Run(() => RunLoopAsync(cts));
+        StartDirectPeerListener();
     }
 
     public void UpdateDeviceIdentity(string deviceId, string? deviceSecret = null, string? ltoken = null)
@@ -1262,6 +1263,14 @@ public sealed partial class SignalingClient : IDisposable
         bool viewOnly = false,
         bool relayOnly = false)
     {
+        if (IsDirectSession(sessionId))
+        {
+            await TrySendDirectConnectRequestAsync(
+                sessionId, targetDeviceId, clientPublicKeyBase64, candidatesJson,
+                enableEncryption, sameAccountConnect, viewOnly);
+            return;
+        }
+
         using var candDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson);
         await SendJsonAsync(new
         {
@@ -1288,6 +1297,13 @@ public sealed partial class SignalingClient : IDisposable
         bool webrtcSupported = true,
         bool relayOnly = false)
     {
+        if (IsDirectSession(sessionId))
+        {
+            await TrySendDirectConnectChallengeAsync(
+                sessionId, hostPublicKeyBase64, hostChallengeNonceBase64, enableEncryption);
+            return;
+        }
+
         await SendJsonAsync(new
         {
             type = "connect_challenge",
@@ -1351,6 +1367,12 @@ public sealed partial class SignalingClient : IDisposable
         string? audioCandidatesJson = null,
         CancellationToken ct = default)
     {
+        if (IsDirectSession(sessionId))
+        {
+            return await TrySendDirectConnectAuthAsync(
+                sessionId, authTagBase64, candidatesJson, audioCandidatesJson, ct);
+        }
+
         if (candidatesJson == null)
         {
             return await SendJsonAsync(new
@@ -1385,6 +1407,12 @@ public sealed partial class SignalingClient : IDisposable
         string? audioCandidatesJson = null,
         CancellationToken ct = default)
     {
+        if (IsDirectSession(sessionId))
+        {
+            return await TrySendDirectConnectAuthVerifiedAsync(
+                sessionId, candidatesJson, audioCandidatesJson, ct);
+        }
+
         if (candidatesJson == null)
         {
             return await SendJsonAsync(new
@@ -1413,6 +1441,7 @@ public sealed partial class SignalingClient : IDisposable
 
     public async Task SendVersionReportAsync(string sessionId, string version)
     {
+        if (IsDirectSession(sessionId)) return;
         await SendJsonAsync(new
         {
             type = "session_version_report",
@@ -1424,6 +1453,11 @@ public sealed partial class SignalingClient : IDisposable
     public async Task<bool> SendBridgeCandidatesAsync(string sessionId, string candidatesJson,
         string? audioCandidatesJson = null, CancellationToken ct = default)
     {
+        if (IsDirectSession(sessionId))
+        {
+            return await TrySendDirectBridgeCandidatesAsync(sessionId, candidatesJson, audioCandidatesJson, ct);
+        }
+
         using var candDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson);
         using var audioCandDoc =
             JsonDocument.Parse(string.IsNullOrWhiteSpace(audioCandidatesJson) ? "[]" : audioCandidatesJson);
@@ -1573,6 +1607,7 @@ public sealed partial class SignalingClient : IDisposable
 
     public async Task SendSessionConfirmAsync(string sessionId)
     {
+        if (IsDirectSession(sessionId)) return;
         if (!_isTransportRegistered || string.IsNullOrWhiteSpace(sessionId)) return;
         await SendJsonAsync(new
         {
@@ -1605,6 +1640,12 @@ public sealed partial class SignalingClient : IDisposable
 
     public async Task SendConnectRejectAsync(string sessionId, string targetClientDeviceId, string code, string reason)
     {
+        if (IsDirectSession(sessionId))
+        {
+            await TrySendDirectRejectAsync(sessionId, code, reason);
+            return;
+        }
+
         await SendJsonAsync(new
         {
             type = "connect_reject",
@@ -1619,6 +1660,12 @@ public sealed partial class SignalingClient : IDisposable
         bool failed = false)
     {
         ReleaseRelayChannel(sessionId);
+        if (IsDirectSession(sessionId))
+        {
+            await TrySendDirectSessionEndAsync(sessionId, reason);
+            return;
+        }
+
         if (!_isTransportRegistered) return;
         await SendJsonAsync(new
         {

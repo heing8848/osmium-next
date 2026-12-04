@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Osmium.Core.Interop;
 using Osmium.Core.Models;
 using Osmium.Core.Network;
+using Osmium.Core.Services;
 
 namespace Osmium.Verification;
 
@@ -24,6 +27,7 @@ internal static class Program
             if (mode is "all" or "tailscale")
             {
                 VerifyTailscaleDetectionAndCandidates();
+                VerifyDirectPeerSignalingZeroServerAsync().GetAwaiter().GetResult();
             }
 
             if (mode is "all" or "diagnostics")
@@ -125,6 +129,96 @@ internal static class Program
         Assert(diag.LocalCandidates[0] == "ts4 100.96.12.34:52100", $"Unexpected first candidate: {diag.LocalCandidates[0]}");
 
         Console.WriteLine("[PASS] Tailscale 100.64.0.0/10 CGNAT boundary & ts4 candidate parsing");
+    }
+
+    private static async Task VerifyDirectPeerSignalingZeroServerAsync()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), "osmium_direct_verify_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var log = new LoggingService(tmpDir);
+            using var hostSig = new SignalingClient(log);
+            using var clientSig = new SignalingClient(log);
+
+            var sharedIdentity = new DirectSameAccountIdentity(
+                "usr_test_8848", "alfred@example.com", "Alfred", ["200866630", "627373027"]);
+
+            hostSig.DirectPeerListenPort = 47995;
+            hostSig.UpdateDeviceIdentity("200866630");
+            hostSig.DirectSameAccountProvider = () => sharedIdentity;
+            hostSig.StartDirectPeerListener(enableUdpDiscovery: false);
+            Assert(hostSig.ActiveDirectPeerPort == 47995, $"Host direct listener failed to bind 47995 (got {hostSig.ActiveDirectPeerPort})");
+
+            clientSig.ConfigureDirectPeerStore(tmpDir);
+            clientSig.UpdateDeviceIdentity("627373027");
+            clientSig.DirectSameAccountProvider = () => sharedIdentity;
+            clientSig.RecordDirectPeerEndpoint("200866630", "127.0.0.1");
+
+            // Test A: Full zero-server same-account handshake (4 messages -> BridgeReady on both sides)
+            string sid = Guid.NewGuid().ToString("N").ToUpperInvariant();
+            var incomingTcs = new TaskCompletionSource<IncomingConnectEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var challengeTcs = new TaskCompletionSource<ConnectChallengeEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var authTcs = new TaskCompletionSource<ConnectAuthEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hostBridgeTcs = new TaskCompletionSource<BridgeReadyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clientBridgeTcs = new TaskCompletionSource<BridgeReadyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            hostSig.IncomingConnect += e => { if (e.SessionId == sid) incomingTcs.TrySetResult(e); };
+            hostSig.ConnectAuthReceived += e => { if (e.SessionId == sid) authTcs.TrySetResult(e); };
+            hostSig.BridgeReady += e => { if (e.SessionId == sid) hostBridgeTcs.TrySetResult(e); };
+            clientSig.ConnectChallengeReceived += e => { if (e.SessionId == sid) challengeTcs.TrySetResult(e); };
+            clientSig.BridgeReady += e => { if (e.SessionId == sid) clientBridgeTcs.TrySetResult(e); };
+
+            var openRes = await clientSig.TryOpenDirectPeerSessionAsync(sid, "200866630", "ALFRED-MECHREVO", explicitPort: 47995);
+            Assert(openRes.Success && openRes.MatchedDeviceId == "200866630", "Client failed to discover host over direct TCP");
+
+            await clientSig.SendConnectRequestAsync(sid, "200866630", "CLIENT_PUB_B64", "[]", enableEncryption: true, sameAccountConnect: true);
+            var inc = await incomingTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert(inc.SameAccountVerified && !string.IsNullOrEmpty(inc.SameAccountAuthSecret),
+                "Host failed to verify legitimate zero-server same-account HMAC proof");
+
+            await hostSig.SendConnectChallengeAsync(sid, "627373027", "HOST_PUB_B64", "NONCE_B64", enableEncryption: true);
+            var chal = await challengeTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert(chal.SameAccountAuthSecret == inc.SameAccountAuthSecret,
+                "Client and host locally derived SameAccountAuthSecret mismatch!");
+
+            string clientCands = "[{\"ip\":\"100.72.200.8\",\"port\":52001,\"type\":\"ts4\",\"tier\":0}]";
+            string hostCands = "[{\"ip\":\"100.108.91.97\",\"port\":52002,\"type\":\"ts4\",\"tier\":0}]";
+            Assert(await clientSig.SendConnectAuthAsync(sid, "200866630", "AUTH_TAG_B64", clientCands, "[]"),
+                "SendConnectAuthAsync over direct TCP failed");
+            var auth = await authTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert(auth.AuthTagBase64 == "AUTH_TAG_B64", "Host received corrupted authTag");
+
+            Assert(await hostSig.SendConnectAuthVerifiedAsync(sid, "627373027", "1.3.0.0", hostCands, "[]"),
+                "SendConnectAuthVerifiedAsync over direct TCP failed");
+            var cBridge = await clientBridgeTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var hBridge = await hostBridgeTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert(cBridge.CandidatesJson.Contains("100.108.91.97", StringComparison.Ordinal),
+                $"Client BridgeReady missing host Tailscale candidate: {cBridge.CandidatesJson}");
+            Assert(hBridge.CandidatesJson.Contains("100.72.200.8", StringComparison.Ordinal),
+                $"Host BridgeReady missing client Tailscale candidate: {hBridge.CandidatesJson}");
+            clientSig.CloseDirectSession(sid);
+
+            // Test B: Spoofed same-account proof MUST NOT be accepted
+            string sid2 = Guid.NewGuid().ToString("N").ToUpperInvariant();
+            var spoofIncomingTcs = new TaskCompletionSource<IncomingConnectEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            hostSig.IncomingConnect += e => { if (e.SessionId == sid2) spoofIncomingTcs.TrySetResult(e); };
+            clientSig.DirectSameAccountProvider = () => new DirectSameAccountIdentity(
+                "usr_test_8848", "attacker@evil.example", "Attacker", ["627373027"]);
+            var open2 = await clientSig.TryOpenDirectPeerSessionAsync(sid2, "127.0.0.1:47995");
+            Assert(open2.Success, "Explicit IP:port direct connect probe failed");
+            await clientSig.SendConnectRequestAsync(sid2, "200866630", "CLIENT_PUB_B64", "[]", enableEncryption: true, sameAccountConnect: true);
+            var inc2 = await spoofIncomingTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert(!inc2.SameAccountVerified && string.IsNullOrEmpty(inc2.SameAccountAuthSecret),
+                "Spoofed direct same-account proof MUST be rejected!");
+            clientSig.CloseDirectSession(sid2);
+
+            Console.WriteLine("[PASS] Zero-server DirectPeerSignaling TCP handshake + HMAC same-account verification + spoof rejection");
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
     }
 
     private static void VerifyConnectionDiagnosticsAndRedaction()

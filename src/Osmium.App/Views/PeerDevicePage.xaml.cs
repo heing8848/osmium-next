@@ -83,6 +83,8 @@ public sealed partial class PeerDevicePage : Page
     {
         App.Engine.AccountService.SameAccountDevicesChanged -= OnDevicesChanged;
         App.Engine.AccountService.SameAccountDevicesChanged += OnDevicesChanged;
+        App.Engine.Signaling.StateChanged -= OnSignalingStateChanged;
+        App.Engine.Signaling.StateChanged += OnSignalingStateChanged;
         App.Engine.DeviceWallpapers.WallpaperChanged -= OnDeviceWallpaperChanged;
         App.Engine.DeviceWallpapers.WallpaperChanged += OnDeviceWallpaperChanged;
         App.Engine.Coordinator.ConnectCooldownChanged -= OnCooldownChanged;
@@ -105,6 +107,7 @@ public sealed partial class PeerDevicePage : Page
         _isPageLoaded = false;
         StopLivePreviewLoop();
         App.Engine.AccountService.SameAccountDevicesChanged -= OnDevicesChanged;
+        App.Engine.Signaling.StateChanged -= OnSignalingStateChanged;
         App.Engine.DeviceWallpapers.WallpaperChanged -= OnDeviceWallpaperChanged;
         App.Engine.Coordinator.ConnectCooldownChanged -= OnCooldownChanged;
         App.Engine.Coordinator.ClientStageUpdated -= OnClientStageUpdated;
@@ -116,6 +119,9 @@ public sealed partial class PeerDevicePage : Page
     }
 
     private void OnDevicesChanged(IReadOnlyList<AccountDeviceDto> _)
+        => DispatcherQueue.TryEnqueue(RefreshPeerDeviceState);
+
+    private void OnSignalingStateChanged(SignalingConnectionState _, string __)
         => DispatcherQueue.TryEnqueue(RefreshPeerDeviceState);
 
     private void OnDeviceWallpaperChanged(string deviceId)
@@ -202,7 +208,9 @@ public sealed partial class PeerDevicePage : Page
     {
         var dev = App.Engine.AccountService.FindPeerDevice(_targetDeviceId);
         bool hostStreaming = App.Engine.Coordinator.IsHostStreaming;
-        bool canConnect = !hostStreaming && dev is { IsOnline: true, AllowRemote: true } && !_isConnecting;
+        bool sigOffline = App.Engine.Signaling.State != SignalingConnectionState.Connected;
+        bool canDirectOffline = sigOffline && dev is { AllowRemote: true } && !_isConnecting;
+        bool canConnect = !hostStreaming && ((dev is { IsOnline: true, AllowRemote: true } && !_isConnecting) || canDirectOffline);
         bool hasSavedPwd = App.Engine.PeerCredentials.HasWindowsPassword(_targetDeviceId);
         if (DockPasswordLabel != null)
         {
@@ -239,11 +247,13 @@ public sealed partial class PeerDevicePage : Page
 
         if (_cooldownTimer.IsEnabled) _cooldownTimer.Stop();
         bool selfControlling = dev is { IsBeingControlled: true } && IsSelfAccountController(dev);
-        HeroEnterDesktopLabel.Text = dev is { IsOnline: true }
-            ? (dev.AllowRemote
-                ? (selfControlling ? "接管桌面" : "进入桌面")
-                : "对方未开启远程操控")
-            : "设备离线";
+        HeroEnterDesktopLabel.Text = sigOffline
+            ? (dev is { AllowRemote: true } ? "直连桌面" : "对方未开启远程操控")
+            : (dev is { IsOnline: true }
+                ? (dev.AllowRemote
+                    ? (selfControlling ? "接管桌面" : "进入桌面")
+                    : "对方未开启远程操控")
+                : "设备离线");
         HeroEnterDesktopBtn.IsEnabled = canConnect;
         DockFileTransferBtn.IsEnabled = canConnect || selfControlling;
         bool showAgent = dev is { IsComputerDevice: true };
@@ -480,6 +490,19 @@ public sealed partial class PeerDevicePage : Page
 
     private void SetPillState(bool online, bool streaming)
     {
+        bool sigOffline = App.Engine.Signaling.State != SignalingConnectionState.Connected;
+        if (sigOffline && !streaming)
+        {
+            if (Application.Current.Resources["OsmiumBadgeWarnBg"] is Brush wbg) PeerStatePill.Background = wbg;
+            else if (Application.Current.Resources["OsmiumBadgeNeutralBg"] is Brush nbg) PeerStatePill.Background = nbg;
+            if (Application.Current.Resources["OsmiumBadgeWarnFg"] is Brush wfg) PeerStatePillText.Foreground = wfg;
+            else if (Application.Current.Resources["OsmiumBadgeNeutralFg"] is Brush nfg) PeerStatePillText.Foreground = nfg;
+            PeerStatePillText.Text = App.Engine.Signaling.IsUpstreamGatewayError
+                ? "官方信令异常 · 可直连"
+                : "信令离线 · 可直连";
+            return;
+        }
+
         string bgKey, fgKey, textKey;
         if (streaming)
         {

@@ -542,6 +542,16 @@ public sealed partial class AccountService : IDisposable
                 _stoken = string.Empty;
                 _stokenExpiresAtUnix = 0;
             }
+
+            if (session.CachedDevices is { Count: > 0 })
+            {
+                lock (_devicesLock)
+                {
+                    _sameAccountDevices = session.CachedDevices
+                        .Where(d => !string.IsNullOrWhiteSpace(d.DeviceId))
+                        .ToList();
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -565,6 +575,12 @@ public sealed partial class AccountService : IDisposable
                 return;
             }
 
+            List<AccountDeviceDto>? cachedDevs;
+            lock (_devicesLock)
+            {
+                cachedDevs = _sameAccountDevices.Count > 0 ? _sameAccountDevices.ToList() : null;
+            }
+
             var session = new AccountPersistedSession
             {
                 UserId = _userId,
@@ -577,7 +593,8 @@ public sealed partial class AccountService : IDisposable
                 StokenExpiresAtUnix = _stokenExpiresAtUnix,
                 HasEmail = _hasEmail,
                 HasPassword = _hasPassword,
-                TwoFaEnabled = _twoFaEnabled
+                TwoFaEnabled = _twoFaEnabled,
+                CachedDevices = cachedDevs
             };
 
             byte[] plain = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(session));

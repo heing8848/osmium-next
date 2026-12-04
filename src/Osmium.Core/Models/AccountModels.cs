@@ -1232,6 +1232,12 @@ public sealed class AccountPersistedSession
         get;
         set;
     }
+
+    public List<AccountDeviceDto>? CachedDevices
+    {
+        get;
+        set;
+    }
 }
 
 public sealed class QrLoginCreateData

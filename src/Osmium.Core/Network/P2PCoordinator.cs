@@ -813,8 +813,11 @@ public sealed partial class P2PCoordinator : IDisposable
                     "Cannot control other devices while this computer is being remotely controlled"));
         }
 
-        string normalizedTarget = DeviceIdentity.NormalizeDeviceId(targetDeviceId);
-        if (normalizedTarget.Length < 6)
+        bool isExplicitIp = SignalingClient.TryParseIpAndOptionalPort(targetDeviceId, out _, out _);
+        string normalizedTarget = isExplicitIp
+            ? targetDeviceId.Trim()
+            : DeviceIdentity.NormalizeDeviceId(targetDeviceId);
+        if (!isExplicitIp && normalizedTarget.Length < 6)
         {
             return (false, Tr("Conn_InvalidId", "Please enter a valid target Device ID"));
         }
@@ -829,7 +832,8 @@ public sealed partial class P2PCoordinator : IDisposable
             configuredSigNorm,
             NetworkSettings.DefaultSignalingServerUrl,
             StringComparison.OrdinalIgnoreCase);
-        bool requireCloudAccount = (isDefaultSignalingServer && !_signaling.GuestControllerEnabled) || sameAccountConnect;
+        bool requireCloudAccount = !isExplicitIp && ((isDefaultSignalingServer && !_signaling.GuestControllerEnabled) || sameAccountConnect);
+        bool cloudOnlineNow = _signaling.State == SignalingConnectionState.Connected;
 
         if (requireCloudAccount)
         {
@@ -839,24 +843,27 @@ public sealed partial class P2PCoordinator : IDisposable
                     Tr("Conn_AccountRequired", "Please sign in to an Osmium account before initiating remote control"));
             }
 
-            if (!authRetried && (_account.IsLtokenExpiringSoon || !_signaling.IsAccountAuthenticated))
+            if (cloudOnlineNow)
             {
-                await RefreshSignalingAuthAsync(ct);
-            }
-            else if (!await _account.EnsureAuthenticatedAsync())
-            {
-                return (false,
-                    Tr("Conn_AccountRequired", "Please sign in to an Osmium account before initiating remote control"));
-            }
+                if (!authRetried && (_account.IsLtokenExpiringSoon || !_signaling.IsAccountAuthenticated))
+                {
+                    await RefreshSignalingAuthAsync(ct);
+                }
+                else if (!await _account.EnsureAuthenticatedAsync())
+                {
+                    return (false,
+                        Tr("Conn_AccountRequired", "Please sign in to an Osmium account before initiating remote control"));
+                }
 
-            if (!_account.IsLoggedIn || !_account.HasLtoken)
-            {
-                return (false, Tr("Acc_ErrAuthRequired", "Session expired; please sign in again"));
-            }
+                if (!_account.IsLoggedIn || !_account.HasLtoken)
+                {
+                    return (false, Tr("Acc_ErrAuthRequired", "Session expired; please sign in again"));
+                }
 
-            if (_signaling.IsDeviceIdRejectedForAuth(_account.BoundDeviceId) && !_signaling.IsAccountAuthenticated)
-            {
-                return (false, Tr("Acc_ErrAuthRequired", "Session expired; please sign in again"));
+                if (_signaling.IsDeviceIdRejectedForAuth(_account.BoundDeviceId) && !_signaling.IsAccountAuthenticated)
+                {
+                    return (false, Tr("Acc_ErrAuthRequired", "Session expired; please sign in again"));
+                }
             }
 
             if (_account.IsLocked)
@@ -878,31 +885,77 @@ public sealed partial class P2PCoordinator : IDisposable
         {
             bool curCaptchaRetried = captchaRetried;
             bool curAuthRetried = authRetried;
+            string? peerNameHint = isExplicitIp ? null : _account.FindPeerDevice(normalizedTarget)?.DeviceName;
+
             for (int round = 1; !ct.IsCancellationRequested; round++)
             {
-                // If signaling briefly dropped between rounds, wait up to 8s for auto-reconnect.
-                if (_signaling.State != SignalingConnectionState.Connected)
+                byte[]? directSessionToken = null;
+                string effectiveTarget = normalizedTarget;
+
+                if (isExplicitIp || _signaling.State != SignalingConnectionState.Connected)
                 {
-                    ClientStageUpdated?.Invoke($"信令重连中，准备开始第 {round} 轮连接...");
-                    long waitEnd = Environment.TickCount64 + 8000;
-                    while (_signaling.State != SignalingConnectionState.Connected &&
-                           Environment.TickCount64 < waitEnd && !ct.IsCancellationRequested)
+                    if (!isExplicitIp)
                     {
-                        await Task.Delay(300, ct);
-                    }
-                    if (_signaling.State != SignalingConnectionState.Connected)
-                    {
-                        if (round == 1)
+                        ClientStageUpdated?.Invoke($"信令重连中，准备开始第 {round} 轮连接...");
+                        long waitEnd = Environment.TickCount64 + 2500;
+                        while (_signaling.State != SignalingConnectionState.Connected &&
+                               Environment.TickCount64 < waitEnd && !ct.IsCancellationRequested)
                         {
+                            await Task.Delay(250, ct);
+                        }
+                    }
+
+                    if (isExplicitIp || _signaling.State != SignalingConnectionState.Connected)
+                    {
+                        ClientStageUpdated?.Invoke(isExplicitIp
+                            ? $"正在直连目标地址 {normalizedTarget}..."
+                            : "云端信令暂不可用，正在探测 Tailscale / 局域网无中心直连...");
+
+                        byte[] probeToken = RandomNumberGenerator.GetBytes(16);
+                        string probeSid = Convert.ToHexString(probeToken);
+                        var directRes = await _signaling.TryOpenDirectPeerSessionAsync(
+                            probeSid, normalizedTarget, peerNameHint, ct: ct);
+
+                        if (directRes.Success)
+                        {
+                            directSessionToken = probeToken;
+                            if (!string.IsNullOrWhiteSpace(directRes.MatchedDeviceId))
+                            {
+                                effectiveTarget = directRes.MatchedDeviceId;
+                            }
+                            ClientStageUpdated?.Invoke(
+                                $"已建立无中心直连信令（{directRes.PeerIp}），正在安全握手...");
+                        }
+                        else if (round == 1)
+                        {
+                            if (isExplicitIp)
+                            {
+                                return (false,
+                                    $"无法连接直连地址 {normalizedTarget}（请确认目标电脑已启动 Osmium 且在同一 Tailscale / 局域网）");
+                            }
+
+                            if (_signaling.IsUpstreamGatewayError)
+                            {
+                                return (false,
+                                    "官方信令服务器暂时异常（HTTP 502/503），且未在 Tailscale / 局域网发现目标直连服务。请确保两端已升级至 next-1.17 并处于同一 Tailscale / 局域网，或稍候等待官方服务器恢复。");
+                            }
+
                             return (false, Tr("Conn_Offline", "Device is offline; please check network connection or server URL"));
                         }
-                        ClientStageUpdated?.Invoke($"信令暂未就绪，3 秒后重试第 {round + 1} 轮连接...");
-                        await Task.Delay(3000, ct);
-                        continue;
+                        else
+                        {
+                            ClientStageUpdated?.Invoke($"信令暂未就绪，3 秒后重试第 {round + 1} 轮连接...");
+                            await Task.Delay(3000, ct);
+                            continue;
+                        }
+                    }
+                    else if (requireCloudAccount && (!_account.HasLtoken || !_signaling.IsAccountAuthenticated))
+                    {
+                        await RefreshSignalingAuthAsync(ct);
                     }
                 }
 
-                int remCd = RemainingConnectCooldownMs;
+                int remCd = directSessionToken != null ? 0 : RemainingConnectCooldownMs;
                 if (remCd > 0)
                 {
                     int cdWait = Math.Min(remCd + 250, 10000);
@@ -912,7 +965,7 @@ public sealed partial class P2PCoordinator : IDisposable
                 }
 
                 var roundRes = await ConnectToRemoteSingleRoundAsync(
-                    normalizedTarget,
+                    effectiveTarget,
                     accessCode,
                     ct,
                     sameAccountConnect,
@@ -920,7 +973,8 @@ public sealed partial class P2PCoordinator : IDisposable
                     curCaptchaRetried,
                     curAuthRetried,
                     fileTransferOnly,
-                    round);
+                    round,
+                    directSessionToken);
 
                 curCaptchaRetried = roundRes.CaptchaRetried;
                 curAuthRetried = roundRes.AuthRetried;
@@ -1029,16 +1083,20 @@ public sealed partial class P2PCoordinator : IDisposable
         bool captchaRetried,
         bool authRetried,
         bool fileTransferOnly,
-        int round)
+        int round,
+        byte[]? preAllocatedSessionToken = null)
     {
         ConnectRoundResult FailTerminal(string msg) => new(false, msg, false, 0, captchaRetried, authRetried);
         ConnectRoundResult FailRetry(string msg, int delayMs = 2500) => new(false, msg, true, delayMs, captchaRetried, authRetried);
         ConnectRoundResult Succeed(string msg) => new(true, msg, false, 0, captchaRetried, authRetried);
 
-        byte[] sessionToken = RandomNumberGenerator.GetBytes(16);
+        byte[] sessionToken = preAllocatedSessionToken is { Length: 16 }
+            ? preAllocatedSessionToken
+            : RandomNumberGenerator.GetBytes(16);
         byte[] audioSessionToken = DeriveAudioSessionToken(sessionToken);
         string sessionId = Convert.ToHexString(sessionToken);
-        bool relayOnly = _settings.Settings.RelayOnly;
+        bool isDirectSignaling = _signaling.IsDirectSession(sessionId);
+        bool relayOnly = !isDirectSignaling && _settings.Settings.RelayOnly;
         var (stunHost, stunPort) = relayOnly ? (null, (ushort)0) : GetStunEndpoint();
         IntPtr transport = IntPtr.Zero;
         IntPtr audioTransport = IntPtr.Zero;
@@ -1556,7 +1614,7 @@ public sealed partial class P2PCoordinator : IDisposable
                             }
 
                             bool audioReady = audioPunchOk != 0;
-                            if (!audioReady && !audioCt.IsCancellationRequested)
+                            if (!audioReady && !isDirectSignaling && !audioCt.IsCancellationRequested)
                             {
                                 try
                                 {
@@ -1899,21 +1957,25 @@ public sealed partial class P2PCoordinator : IDisposable
 
                 if (punchOk != 0)
                 {
+                    _signaling.RecordDirectPeerEndpoint(normalizedTarget, epSb.ToString());
                     string routeLabel = FormatNativeRouteName(transportRoute);
                     sessionDiag.MarkCandidateSelected("local-udp", epSb.ToString(), routeLabel,
                         isTurnRelay: false, isTailscale: transportRoute == 5);
                 }
                 else
                 {
-                    bool fallbackConnected = await SwitchToWebRtcTurnAsync() || await SwitchToCloudRelayAsync();
+                    bool fallbackConnected = !isDirectSignaling &&
+                                             (await SwitchToWebRtcTurnAsync() || await SwitchToCloudRelayAsync());
                     if (!fallbackConnected)
                     {
                         sessionDiag.MarkFailed(
                             skipDirectVideo ? ConnectionStage.CloudRelay : ConnectionStage.IceConnectivity,
                             skipDirectVideo ? "Relay connection failed" : "Direct P2P, TURN, and WSS relay all failed");
-                        return FailRetry(skipDirectVideo
-                            ? Tr("Conn_RelayFailed", "Could not connect to Cloud Relay")
-                            : Tr("Conn_PunchFailed", "Failed to establish connection (direct and relay failed)"));
+                        return FailRetry(isDirectSignaling
+                            ? "无中心直连 UDP 握手失败（请检查双方防火墙是否放行 Osmium）"
+                            : (skipDirectVideo
+                                ? Tr("Conn_RelayFailed", "Could not connect to Cloud Relay")
+                                : Tr("Conn_PunchFailed", "Failed to establish connection (direct and relay failed)")));
                     }
                 }
 
@@ -2239,6 +2301,10 @@ public sealed partial class P2PCoordinator : IDisposable
             {
                 _ = _signaling.SendSessionEndAsync(sessionId, normalizedTarget,
                     "Client connection failed before session established", role: "client", failed: true);
+            }
+            else if (isDirectSignaling && !launchedSessionHandledEnd)
+            {
+                _signaling.CloseDirectSession(sessionId);
             }
 
             try

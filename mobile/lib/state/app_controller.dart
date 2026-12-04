@@ -195,6 +195,12 @@ class AppController extends ChangeNotifier {
             if (item != null && item.toString().trim().isNotEmpty)
               item.toString().trim(),
       ];
+      if (remoteTs4.isNotEmpty) {
+        signaling.recordDirectPeerEndpoint(normTarget, remoteTs4);
+      }
+      for (final lanIp in remoteLan4) {
+        signaling.recordDirectPeerEndpoint(normTarget, lanIp);
+      }
 
       String localTs4 = '';
       final localLan4 = <String>[];
@@ -310,6 +316,12 @@ class AppController extends ChangeNotifier {
     _history = await settingsRepo.loadHistory();
     _deviceWallpapers = Map.unmodifiable(await wallpaperStore.loadAll());
     _account = await accountService.initialize();
+    signaling.directSameAccountProvider = () {
+      final acc = accountService.session;
+      if (acc == null || acc.userId.isEmpty || acc.email.isEmpty) return null;
+      return (userId: acc.userId, email: acc.email);
+    };
+    unawaited(signaling.loadDirectPeerCache());
 
     _sigStateSub = signaling.stateStream.listen((state) {
       _signalingState = state;

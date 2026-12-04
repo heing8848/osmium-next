@@ -64,18 +64,29 @@ function ensureManagedVerifyBinary() {
   const dllOut = path.join(buildCacheDir, 'ManagedCoreVerify.dll');
   const runtimeCfg = path.join(buildCacheDir, 'ManagedCoreVerify.runtimeconfig.json');
 
-  const sources = [
-    path.join(repoRoot, 'scripts', 'VerifyManagedCore.cs'),
-    path.join(repoRoot, 'src', 'Osmium.Core', 'Helpers', 'DpapiStorageHelper.cs'),
-    path.join(repoRoot, 'src', 'Osmium.Core', 'Models', 'NetworkSettings.cs'),
-    path.join(repoRoot, 'src', 'Osmium.Core', 'Network', 'ConnectionDiagnostics.cs'),
-    path.join(repoRoot, 'src', 'Osmium.Core', 'Interop', 'NativeMethods.cs'),
-  ];
+  const coreDllSrc = path.join(
+    repoRoot, 'src', 'Osmium.Core', 'bin', 'x64', 'Release', 'net8.0-windows10.0.26100.0', 'Osmium.Core.dll',
+  );
+  const useBuiltCore = fs.existsSync(coreDllSrc);
+  const sources = useBuiltCore
+    ? [path.join(repoRoot, 'scripts', 'VerifyManagedCore.cs')]
+    : [
+        path.join(repoRoot, 'scripts', 'VerifyManagedCore.cs'),
+        path.join(repoRoot, 'src', 'Osmium.Core', 'Helpers', 'DpapiStorageHelper.cs'),
+        path.join(repoRoot, 'src', 'Osmium.Core', 'Models', 'NetworkSettings.cs'),
+        path.join(repoRoot, 'src', 'Osmium.Core', 'Network', 'ConnectionDiagnostics.cs'),
+        path.join(repoRoot, 'src', 'Osmium.Core', 'Interop', 'NativeMethods.cs'),
+      ];
+  const mtimeInputs = useBuiltCore ? [...sources, coreDllSrc] : sources;
 
   const net8Dir = findLatestNet8Dir();
   const net8Version = path.basename(net8Dir);
 
-  if (!fs.existsSync(dllOut) || fs.statSync(dllOut).mtimeMs < newestMtimeMs(sources)) {
+  if (useBuiltCore) {
+    fs.copyFileSync(coreDllSrc, path.join(buildCacheDir, 'Osmium.Core.dll'));
+  }
+
+  if (!fs.existsSync(dllOut) || fs.statSync(dllOut).mtimeMs < newestMtimeMs(mtimeInputs)) {
     // Reference all managed System.*/Microsoft.*/mscorlib/netstandard facades from .NET 8 shared framework
     const refs = fs.readdirSync(net8Dir)
       .filter((f) => f.endsWith('.dll') && !f.endsWith('.Native.dll') && (
@@ -85,6 +96,9 @@ function ensureManagedVerifyBinary() {
         f === 'netstandard.dll'
       ))
       .map((f) => `/r:${path.join(net8Dir, f)}`);
+    if (useBuiltCore) {
+      refs.push(`/r:${path.join(buildCacheDir, 'Osmium.Core.dll')}`);
+    }
 
     const globalUsings = path.join(buildCacheDir, 'GlobalUsings.g.cs');
     fs.writeFileSync(

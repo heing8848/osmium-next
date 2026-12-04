@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart' as crypto;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/osmium_constants.dart';
 import '../../core/models/account_models.dart';
@@ -318,6 +322,417 @@ class SignalingClient {
 
   SignalingConnectionState get state => _state;
   String get serverUrl => _serverUrl;
+
+  static const int defaultDirectPeerPort = 47991;
+  static const String _directCachePrefsKey = 'osmium_peer_direct_ips_v1';
+
+  String _lastConnectError = '';
+  String get lastConnectError => _lastConnectError;
+  bool get isUpstreamGatewayError =>
+      _lastConnectError.contains('502') ||
+      _lastConnectError.contains('503') ||
+      _lastConnectError.contains('504');
+
+  ({String userId, String email})? Function()? directSameAccountProvider;
+
+  final Map<String, List<String>> _directPeerIpCache = {};
+  final Map<String, _DirectPeerConn> _directSessions = {};
+
+  bool isDirectSession(String? sessionId) =>
+      sessionId != null &&
+      sessionId.isNotEmpty &&
+      _directSessions.containsKey(sessionId);
+
+  Future<void> loadDirectPeerCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_directCachePrefsKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        final key = DeviceIdentity.normalizeDeviceId(entry.key.toString());
+        if (key.length < 6 || entry.value is! List) continue;
+        final ips = <String>[];
+        for (final item in entry.value as List) {
+          final ip = item.toString().trim();
+          if (_isDirectCacheableIp(ip) && !ips.contains(ip)) {
+            ips.add(ip);
+          }
+        }
+        if (ips.isNotEmpty) {
+          _directPeerIpCache[key] = ips.take(6).toList();
+        }
+      }
+    } catch (_) {}
+  }
+
+  void recordDirectPeerEndpoint(String deviceId, String endpointOrIp) {
+    final normId = DeviceIdentity.normalizeDeviceId(deviceId);
+    if (normId.length < 6) return;
+    final ip = _extractIp(endpointOrIp);
+    if (ip.isEmpty || !_isDirectCacheableIp(ip)) return;
+    final list = _directPeerIpCache.putIfAbsent(normId, () => <String>[]);
+    list.removeWhere((e) => e.toLowerCase() == ip.toLowerCase());
+    list.insert(0, ip);
+    if (list.length > 6) list.removeRange(6, list.length);
+    unawaited(_saveDirectPeerCache());
+  }
+
+  Future<void> _saveDirectPeerCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_directCachePrefsKey, jsonEncode(_directPeerIpCache));
+    } catch (_) {}
+  }
+
+  static String _extractIp(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return '';
+    if (s.startsWith('[')) {
+      final end = s.indexOf(']');
+      if (end > 1) return s.substring(1, end);
+    }
+    final colon = s.lastIndexOf(':');
+    if (colon > 0 && s.indexOf(':') == colon) {
+      return s.substring(0, colon).trim();
+    }
+    return s;
+  }
+
+  static bool _isDirectCacheableIp(String ip) {
+    final addr = InternetAddress.tryParse(ip);
+    if (addr == null) return false;
+    if (addr.isLoopback) return true;
+    final b = addr.rawAddress;
+    if (addr.type == InternetAddressType.IPv4 && b.length == 4) {
+      if (b[0] == 10) return true;
+      if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+      if (b[0] == 192 && b[1] == 168) return true;
+      if (b[0] == 100 && (b[1] & 0xC0) == 64) return true; // Tailscale CGNAT
+      return false;
+    }
+    if (addr.type == InternetAddressType.IPv6 && b.length == 16) {
+      if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return true;
+      if ((b[0] & 0xFE) == 0xFC) return true;
+    }
+    return false;
+  }
+
+  static List<int> _deriveDirectAccountKey(String userId, String email) {
+    final mat =
+        'OsmiumDirectSameAccount.v1|${userId.trim()}|${email.trim().toLowerCase()}';
+    return crypto.sha256.convert(utf8.encode(mat)).bytes;
+  }
+
+  static String _computeDirectSameAccountProof(
+    String userId,
+    String email,
+    String sessionId,
+    String hostDeviceId,
+    String clientDeviceId,
+    String proofNonce,
+  ) {
+    final key = _deriveDirectAccountKey(userId, email);
+    final msg = '$sessionId|$hostDeviceId|$clientDeviceId|$proofNonce';
+    final mac = crypto.Hmac(crypto.sha256, key).convert(utf8.encode(msg));
+    return base64Encode(mac.bytes);
+  }
+
+  static String _computeDirectSameAccountSecret(
+    String userId,
+    String email,
+    String sessionId,
+    String hostDeviceId,
+    String clientDeviceId,
+    String proofNonce,
+  ) {
+    final key = _deriveDirectAccountKey(userId, email);
+    final msg = 'secret|$sessionId|$hostDeviceId|$clientDeviceId|$proofNonce';
+    final mac = crypto.Hmac(crypto.sha256, key).convert(utf8.encode(msg));
+    return base64Encode(mac.bytes);
+  }
+
+  void closeDirectSession(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return;
+    final conn = _directSessions.remove(sessionId);
+    conn?.close();
+  }
+
+  Future<({bool success, String peerIp, String matchedDeviceId})>
+  tryOpenDirectPeerSession({
+    required String sessionId,
+    required String targetDeviceId,
+  }) async {
+    final trimmed = targetDeviceId.trim();
+    final hasIpSep = trimmed.contains('.') || trimmed.contains(':');
+    final explicitAddr = hasIpSep
+        ? InternetAddress.tryParse(_extractIp(trimmed))
+        : null;
+    final isExplicitIp = explicitAddr != null;
+    final normTarget = isExplicitIp
+        ? ''
+        : DeviceIdentity.normalizeDeviceId(trimmed);
+
+    final targets = <(String, int)>[];
+    final seen = <String>{};
+    void addTarget(String ip, int port) {
+      if (ip.isEmpty || port <= 0 || port > 65535) return;
+      if (seen.add('$ip:$port')) targets.add((ip, port));
+    }
+
+    if (isExplicitIp) {
+      addTarget(_extractIp(trimmed), defaultDirectPeerPort);
+    } else {
+      for (final ip in _directPeerIpCache[normTarget] ?? const <String>[]) {
+        addTarget(ip, defaultDirectPeerPort);
+      }
+      final lanHits = await _probeLanUdpPeers(normTarget, defaultDirectPeerPort);
+      for (final hit in lanHits) {
+        addTarget(hit.$1, hit.$2);
+      }
+    }
+
+    if (targets.isEmpty) {
+      return (success: false, peerIp: '', matchedDeviceId: '');
+    }
+
+    for (final t in targets.take(12)) {
+      Socket? sock;
+      try {
+        sock = await Socket.connect(
+          t.$1,
+          t.$2,
+          timeout: const Duration(milliseconds: 1400),
+        );
+        sock.setOption(SocketOption.tcpNoDelay, true);
+        final lineStream = utf8.decoder
+            .bind(sock)
+            .transform(const LineSplitter())
+            .asBroadcastStream();
+
+        final ackFuture = lineStream.first.timeout(
+          const Duration(milliseconds: 1400),
+        );
+        sock.write(
+          '${jsonEncode({'type': 'direct_probe', 'targetDeviceId': normTarget})}\n',
+        );
+        await sock.flush();
+
+        final ackLine = await ackFuture;
+        final ack = jsonDecode(ackLine);
+        if (ack is! Map<String, dynamic> ||
+            ack['type'] != 'direct_probe_ack' ||
+            ack['match'] != true) {
+          sock.destroy();
+          continue;
+        }
+        final devId = DeviceIdentity.normalizeDeviceId(
+          (ack['deviceId'] ?? '').toString(),
+        );
+        final devName = (ack['deviceName'] ?? devId).toString();
+        if (devId.isEmpty || (!isExplicitIp && devId != normTarget)) {
+          sock.destroy();
+          continue;
+        }
+
+        final conn = _DirectPeerConn(
+          sessionId: sessionId,
+          socket: sock,
+          peerIp: t.$1,
+          peerDeviceId: devId,
+          peerDeviceName: devName,
+        );
+        _directSessions[sessionId] = conn;
+        recordDirectPeerEndpoint(devId, t.$1);
+        conn.subscription = lineStream.listen(
+          (line) => _onDirectPeerLine(conn, line),
+          onError: (_) => closeDirectSession(sessionId),
+          onDone: () => closeDirectSession(sessionId),
+          cancelOnError: true,
+        );
+        return (success: true, peerIp: t.$1, matchedDeviceId: devId);
+      } catch (_) {
+        try {
+          sock?.destroy();
+        } catch (_) {}
+      }
+    }
+    return (success: false, peerIp: '', matchedDeviceId: '');
+  }
+
+  Future<List<(String, int)>> _probeLanUdpPeers(
+    String normTarget,
+    int udpPort,
+  ) async {
+    final hits = <(String, int)>[];
+    RawDatagramSocket? udp;
+    try {
+      udp = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      udp.broadcastEnabled = true;
+      final payload = utf8.encode(
+        jsonEncode({'type': 'osmium_probe', 'targetDeviceId': normTarget}),
+      );
+      udp.send(payload, InternetAddress('255.255.255.255'), udpPort);
+      final done = Completer<void>();
+      final timer = Timer(const Duration(milliseconds: 350), () {
+        if (!done.isCompleted) done.complete();
+      });
+      final sub = udp.listen((ev) {
+        if (ev != RawSocketEvent.read) return;
+        final dg = udp?.receive();
+        if (dg == null) return;
+        try {
+          final m = jsonDecode(utf8.decode(dg.data));
+          if (m is Map<String, dynamic> && m['type'] == 'osmium_probe_ack') {
+            final devId = DeviceIdentity.normalizeDeviceId(
+              (m['deviceId'] ?? '').toString(),
+            );
+            if (normTarget.isEmpty || devId == normTarget) {
+              final tcpPort = (m['tcpPort'] as num?)?.toInt() ?? udpPort;
+              hits.add((dg.address.address, tcpPort));
+              if (normTarget.isNotEmpty && !done.isCompleted) done.complete();
+            }
+          }
+        } catch (_) {}
+      });
+      await done.future;
+      timer.cancel();
+      await sub.cancel();
+    } catch (_) {
+    } finally {
+      try {
+        udp?.close();
+      } catch (_) {}
+    }
+    return hits;
+  }
+
+  void _onDirectPeerLine(_DirectPeerConn conn, String line) {
+    if (line.trim().isEmpty) return;
+    try {
+      final root = jsonDecode(line);
+      if (root is! Map<String, dynamic>) return;
+      final type = (root['type'] ?? '').toString();
+      if (type == 'connect_challenge') {
+        final hostId = DeviceIdentity.normalizeDeviceId(
+          (root['hostDeviceId'] ?? conn.peerDeviceId).toString(),
+        );
+        String? derivedSecret;
+        if (root['sameAccountVerified'] == true &&
+            conn.sameAccountRequested &&
+            conn.proofNonce.isNotEmpty) {
+          final acc = directSameAccountProvider?.call();
+          if (acc != null && acc.userId.isNotEmpty && acc.email.isNotEmpty) {
+            derivedSecret = _computeDirectSameAccountSecret(
+              acc.userId,
+              acc.email,
+              conn.sessionId,
+              hostId,
+              DeviceIdentity.normalizeDeviceId(_deviceId),
+              conn.proofNonce,
+            );
+          }
+        }
+        _challengeCtrl.add(
+          ConnectChallengeEvent(
+            sessionId: conn.sessionId,
+            hostDeviceId: hostId,
+            hostName: (root['hostName'] ?? conn.peerDeviceName).toString(),
+            hostPublicKeyBase64: (root['hostPublicKey'] ?? '').toString(),
+            hostChallengeNonceBase64: (root['hostChallengeNonce'] ?? '')
+                .toString(),
+            enableEncryption: root['enableEncryption'] != false,
+            encryptionRequired: root['encryptionRequired'] == true,
+            relayOnly: false,
+            sameAccountAuthSecret: derivedSecret,
+            stunHost: advertisedStunHost,
+            stunPort: advertisedStunPort,
+          ),
+        );
+      } else if (type == 'bridge_ready') {
+        final cands = root['candidates'];
+        final audioCands = root['audioCandidates'];
+        _bridgeReadyCtrl.add(
+          BridgeReadyEvent(
+            sessionId: conn.sessionId,
+            peerDeviceId: conn.peerDeviceId,
+            candidatesJson: _ensurePeerIpInCandidates(
+              cands != null ? jsonEncode(cands) : '[]',
+              conn.peerIp,
+            ),
+            audioCandidatesJson: _ensurePeerIpInCandidates(
+              audioCands != null ? jsonEncode(audioCands) : '[]',
+              conn.peerIp,
+            ),
+            stunHost: advertisedStunHost,
+            stunPort: advertisedStunPort,
+            relayToken: '',
+            relayPath: '/relay',
+            audioRelayToken: '',
+            audioRelayPath: '/relay-audio',
+            kcpEnabled: true,
+            samePublicNetwork: true,
+            punchDelayMs: 0,
+          ),
+        );
+      } else if (type == 'connect_reject') {
+        _rejectCtrl.add(
+          ConnectRejectEvent(
+            sessionId: conn.sessionId,
+            code: (root['code'] ?? 'REJECTED').toString(),
+            reason: (root['reason'] ?? '').toString(),
+          ),
+        );
+        closeDirectSession(conn.sessionId);
+      } else if (type == 'session_end') {
+        _sessionEndedCtrl.add((
+          conn.sessionId,
+          (root['reason'] ?? 'Host ended session').toString(),
+        ));
+        closeDirectSession(conn.sessionId);
+      }
+    } catch (_) {}
+  }
+
+  static String _ensurePeerIpInCandidates(String rawJson, String peerIp) {
+    if (peerIp.isEmpty) return rawJson.isEmpty ? '[]' : rawJson;
+    try {
+      final decoded = jsonDecode(rawJson.isEmpty ? '[]' : rawJson);
+      if (decoded is! List) return '[]';
+      var hasPeer = false;
+      var fallbackPort = 0;
+      final out = <Map<String, dynamic>>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final m = Map<String, dynamic>.from(item);
+        final ip = (m['ip'] ?? '').toString();
+        final port = (m['port'] as num?)?.toInt() ?? 0;
+        final type = (m['type'] ?? '').toString();
+        if (ip.toLowerCase() == peerIp.toLowerCase()) hasPeer = true;
+        if (fallbackPort == 0 && port > 0 && type != 'pub6') fallbackPort = port;
+        out.add(m);
+      }
+      if (!hasPeer && fallbackPort > 0) {
+        final addr = InternetAddress.tryParse(peerIp);
+        final isTs =
+            addr != null &&
+            addr.type == InternetAddressType.IPv4 &&
+            addr.rawAddress.length == 4 &&
+            addr.rawAddress[0] == 100 &&
+            (addr.rawAddress[1] & 0xC0) == 64;
+        out.insert(0, {
+          'ip': peerIp,
+          'port': fallbackPort,
+          'type': isTs ? 'ts4' : 'lan4',
+          'tier': isTs ? 0 : 1,
+        });
+      }
+      return jsonEncode(out);
+    } catch (_) {
+      return rawJson.isEmpty ? '[]' : rawJson;
+    }
+  }
 
   final _stateCtrl = StreamController<SignalingConnectionState>.broadcast();
   final _devicesCtrl = StreamController<List<AccountDeviceDto>>.broadcast();
@@ -756,8 +1171,9 @@ class SignalingClient {
         },
         cancelOnError: true,
       );
-    } catch (_) {
+    } catch (e) {
       if (epoch == _socketEpoch) {
+        _lastConnectError = e.toString();
         _connecting = false;
         _scheduleReconnect();
       }
@@ -833,6 +1249,7 @@ class SignalingClient {
         break;
 
       case 'registered':
+        _lastConnectError = '';
         _guestControllerPolicy = root['guestControllerEnabled'] == true;
         encryptionRequired = root['encryptionRequired'] == true;
         final assignedId = DeviceIdentity.normalizeDeviceId(
@@ -1221,6 +1638,50 @@ class SignalingClient {
     required bool viewOnly,
     bool relayOnly = false,
   }) {
+    final direct = _directSessions[sessionId];
+    if (direct != null) {
+      final rng = Random.secure();
+      final nonce = List<int>.generate(16, (_) => rng.nextInt(256))
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join()
+          .toUpperCase();
+      var userId = '';
+      var accountProof = '';
+      final myId = DeviceIdentity.normalizeDeviceId(_deviceId);
+      final hostId = direct.peerDeviceId.isNotEmpty
+          ? direct.peerDeviceId
+          : DeviceIdentity.normalizeDeviceId(targetDeviceId);
+      if (sameAccountConnect) {
+        final acc = directSameAccountProvider?.call();
+        if (acc != null && acc.userId.isNotEmpty && acc.email.isNotEmpty) {
+          userId = acc.userId;
+          accountProof = _computeDirectSameAccountProof(
+            acc.userId,
+            acc.email,
+            sessionId,
+            hostId,
+            myId,
+            nonce,
+          );
+        }
+      }
+      direct.sameAccountRequested = sameAccountConnect;
+      direct.proofNonce = nonce;
+      return direct.sendJson({
+        'type': 'direct_connect_request',
+        'sessionId': sessionId,
+        'clientDeviceId': myId,
+        'clientName': _deviceName,
+        'clientPublicKey': clientPublicKeyBase64,
+        'enableEncryption': enableEncryption,
+        'sameAccountConnect': sameAccountConnect,
+        'viewOnly': viewOnly,
+        'userId': userId,
+        'proofNonce': nonce,
+        'accountProof': accountProof,
+        'candidates': const <dynamic>[],
+      });
+    }
     return sendJson({
       'type': 'connect_request',
       'sessionId': sessionId,
@@ -1262,10 +1723,15 @@ class SignalingClient {
       payload['audioCandidates'] = parsedAudio;
       payload['transportCaps'] = localTransportCaps;
     }
+    final direct = _directSessions[sessionId];
+    if (direct != null) {
+      return direct.sendJson(payload);
+    }
     return sendJson(payload);
   }
 
   bool sendVersionReport({required String sessionId}) {
+    if (_directSessions.containsKey(sessionId)) return true;
     return sendJson({
       'type': 'session_version_report',
       'sessionId': sessionId,
@@ -1287,13 +1753,19 @@ class SignalingClient {
     try {
       parsedAudio = jsonDecode(audioCandidatesJson);
     } catch (_) {}
-    sendJson({
+    final payload = {
       'type': 'bridge_candidates',
       'sessionId': sessionId,
       'candidates': parsed,
       'audioCandidates': parsedAudio,
       'transportCaps': transportCaps,
-    });
+    };
+    final direct = _directSessions[sessionId];
+    if (direct != null) {
+      direct.sendJson(payload);
+      return;
+    }
+    sendJson(payload);
   }
 
   int relayBitrateLimitKbps(String sessionId) =>
@@ -1480,7 +1952,7 @@ class SignalingClient {
   }
 
   void sendSessionConfirm({required String sessionId}) {
-    if (sessionId.isEmpty) return;
+    if (sessionId.isEmpty || _directSessions.containsKey(sessionId)) return;
     sendJson({'type': 'session_confirm', 'sessionId': sessionId});
   }
 
@@ -1492,6 +1964,16 @@ class SignalingClient {
     bool failed = false,
   }) {
     _releaseRelayChannel(sessionId);
+    final direct = _directSessions.remove(sessionId);
+    if (direct != null) {
+      direct.sendJson({
+        'type': 'session_end',
+        'sessionId': sessionId,
+        'reason': reason,
+      });
+      direct.close();
+      return;
+    }
     sendJson({
       'type': 'session_end',
       'sessionId': sessionId,
@@ -1660,6 +2142,10 @@ class SignalingClient {
   }
 
   void dispose() {
+    for (final c in _directSessions.values.toList()) {
+      c.close();
+    }
+    _directSessions.clear();
     stop();
     _stateCtrl.close();
     _devicesCtrl.close();
@@ -1684,5 +2170,46 @@ class SignalingClient {
     _deviceIdReassignedCtrl.close();
     _accountAuthCtrl.close();
     _activityCtrl.close();
+  }
+}
+
+class _DirectPeerConn {
+  _DirectPeerConn({
+    required this.sessionId,
+    required this.socket,
+    required this.peerIp,
+    required this.peerDeviceId,
+    required this.peerDeviceName,
+  });
+
+  final String sessionId;
+  final Socket socket;
+  final String peerIp;
+  final String peerDeviceId;
+  final String peerDeviceName;
+  bool sameAccountRequested = false;
+  String proofNonce = '';
+  StreamSubscription<String>? subscription;
+  bool _closed = false;
+
+  bool sendJson(Map<String, dynamic> payload) {
+    if (_closed) return false;
+    try {
+      socket.write('${jsonEncode(payload)}\n');
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    try {
+      subscription?.cancel();
+    } catch (_) {}
+    try {
+      socket.destroy();
+    } catch (_) {}
   }
 }

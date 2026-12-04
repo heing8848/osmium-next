@@ -1555,6 +1555,7 @@ public sealed partial class SignalingClient : IDisposable
 
         NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
+        StopDirectPeerListener();
         Stop();
         _sendLock.Dispose();
     }

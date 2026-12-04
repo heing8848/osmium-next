@@ -154,7 +154,23 @@ public sealed class EngineService : IDisposable
         Logging = new LoggingService(SettingsService.DataDirectory);
         LocalProxyPolicy.Bypass = SettingsService.Settings.BypassLocalProxy;
         Signaling = new SignalingClient(Logging);
+        Signaling.ConfigureDirectPeerStore(SettingsService.DataDirectory);
         AccountService = new AccountService(SettingsService, Logging);
+        Signaling.DirectSameAccountProvider = () =>
+        {
+            if (!AccountService.IsLoggedIn ||
+                string.IsNullOrWhiteSpace(AccountService.CurrentUserId) ||
+                string.IsNullOrWhiteSpace(AccountService.CurrentEmail))
+            {
+                return null;
+            }
+
+            return new DirectSameAccountIdentity(
+                AccountService.CurrentUserId,
+                AccountService.CurrentEmail,
+                AccountService.CurrentUsername,
+                AccountService.SameAccountDevices.Select(d => d.DeviceId).ToList());
+        };
         Coordinator = new P2PCoordinator(SettingsService, Signaling, AccountService, Logging);
         DeviceWallpapers = new DeviceWallpaperStore(SettingsService.DataDirectory, Logging);
         PeerCredentials = new PeerCredentialStore(SettingsService.DataDirectory, Logging);
