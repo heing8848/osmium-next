@@ -14,6 +14,7 @@
 #include <shlwapi.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -729,31 +730,238 @@ namespace osmium
         return false;
     }
 
+    namespace
+    {
+        struct SmartCursorDetectorState
+        {
+            std::mutex mutex;
+            HCURSOR lastCursor = nullptr;
+            bool lastCursorTransparent = false;
+
+            uint64_t lastInjectMs = 0;
+            bool lastInjectAbs = false;
+            int32_t lastInjectDx = 0;
+            int32_t lastInjectDy = 0;
+            int32_t lastInjectTargetX = 0;
+            int32_t lastInjectTargetY = 0;
+
+            HWND lastFgHwnd = nullptr;
+            int warpStreak = 0;
+            uint64_t lastWarpMs = 0;
+            bool centerWarpLocked = false;
+            int freeMoveStreak = 0;
+
+            bool smoothedLocked = false;
+            int unlockStreak = 0;
+        };
+
+        SmartCursorDetectorState& GetSmartCursorDetectorState()
+        {
+            static SmartCursorDetectorState st;
+            return st;
+        }
+
+        // Inspects the actual HCURSOR pixel/mask bits (matching UU Remote's cursor_capture_module)
+        // so games that hide the system cursor by installing a 100% transparent HCURSOR while
+        // leaving CURSOR_SHOWING == 1 are still reliably detected.
+        bool IsCursorBitmapFullyTransparent(HCURSOR hCursor)
+        {
+            if (!hCursor) return true;
+
+            ICONINFO ii{};
+            if (!GetIconInfo(hCursor, &ii))
+            {
+                return false;
+            }
+
+            bool fullyTransparent = false;
+            HDC hdc = GetDC(nullptr);
+            if (hdc)
+            {
+                auto readDib32 = [&](HBITMAP hbm, int& outW, int& outH, std::vector<uint32_t>& outPixels) -> bool
+                {
+                    if (!hbm) return false;
+                    BITMAP bm{};
+                    if (GetObjectW(hbm, sizeof(bm), &bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 ||
+                        bm.bmWidth > 256 || bm.bmHeight > 512)
+                    {
+                        return false;
+                    }
+                    outW = bm.bmWidth;
+                    outH = bm.bmHeight;
+                    outPixels.assign(static_cast<size_t>(outW) * static_cast<size_t>(outH), 0);
+                    BITMAPINFO bmi{};
+                    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    bmi.bmiHeader.biWidth = outW;
+                    bmi.bmiHeader.biHeight = -outH; // top-down
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 32;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+                    return GetDIBits(hdc, hbm, 0, static_cast<UINT>(outH), outPixels.data(), &bmi, DIB_RGB_COLORS) != 0;
+                };
+
+                if (ii.hbmColor)
+                {
+                    int cw = 0, ch = 0;
+                    std::vector<uint32_t> colorPx;
+                    if (readDib32(ii.hbmColor, cw, ch, colorPx))
+                    {
+                        bool anyAlpha = false;
+                        for (uint32_t px : colorPx)
+                        {
+                            if ((px & 0xFF000000U) != 0)
+                            {
+                                anyAlpha = true;
+                                break;
+                            }
+                        }
+                        if (!anyAlpha)
+                        {
+                            // All alpha bytes are 0: check legacy AND/XOR mask semantics.
+                            // Pixel is invisible iff AND mask bit == 1 (white) AND RGB == 0.
+                            int mw = 0, mh = 0;
+                            std::vector<uint32_t> maskPx;
+                            if (ii.hbmMask && readDib32(ii.hbmMask, mw, mh, maskPx) && mw == cw && mh >= ch)
+                            {
+                                bool anyVisible = false;
+                                const size_t n = static_cast<size_t>(cw) * static_cast<size_t>(ch);
+                                for (size_t i = 0; i < n; ++i)
+                                {
+                                    const bool andIsTransparent = (maskPx[i] & 0x00FFFFFFU) != 0;
+                                    const bool xorHasColor = (colorPx[i] & 0x00FFFFFFU) != 0;
+                                    if (!andIsTransparent || xorHasColor)
+                                    {
+                                        anyVisible = true;
+                                        break;
+                                    }
+                                }
+                                fullyTransparent = !anyVisible;
+                            }
+                        }
+                    }
+                }
+                else if (ii.hbmMask)
+                {
+                    // Monochrome cursor: top half is AND mask, bottom half is XOR mask.
+                    int mw = 0, mh = 0;
+                    std::vector<uint32_t> maskPx;
+                    if (readDib32(ii.hbmMask, mw, mh, maskPx) && mh >= 2 && (mh % 2) == 0)
+                    {
+                        const int h = mh / 2;
+                        const size_t halfCount = static_cast<size_t>(mw) * static_cast<size_t>(h);
+                        bool anyVisible = false;
+                        for (size_t i = 0; i < halfCount; ++i)
+                        {
+                            const bool andIsTransparent = (maskPx[i] & 0x00FFFFFFU) != 0;
+                            const bool xorHasPixel = (maskPx[halfCount + i] & 0x00FFFFFFU) != 0;
+                            if (!andIsTransparent || xorHasPixel)
+                            {
+                                anyVisible = true;
+                                break;
+                            }
+                        }
+                        fullyTransparent = !anyVisible;
+                    }
+                }
+
+                ReleaseDC(nullptr, hdc);
+            }
+
+            if (ii.hbmColor) DeleteObject(ii.hbmColor);
+            if (ii.hbmMask) DeleteObject(ii.hbmMask);
+            return fullyTransparent;
+        }
+    }
+
+    void HostSystemAgent::NotifyInjectedMouseMove(bool isAbsolute, int32_t dx, int32_t dy,
+                                                  int32_t screenX, int32_t screenY)
+    {
+        auto& st = GetSmartCursorDetectorState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        st.lastInjectMs = NowMillis();
+        st.lastInjectAbs = isAbsolute;
+        st.lastInjectDx = dx;
+        st.lastInjectDy = dy;
+        st.lastInjectTargetX = screenX;
+        st.lastInjectTargetY = screenY;
+    }
+
+    void HostSystemAgent::ResetSmartCursorDetector()
+    {
+        auto& st = GetSmartCursorDetectorState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        st.lastCursor = nullptr;
+        st.lastCursorTransparent = false;
+        st.lastInjectMs = 0;
+        st.lastFgHwnd = nullptr;
+        st.warpStreak = 0;
+        st.lastWarpMs = 0;
+        st.centerWarpLocked = false;
+        st.freeMoveStreak = 0;
+        st.smoothedLocked = false;
+        st.unlockStreak = 0;
+    }
+
     bool HostSystemAgent::IsSmartFullscreenOrCursorLocked(RECT targetDisplayRect)
     {
+        const uint64_t nowMs = NowMillis();
+        auto& st = GetSmartCursorDetectorState();
+
+        auto finalizeLock = [&](bool rawLocked) -> bool
+        {
+            std::lock_guard<std::mutex> lock(st.mutex);
+            if (rawLocked)
+            {
+                st.smoothedLocked = true;
+                st.unlockStreak = 0;
+                return true;
+            }
+            if (st.smoothedLocked)
+            {
+                // 2-tick hysteresis (~100ms at 50ms poll) prevents 1-frame cursor swap flicker
+                // during game transitions without feeling sluggish when opening pause menus.
+                if (++st.unlockStreak >= 2)
+                {
+                    st.smoothedLocked = false;
+                    st.unlockStreak = 0;
+                }
+            }
+            return st.smoothedLocked;
+        };
+
+        // Never treat lock screen / UAC secure desktop as a 3D game cursor lock.
+        if (IsNonDefaultInputDesktop() || IsSessionLocked())
+        {
+            std::lock_guard<std::mutex> lock(st.mutex);
+            st.centerWarpLocked = false;
+            st.warpStreak = 0;
+            st.smoothedLocked = false;
+            st.unlockStreak = 0;
+            return false;
+        }
+
+        // Signal 1: Exclusive D3D Fullscreen
         QUERY_USER_NOTIFICATION_STATE quns{};
         if (SUCCEEDED(SHQueryUserNotificationState(&quns)))
         {
             if (quns == QUNS_RUNNING_D3D_FULL_SCREEN)
             {
-                return true;
+                return finalizeLock(true);
             }
-        }
-
-        CURSORINFO ci{};
-        ci.cbSize = sizeof(ci);
-        if (GetCursorInfo(&ci) && !(ci.flags & CURSOR_SHOWING))
-        {
-            return true;
         }
 
         HWND fg = GetForegroundWindow();
         bool fgIsNonShell = false;
+        bool fgIsSelf = false;
         if (fg)
         {
+            DWORD fgPid = 0;
+            GetWindowThreadProcessId(fg, &fgPid);
+            fgIsSelf = (fgPid == GetCurrentProcessId());
+
             wchar_t cls[64]{};
             GetClassNameW(fg, cls, ARRAYSIZE(cls));
-            fgIsNonShell =
+            fgIsNonShell = !fgIsSelf &&
                 _wcsicmp(cls, L"Progman") != 0 &&
                 _wcsicmp(cls, L"WorkerW") != 0 &&
                 _wcsicmp(cls, L"Shell_TrayWnd") != 0 &&
@@ -761,8 +969,41 @@ namespace osmium
                 _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") != 0;
         }
 
+        // Signal 2 & 3: Hidden system cursor OR 100% transparent HCURSOR bitmap (Unity/Unreal/DX games)
+        CURSORINFO ci{};
+        ci.cbSize = sizeof(ci);
+        if (GetCursorInfo(&ci))
+        {
+            if (!(ci.flags & CURSOR_SHOWING) || ci.hCursor == nullptr)
+            {
+                return finalizeLock(true);
+            }
+            if (fgIsNonShell)
+            {
+                bool transparent = false;
+                {
+                    std::lock_guard<std::mutex> lock(st.mutex);
+                    if (ci.hCursor == st.lastCursor)
+                    {
+                        transparent = st.lastCursorTransparent;
+                    }
+                    else
+                    {
+                        transparent = IsCursorBitmapFullyTransparent(ci.hCursor);
+                        st.lastCursor = ci.hCursor;
+                        st.lastCursorTransparent = transparent;
+                    }
+                }
+                if (transparent)
+                {
+                    return finalizeLock(true);
+                }
+            }
+        }
+
+        // Signal 4: Cursor clipped tightly or to game client/monitor region
         RECT clip{};
-        if (GetClipCursor(&clip))
+        if (!fgIsSelf && GetClipCursor(&clip))
         {
             int dispW = std::max(1L, targetDisplayRect.right - targetDisplayRect.left);
             int dispH = std::max(1L, targetDisplayRect.bottom - targetDisplayRect.top);
@@ -772,37 +1013,113 @@ namespace osmium
             int clipH = clip.bottom - clip.top;
             if (clipW > 0 && clipH > 0)
             {
-                // Windowed / borderless game clipping cursor to its client rect or a sub-region
-                // (strictly smaller than target display, or strictly smaller than the virtual desktop
-                // on multi-monitor / Super Virtual Display setups while a non-shell window is active).
-                bool smallerThanTarget = (clipW < dispW - 4 || clipH < dispH - 4);
+                bool tightLock = (clipW <= 4 && clipH <= 4);
+                bool smallerThanTarget = fgIsNonShell && (clipW < dispW - 4 || clipH < dispH - 4);
                 bool smallerThanVirtualDesk = fgIsNonShell && (clipW < vw - 4 || clipH < vh - 4);
-                if (smallerThanTarget || smallerThanVirtualDesk)
+                if (tightLock || smallerThanTarget || smallerThanVirtualDesk)
                 {
-                    return true;
+                    return finalizeLock(true);
                 }
             }
         }
 
+        // Signal 5: Center-Warp detection for games that repeatedly call SetCursorPos(center)
+        // without hiding the cursor or setting ClipCursor.
         if (fg && fgIsNonShell)
         {
-            RECT wr{};
-            if (GetWindowRect(fg, &wr))
+            RECT cr{};
+            POINT tl{0, 0};
+            POINT br{0, 0};
+            if (GetClientRect(fg, &cr) && (cr.right - cr.left) >= 320 && (cr.bottom - cr.top) >= 240)
             {
-                LONG style = GetWindowLongW(fg, GWL_STYLE);
-                bool noCaption = (style & WS_CAPTION) == 0;
-                if (noCaption &&
-                    wr.left <= targetDisplayRect.left &&
-                    wr.top <= targetDisplayRect.top &&
-                    wr.right >= targetDisplayRect.right &&
-                    wr.bottom >= targetDisplayRect.bottom)
+                tl = {cr.left, cr.top};
+                br = {cr.right, cr.bottom};
+                ClientToScreen(fg, &tl);
+                ClientToScreen(fg, &br);
+                const LONG winCx = (tl.x + br.x) / 2;
+                const LONG winCy = (tl.y + br.y) / 2;
+                const LONG dispCx = (targetDisplayRect.left + targetDisplayRect.right) / 2;
+                const LONG dispCy = (targetDisplayRect.top + targetDisplayRect.bottom) / 2;
+
+                POINT cur{};
+                if (GetCursorPos(&cur))
                 {
-                    return true;
+                    const bool nearWinCenter = (std::abs(cur.x - winCx) <= 4 && std::abs(cur.y - winCy) <= 4);
+                    const bool nearDispCenter = (std::abs(cur.x - dispCx) <= 4 && std::abs(cur.y - dispCy) <= 4);
+                    const bool nearAnyCenter = nearWinCenter || nearDispCenter;
+
+                    std::lock_guard<std::mutex> lock(st.mutex);
+                    if (fg != st.lastFgHwnd)
+                    {
+                        st.lastFgHwnd = fg;
+                        st.warpStreak = 0;
+                        st.centerWarpLocked = false;
+                        st.freeMoveStreak = 0;
+                    }
+
+                    const bool recentMoveAway =
+                        st.lastInjectMs != 0 && (nowMs - st.lastInjectMs) <= 200ULL &&
+                        ((!st.lastInjectAbs && (std::abs(st.lastInjectDx) + std::abs(st.lastInjectDy)) >= 6) ||
+                         (st.lastInjectAbs &&
+                          std::abs(st.lastInjectTargetX - winCx) + std::abs(st.lastInjectTargetY - winCy) > 24 &&
+                          std::abs(st.lastInjectTargetX - dispCx) + std::abs(st.lastInjectTargetY - dispCy) > 24));
+
+                    if (nearAnyCenter && recentMoveAway)
+                    {
+                        if (st.lastWarpMs != 0 && (nowMs - st.lastWarpMs) <= 600ULL)
+                        {
+                            st.warpStreak = std::min(st.warpStreak + 1, 10);
+                        }
+                        else
+                        {
+                            st.warpStreak = 1;
+                        }
+                        st.lastWarpMs = nowMs;
+                        st.freeMoveStreak = 0;
+                        if (st.warpStreak >= 2)
+                        {
+                            st.centerWarpLocked = true;
+                        }
+                    }
+                    else if (st.centerWarpLocked)
+                    {
+                        const LONG distWin = std::abs(cur.x - winCx) + std::abs(cur.y - winCy);
+                        const LONG distDisp = std::abs(cur.x - dispCx) + std::abs(cur.y - dispCy);
+                        if (std::min(distWin, distDisp) > 48)
+                        {
+                            if (++st.freeMoveStreak >= 2)
+                            {
+                                st.centerWarpLocked = false;
+                                st.warpStreak = 0;
+                                st.freeMoveStreak = 0;
+                            }
+                        }
+                        else
+                        {
+                            st.freeMoveStreak = 0;
+                        }
+                    }
+
+                    if (st.centerWarpLocked)
+                    {
+                        // Unlock mutex before finalizeLock acquires it
+                        st.smoothedLocked = true;
+                        st.unlockStreak = 0;
+                        return true;
+                    }
                 }
             }
         }
+        else
+        {
+            std::lock_guard<std::mutex> lock(st.mutex);
+            st.lastFgHwnd = fg;
+            st.warpStreak = 0;
+            st.centerWarpLocked = false;
+            st.freeMoveStreak = 0;
+        }
 
-        return false;
+        return finalizeLock(false);
     }
 
     bool HostSystemAgent::EnsureSoftwareSasPolicyEnabled()

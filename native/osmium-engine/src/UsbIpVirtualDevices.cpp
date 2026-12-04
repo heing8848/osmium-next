@@ -633,20 +633,66 @@ namespace osmium
         void EnqueueReport(const VirtualMouseReport& rpt)
         {
             std::lock_guard<std::mutex> lock(m_QueueMutex);
-            if (m_Reports.size() > 128) m_Reports.pop_front();
+            // If queue backs up under extreme burst, coalesce pure-movement reports rather than
+            // ever dropping a button transition.
+            if (m_Reports.size() >= 192)
+            {
+                auto it = m_Reports.begin();
+                while (it != m_Reports.end() && m_Reports.size() >= 192)
+                {
+                    if (it->wheel == 0 && it->hwheel == 0 && (it->dx != 0 || it->dy != 0))
+                    {
+                        auto next = std::next(it);
+                        if (next != m_Reports.end() && next->buttons == it->buttons &&
+                            next->wheel == 0 && next->hwheel == 0)
+                        {
+                            next->dx = static_cast<int16_t>(std::clamp<int32_t>(
+                                static_cast<int32_t>(next->dx) + static_cast<int32_t>(it->dx), -32767, 32767));
+                            next->dy = static_cast<int16_t>(std::clamp<int32_t>(
+                                static_cast<int32_t>(next->dy) + static_cast<int32_t>(it->dy), -32767, 32767));
+                            it = m_Reports.erase(it);
+                            continue;
+                        }
+                    }
+                    ++it;
+                }
+                while (m_Reports.size() >= 256)
+                {
+                    m_Reports.pop_front();
+                }
+            }
+            const bool wasEmpty = m_Reports.empty();
             m_Reports.push_back(rpt);
+            if (wasEmpty && m_OldestReportMs &&
+                (!m_PendingUrbs || m_PendingUrbs->load(std::memory_order_relaxed) == 0))
+            {
+                uint64_t expected = 0;
+                m_OldestReportMs->compare_exchange_strong(expected, NowMillis(), std::memory_order_relaxed);
+            }
             m_QueueCv.notify_all();
         }
 
-        void SetReadyFlag(std::atomic<bool>* flag, std::atomic<uint64_t>* lastPollMs = nullptr)
+        void ClearQueuedReports()
         {
-            m_ReadyFlag = flag;
-            m_LastPollMs = lastPollMs;
+            std::lock_guard<std::mutex> lock(m_QueueMutex);
+            m_Reports.clear();
+            if (m_OldestReportMs) m_OldestReportMs->store(0, std::memory_order_relaxed);
+        }
+
+        void SetHealthTrackers(std::atomic<bool>* readyFlag,
+                               std::atomic<uint32_t>* pendingUrbs,
+                               std::atomic<uint64_t>* oldestReportMs)
+        {
+            m_ReadyFlag = readyFlag;
+            m_PendingUrbs = pendingUrbs;
+            m_OldestReportMs = oldestReportMs;
         }
 
         void ServeConnection(SOCKET sock, std::atomic<bool>& serverStop) override
         {
             if (m_ReadyFlag) m_ReadyFlag->store(false);
+            if (m_PendingUrbs) m_PendingUrbs->store(0, std::memory_order_relaxed);
+            ClearQueuedReports();
             std::mutex writeMutex;
             std::atomic<bool> connStop{false};
             std::mutex pendingMutex;
@@ -696,6 +742,16 @@ namespace osmium
                             m_Reports.pop_front();
                             req = pendingIntIn.front();
                             pendingIntIn.pop_front();
+                            if (m_PendingUrbs)
+                            {
+                                m_PendingUrbs->store(static_cast<uint32_t>(pendingIntIn.size()),
+                                                     std::memory_order_relaxed);
+                            }
+                            if (m_OldestReportMs)
+                            {
+                                m_OldestReportMs->store(m_Reports.empty() ? 0ULL : NowMillis(),
+                                                        std::memory_order_relaxed);
+                            }
                             haveBoth = true;
                         }
                     }
@@ -801,6 +857,14 @@ namespace osmium
                         {
                             resp.assign(7, 0);
                         }
+                        else if (reqType == 0xA1 && req == 0x02)
+                        {
+                            resp = {0}; // GET_IDLE
+                        }
+                        else if (reqType == 0xA1 && req == 0x03)
+                        {
+                            resp = {1}; // GET_PROTOCOL (Report)
+                        }
 
                         if (resp.size() > wLength) resp.resize(wLength);
                         if (hdr.direction == kDirOut)
@@ -815,11 +879,15 @@ namespace osmium
                     }
                     else if (hdr.ep == 1 && hdr.direction == kDirIn)
                     {
-                        if (m_LastPollMs) m_LastPollMs->store(NowMillis(), std::memory_order_relaxed);
                         if (m_ReadyFlag) m_ReadyFlag->store(true);
                         {
                             std::lock_guard<std::mutex> pl(pendingMutex);
                             pendingIntIn.push_back(hdr);
+                            if (m_PendingUrbs)
+                            {
+                                m_PendingUrbs->store(static_cast<uint32_t>(pendingIntIn.size()),
+                                                     std::memory_order_relaxed);
+                            }
                         }
                         m_QueueCv.notify_all();
                     }
@@ -843,6 +911,11 @@ namespace osmium
                                 break;
                             }
                         }
+                        if (m_PendingUrbs)
+                        {
+                            m_PendingUrbs->store(static_cast<uint32_t>(pendingIntIn.size()),
+                                                 std::memory_order_relaxed);
+                        }
                     }
                     UsbipHeaderWire rep{};
                     rep.command = Swap32(kRetUnlink);
@@ -858,6 +931,8 @@ namespace osmium
             }
 
             if (m_ReadyFlag) m_ReadyFlag->store(false);
+            if (m_PendingUrbs) m_PendingUrbs->store(0, std::memory_order_relaxed);
+            if (m_OldestReportMs) m_OldestReportMs->store(0, std::memory_order_relaxed);
             connStop.store(true);
             m_QueueCv.notify_all();
             if (intWorker.joinable()) intWorker.join();
@@ -866,10 +941,380 @@ namespace osmium
     private:
         std::vector<uint8_t> m_DeviceDesc, m_ConfigDesc, m_HidReportDesc, m_Str0, m_Str1, m_Str2, m_Str3;
         std::atomic<bool>* m_ReadyFlag = nullptr;
-        std::atomic<uint64_t>* m_LastPollMs = nullptr;
+        std::atomic<uint32_t>* m_PendingUrbs = nullptr;
+        std::atomic<uint64_t>* m_OldestReportMs = nullptr;
         std::mutex m_QueueMutex;
         std::condition_variable m_QueueCv;
         std::deque<VirtualMouseReport> m_Reports;
+    };
+
+    class UsbIpVirtualDevices::HidKeyboardDevice final : public VirtualDeviceBase
+    {
+    public:
+        HidKeyboardDevice()
+        {
+            // Standard USB HID 1.11 Boot+Report Keyboard (8-bit modifiers + reserved + 6KRO keys + 5-bit LEDs).
+            // NOTE: Logical Maximum 231 (0xE7) MUST use 2-byte signed 0x26, 0xE7, 0x00 (not 1-byte 0x25, 0xE7
+            // which HID parsers interpret as signed -25).
+            m_HidReportDesc = {
+                0x05, 0x01,       // Usage Page (Generic Desktop)
+                0x09, 0x06,       // Usage (Keyboard)
+                0xA1, 0x01,       // Collection (Application)
+                0x05, 0x07,       //   Usage Page (Keyboard/Keypad)
+                0x19, 0xE0,       //   Usage Minimum (Left Control)
+                0x29, 0xE7,       //   Usage Maximum (Right GUI)
+                0x15, 0x00,       //   Logical Minimum (0)
+                0x25, 0x01,       //   Logical Maximum (1)
+                0x75, 0x01,       //   Report Size (1)
+                0x95, 0x08,       //   Report Count (8)
+                0x81, 0x02,       //   Input (Data, Var, Abs)
+                0x95, 0x01,       //   Report Count (1)
+                0x75, 0x08,       //   Report Size (8)
+                0x81, 0x01,       //   Input (Const)
+                0x95, 0x05,       //   Report Count (5)
+                0x75, 0x01,       //   Report Size (1)
+                0x05, 0x08,       //   Usage Page (LEDs)
+                0x19, 0x01,       //   Usage Minimum (Num Lock)
+                0x29, 0x05,       //   Usage Maximum (Kana)
+                0x91, 0x02,       //   Output (Data, Var, Abs)
+                0x95, 0x01,       //   Report Count (1)
+                0x75, 0x03,       //   Report Size (3)
+                0x91, 0x01,       //   Output (Const)
+                0x95, 0x06,       //   Report Count (6)
+                0x75, 0x08,       //   Report Size (8)
+                0x15, 0x00,       //   Logical Minimum (0)
+                0x26, 0xE7, 0x00, //   Logical Maximum (231)
+                0x05, 0x07,       //   Usage Page (Keyboard/Keypad)
+                0x19, 0x00,       //   Usage Minimum (0)
+                0x29, 0xE7,       //   Usage Maximum (231)
+                0x81, 0x00,       //   Input (Data, Array)
+                0xC0              // End Collection
+            };
+
+            const uint16_t hidLen = static_cast<uint16_t>(m_HidReportDesc.size());
+            m_DeviceDesc = {
+                18, 0x01, 0x00, 0x02,
+                0x00, 0x00, 0x00, 64,
+                0xED, 0xFE, 0x04, 0x10,
+                0x00, 0x01, 1, 2, 3, 1
+            };
+
+            m_ConfigDesc = {
+                9, 0x02, 34, 0, 1, 1, 0, 0xA0, 50,
+                9, 0x04, 0, 0, 1, 0x03, 0x01, 0x01, 0,
+                9, 0x21, 0x11, 0x01, 0x00, 1, 0x22,
+                static_cast<uint8_t>(hidLen & 0xFF), static_cast<uint8_t>((hidLen >> 8) & 0xFF),
+                7, 0x05, 0x81, 0x03, 8, 0, 1
+            };
+
+            m_Str0 = {4, 0x03, 0x09, 0x04};
+            m_Str1 = MakeUsbStringDesc(u"Osmium Virtual Hardware");
+            m_Str2 = MakeUsbStringDesc(u"Osmium Virtual HID Keyboard");
+            m_Str3 = MakeUsbStringDesc(u"OSMKBD001");
+        }
+
+        const char* BusId() const override { return "1-4"; }
+        uint32_t DevNum() const override { return 4; }
+        uint32_t Speed() const override { return kUsbSpeedFull; }
+        uint16_t Vid() const override { return 0xFEED; }
+        uint16_t Pid() const override { return 0x1004; }
+        uint8_t NumInterfaces() const override { return 1; }
+
+        UsbipInterfaceWire GetInterfaceSummary(uint8_t) const override
+        {
+            return {0x03, 0x01, 0x01, 0};
+        }
+
+        void EnqueueReport(const VirtualKeyboardReport& rpt)
+        {
+            std::lock_guard<std::mutex> lock(m_QueueMutex);
+            while (m_Reports.size() >= 128)
+            {
+                m_Reports.pop_front();
+            }
+            const bool wasEmpty = m_Reports.empty();
+            m_Reports.push_back(rpt);
+            if (wasEmpty && m_OldestReportMs &&
+                (!m_PendingUrbs || m_PendingUrbs->load(std::memory_order_relaxed) == 0))
+            {
+                uint64_t expected = 0;
+                m_OldestReportMs->compare_exchange_strong(expected, NowMillis(), std::memory_order_relaxed);
+            }
+            m_QueueCv.notify_all();
+        }
+
+        void ClearQueuedReports()
+        {
+            std::lock_guard<std::mutex> lock(m_QueueMutex);
+            m_Reports.clear();
+            if (m_OldestReportMs) m_OldestReportMs->store(0, std::memory_order_relaxed);
+        }
+
+        void SetHealthTrackers(std::atomic<bool>* readyFlag,
+                               std::atomic<uint32_t>* pendingUrbs,
+                               std::atomic<uint64_t>* oldestReportMs)
+        {
+            m_ReadyFlag = readyFlag;
+            m_PendingUrbs = pendingUrbs;
+            m_OldestReportMs = oldestReportMs;
+        }
+
+        void ServeConnection(SOCKET sock, std::atomic<bool>& serverStop) override
+        {
+            if (m_ReadyFlag) m_ReadyFlag->store(false);
+            if (m_PendingUrbs) m_PendingUrbs->store(0, std::memory_order_relaxed);
+            ClearQueuedReports();
+            std::mutex writeMutex;
+            std::atomic<bool> connStop{false};
+            std::mutex pendingMutex;
+            std::deque<UsbipHeaderWire> pendingIntIn;
+
+            auto sendReply = [&](const UsbipHeaderWire& req, int32_t status, const uint8_t* payload,
+                                 uint32_t payloadLen) -> bool
+            {
+                UsbipHeaderWire rep{};
+                rep.command = Swap32(kRetSubmit);
+                rep.seqnum = Swap32(req.seqnum);
+                rep.devid = Swap32(req.devid);
+                rep.direction = Swap32(req.direction);
+                rep.ep = Swap32(req.ep);
+                rep.ret_submit.status = Swap32(static_cast<uint32_t>(status));
+                rep.ret_submit.actual_length = Swap32(payloadLen);
+                rep.ret_submit.start_frame = Swap32(0);
+                rep.ret_submit.number_of_packets = Swap32(0xFFFFFFFFU);
+                rep.ret_submit.error_count = Swap32(0);
+
+                std::lock_guard<std::mutex> wl(writeMutex);
+                if (!SendExact(sock, &rep, sizeof(rep))) return false;
+                if (payloadLen > 0 && payload && !SendExact(sock, payload, payloadLen)) return false;
+                return true;
+            };
+
+            std::thread intWorker([&]()
+            {
+                while (!serverStop.load() && !connStop.load())
+                {
+                    VirtualKeyboardReport rpt{};
+                    UsbipHeaderWire req{};
+                    bool haveBoth = false;
+                    {
+                        std::unique_lock<std::mutex> ql(m_QueueMutex);
+                        m_QueueCv.wait_for(ql, std::chrono::milliseconds(20), [&]()
+                        {
+                            std::lock_guard<std::mutex> pl(pendingMutex);
+                            return serverStop.load() || connStop.load() ||
+                                   (!m_Reports.empty() && !pendingIntIn.empty());
+                        });
+                        if (serverStop.load() || connStop.load()) break;
+                        std::lock_guard<std::mutex> pl(pendingMutex);
+                        if (!m_Reports.empty() && !pendingIntIn.empty())
+                        {
+                            rpt = m_Reports.front();
+                            m_Reports.pop_front();
+                            req = pendingIntIn.front();
+                            pendingIntIn.pop_front();
+                            if (m_PendingUrbs)
+                            {
+                                m_PendingUrbs->store(static_cast<uint32_t>(pendingIntIn.size()),
+                                                     std::memory_order_relaxed);
+                            }
+                            if (m_OldestReportMs)
+                            {
+                                m_OldestReportMs->store(m_Reports.empty() ? 0ULL : NowMillis(),
+                                                        std::memory_order_relaxed);
+                            }
+                            haveBoth = true;
+                        }
+                    }
+                    if (haveBoth)
+                    {
+                        uint8_t wireRpt[8]{};
+                        wireRpt[0] = rpt.modifiers;
+                        wireRpt[1] = rpt.reserved;
+                        memcpy(wireRpt + 2, rpt.keys, 6);
+                        uint32_t len = std::min<uint32_t>(sizeof(wireRpt),
+                                                          static_cast<uint32_t>(std::max(
+                                                              0, req.cmd_submit.transfer_buffer_length)));
+                        if (!sendReply(req, 0, wireRpt, len))
+                        {
+                            connStop.store(true);
+                            break;
+                        }
+                    }
+                }
+            });
+
+            while (!serverStop.load() && !connStop.load())
+            {
+                UsbipHeaderWire hdr{};
+                if (!RecvExact(sock, &hdr, sizeof(hdr))) break;
+
+                hdr.command = Swap32(hdr.command);
+                hdr.seqnum = Swap32(hdr.seqnum);
+                hdr.devid = Swap32(hdr.devid);
+                hdr.direction = Swap32(hdr.direction);
+                hdr.ep = Swap32(hdr.ep);
+
+                if (hdr.command == kCmdSubmit)
+                {
+                    hdr.cmd_submit.transfer_flags = Swap32(hdr.cmd_submit.transfer_flags);
+                    hdr.cmd_submit.transfer_buffer_length = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.transfer_buffer_length)));
+                    hdr.cmd_submit.start_frame = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.start_frame)));
+                    hdr.cmd_submit.number_of_packets = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.number_of_packets)));
+                    hdr.cmd_submit.interval = static_cast<int32_t>(Swap32(
+                        static_cast<uint32_t>(hdr.cmd_submit.interval)));
+
+                    std::vector<uint8_t> outPayload;
+                    if (hdr.direction == kDirOut && hdr.cmd_submit.transfer_buffer_length > 0)
+                    {
+                        outPayload.resize(static_cast<size_t>(hdr.cmd_submit.transfer_buffer_length));
+                        if (!RecvExact(sock, outPayload.data(), outPayload.size())) break;
+                    }
+
+                    if (hdr.ep == 0)
+                    {
+                        const uint8_t reqType = hdr.cmd_submit.setup[0];
+                        const uint8_t req = hdr.cmd_submit.setup[1];
+                        const uint16_t wValue = static_cast<uint16_t>(
+                            hdr.cmd_submit.setup[2] | (hdr.cmd_submit.setup[3] << 8));
+                        const uint16_t wLength = static_cast<uint16_t>(
+                            hdr.cmd_submit.setup[6] | (hdr.cmd_submit.setup[7] << 8));
+
+                        std::vector<uint8_t> resp;
+                        int32_t status = 0;
+
+                        if ((reqType & 0x60) == 0x00 && req == 0x06)
+                        {
+                            uint8_t descType = static_cast<uint8_t>(wValue >> 8);
+                            uint8_t descIdx = static_cast<uint8_t>(wValue & 0xFF);
+                            if (descType == 0x01) resp = m_DeviceDesc;
+                            else if (descType == 0x02) resp = m_ConfigDesc;
+                            else if (descType == 0x03)
+                            {
+                                if (descIdx == 0) resp = m_Str0;
+                                else if (descIdx == 1) resp = m_Str1;
+                                else if (descIdx == 2) resp = m_Str2;
+                                else if (descIdx == 3) resp = m_Str3;
+                                else status = -32;
+                            }
+                            else if (descType == 0x22) resp = m_HidReportDesc;
+                            else if (descType == 0x21 && m_ConfigDesc.size() >= 27)
+                            {
+                                resp.assign(m_ConfigDesc.begin() + 18, m_ConfigDesc.begin() + 27);
+                            }
+                            else
+                            {
+                                status = -32;
+                            }
+                        }
+                        else if (reqType == 0x80 && req == 0x08)
+                        {
+                            resp = {1};
+                        }
+                        else if (reqType == 0x80 && req == 0x00)
+                        {
+                            resp = {0, 0};
+                        }
+                        else if (reqType == 0x81 && req == 0x0A)
+                        {
+                            resp = {0};
+                        }
+                        else if (reqType == 0xA1 && req == 0x01)
+                        {
+                            resp.assign(8, 0);
+                        }
+                        else if (reqType == 0xA1 && req == 0x02)
+                        {
+                            resp = {0};
+                        }
+                        else if (reqType == 0xA1 && req == 0x03)
+                        {
+                            resp = {1};
+                        }
+
+                        if (resp.size() > wLength) resp.resize(wLength);
+                        if (hdr.direction == kDirOut)
+                        {
+                            sendReply(hdr, status, nullptr, static_cast<uint32_t>(outPayload.size()));
+                        }
+                        else
+                        {
+                            sendReply(hdr, status, resp.empty() ? nullptr : resp.data(),
+                                      static_cast<uint32_t>(resp.size()));
+                        }
+                    }
+                    else if (hdr.ep == 1 && hdr.direction == kDirIn)
+                    {
+                        if (m_ReadyFlag) m_ReadyFlag->store(true);
+                        {
+                            std::lock_guard<std::mutex> pl(pendingMutex);
+                            pendingIntIn.push_back(hdr);
+                            if (m_PendingUrbs)
+                            {
+                                m_PendingUrbs->store(static_cast<uint32_t>(pendingIntIn.size()),
+                                                     std::memory_order_relaxed);
+                            }
+                        }
+                        m_QueueCv.notify_all();
+                    }
+                    else
+                    {
+                        sendReply(hdr, -32, nullptr, 0);
+                    }
+                }
+                else if (hdr.command == kCmdUnlink)
+                {
+                    uint32_t targetSeq = Swap32(hdr.cmd_unlink.unlink_seqnum);
+                    bool found = false;
+                    {
+                        std::lock_guard<std::mutex> pl(pendingMutex);
+                        for (auto it = pendingIntIn.begin(); it != pendingIntIn.end(); ++it)
+                        {
+                            if (it->seqnum == targetSeq)
+                            {
+                                pendingIntIn.erase(it);
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (m_PendingUrbs)
+                        {
+                            m_PendingUrbs->store(static_cast<uint32_t>(pendingIntIn.size()),
+                                                 std::memory_order_relaxed);
+                        }
+                    }
+                    UsbipHeaderWire rep{};
+                    rep.command = Swap32(kRetUnlink);
+                    rep.seqnum = Swap32(hdr.seqnum);
+                    rep.ret_unlink.status = Swap32(static_cast<uint32_t>(found ? -104 : 0));
+                    std::lock_guard<std::mutex> wl(writeMutex);
+                    if (!SendExact(sock, &rep, sizeof(rep))) break;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (m_ReadyFlag) m_ReadyFlag->store(false);
+            if (m_PendingUrbs) m_PendingUrbs->store(0, std::memory_order_relaxed);
+            if (m_OldestReportMs) m_OldestReportMs->store(0, std::memory_order_relaxed);
+            connStop.store(true);
+            m_QueueCv.notify_all();
+            if (intWorker.joinable()) intWorker.join();
+        }
+
+    private:
+        std::vector<uint8_t> m_DeviceDesc, m_ConfigDesc, m_HidReportDesc, m_Str0, m_Str1, m_Str2, m_Str3;
+        std::atomic<bool>* m_ReadyFlag = nullptr;
+        std::atomic<uint32_t>* m_PendingUrbs = nullptr;
+        std::atomic<uint64_t>* m_OldestReportMs = nullptr;
+        std::mutex m_QueueMutex;
+        std::condition_variable m_QueueCv;
+        std::deque<VirtualKeyboardReport> m_Reports;
     };
 
     class UsbIpVirtualDevices::Uac1AudioBase : public UsbIpVirtualDevices::VirtualDeviceBase
@@ -1676,6 +2121,7 @@ namespace osmium
         {
             std::lock_guard<std::mutex> dl(m_DeviceMutex);
             if (!m_MouseDev) m_MouseDev = std::make_shared<HidMouseDevice>();
+            if (!m_KeyboardDev) m_KeyboardDev = std::make_shared<HidKeyboardDevice>();
             if (!m_MicDev) m_MicDev = std::make_shared<UacMicDevice>();
             if (!m_SpeakerDev) m_SpeakerDev = std::make_shared<UacSpeakerDevice>();
         }
@@ -1715,8 +2161,15 @@ namespace osmium
     {
         {
             std::lock_guard<std::mutex> ll(m_LifecycleMutex);
+            ReleaseAllVirtualInputs();
             m_MouseHidReady.store(false);
             m_MouseActive.store(false);
+            m_MousePendingUrbs.store(0, std::memory_order_relaxed);
+            m_MouseOldestReportMs.store(0, std::memory_order_relaxed);
+            m_KeyboardHidReady.store(false);
+            m_KeyboardActive.store(false);
+            m_KeyboardPendingUrbs.store(0, std::memory_order_relaxed);
+            m_KeyboardOldestReportMs.store(0, std::memory_order_relaxed);
             m_MicAttached.store(false);
             m_MicActive.store(false);
             m_SpeakerActive.store(false);
@@ -1755,6 +2208,7 @@ namespace osmium
 
         std::lock_guard<std::mutex> dl(m_DeviceMutex);
         m_MouseDev.reset();
+        m_KeyboardDev.reset();
         m_MicDev.reset();
         m_SpeakerDev.reset();
     }
@@ -1798,6 +2252,7 @@ namespace osmium
                 {
                     std::lock_guard<std::mutex> dl(m_DeviceMutex);
                     if (m_MouseDev) active.push_back(m_MouseDev);
+                    if (m_KeyboardDev) active.push_back(m_KeyboardDev);
                     if (m_MicDev) active.push_back(m_MicDev);
                     if (m_SpeakerDev) active.push_back(m_SpeakerDev);
                 }
@@ -1828,6 +2283,7 @@ namespace osmium
                 {
                     std::lock_guard<std::mutex> dl(m_DeviceMutex);
                     if (m_MouseDev && strcmp(busId, m_MouseDev->BusId()) == 0) chosen = m_MouseDev;
+                    else if (m_KeyboardDev && strcmp(busId, m_KeyboardDev->BusId()) == 0) chosen = m_KeyboardDev;
                     else if (m_MicDev && strcmp(busId, m_MicDev->BusId()) == 0) chosen = m_MicDev;
                     else if (m_SpeakerDev && strcmp(busId, m_SpeakerDev->BusId()) == 0) chosen = m_SpeakerDev;
                 }
@@ -1946,8 +2402,223 @@ namespace osmium
     void UsbIpVirtualDevices::DetachAllOsmiumPorts()
     {
         DetachPort(m_MousePort);
+        DetachPort(m_KeyboardPort);
         DetachPort(m_MicPort);
         DetachPort(m_SpeakerPort);
+    }
+
+    namespace
+    {
+        // Map Windows VK + PS/2 Set 1 scanCode (+ extended flag) to USB HID Keyboard Usage Page 0x07.
+        // Returns true if representable on a standard 104-key USB HID keyboard.
+        bool MapWinKeyToHid(uint16_t vk, uint16_t scan, bool ext, uint8_t& outModBit, uint8_t& outUsage)
+        {
+            outModBit = 0;
+            outUsage = 0;
+
+            // Handle modifiers explicitly first so left/right distinction is exact.
+            switch (vk)
+            {
+            case VK_LCONTROL: outModBit = 0x01; return true;
+            case VK_LSHIFT:   outModBit = 0x02; return true;
+            case VK_LMENU:    outModBit = 0x04; return true;
+            case VK_LWIN:     outModBit = 0x08; return true;
+            case VK_RCONTROL: outModBit = 0x10; return true;
+            case VK_RSHIFT:   outModBit = 0x20; return true;
+            case VK_RMENU:    outModBit = 0x40; return true;
+            case VK_RWIN:     outModBit = 0x80; return true;
+            case VK_CONTROL:  outModBit = ext ? 0x10 : 0x01; return true;
+            case VK_SHIFT:    outModBit = (scan == 0x36) ? 0x20 : 0x02; return true;
+            case VK_MENU:     outModBit = ext ? 0x40 : 0x04; return true;
+            case VK_PAUSE:    outUsage = 0x48; return true;
+            case VK_NUMLOCK:  outUsage = 0x53; return true;
+            case VK_SNAPSHOT: outUsage = 0x46; return true;
+            default: break;
+            }
+
+            // Layout-independent PS/2 Set 1 scancode mapping (exact match to physical USB keyboard).
+            if (scan != 0 && scan <= 0x7F)
+            {
+                if (ext)
+                {
+                    switch (scan)
+                    {
+                    case 0x1C: outUsage = 0x58; return true; // Numpad Enter
+                    case 0x1D: outModBit = 0x10; return true; // RCtrl
+                    case 0x35: outUsage = 0x54; return true; // Numpad /
+                    case 0x37: outUsage = 0x46; return true; // PrintScreen
+                    case 0x38: outModBit = 0x40; return true; // RAlt
+                    case 0x47: outUsage = 0x4A; return true; // Home
+                    case 0x48: outUsage = 0x52; return true; // Arrow Up
+                    case 0x49: outUsage = 0x4B; return true; // Page Up
+                    case 0x4B: outUsage = 0x50; return true; // Arrow Left
+                    case 0x4D: outUsage = 0x4F; return true; // Arrow Right
+                    case 0x4F: outUsage = 0x4D; return true; // End
+                    case 0x50: outUsage = 0x51; return true; // Arrow Down
+                    case 0x51: outUsage = 0x4E; return true; // Page Down
+                    case 0x52: outUsage = 0x49; return true; // Insert
+                    case 0x53: outUsage = 0x4C; return true; // Delete
+                    case 0x5B: outModBit = 0x08; return true; // LWin
+                    case 0x5C: outModBit = 0x80; return true; // RWin
+                    case 0x5D: outUsage = 0x65; return true; // Apps / Menu
+                    default: break;
+                    }
+                }
+                else
+                {
+                    switch (scan)
+                    {
+                    case 0x01: outUsage = 0x29; return true; // Esc
+                    case 0x02: outUsage = 0x1E; return true; // 1
+                    case 0x03: outUsage = 0x1F; return true; // 2
+                    case 0x04: outUsage = 0x20; return true; // 3
+                    case 0x05: outUsage = 0x21; return true; // 4
+                    case 0x06: outUsage = 0x22; return true; // 5
+                    case 0x07: outUsage = 0x23; return true; // 6
+                    case 0x08: outUsage = 0x24; return true; // 7
+                    case 0x09: outUsage = 0x25; return true; // 8
+                    case 0x0A: outUsage = 0x26; return true; // 9
+                    case 0x0B: outUsage = 0x27; return true; // 0
+                    case 0x0C: outUsage = 0x2D; return true; // -
+                    case 0x0D: outUsage = 0x2E; return true; // =
+                    case 0x0E: outUsage = 0x2A; return true; // Backspace
+                    case 0x0F: outUsage = 0x2B; return true; // Tab
+                    case 0x10: outUsage = 0x14; return true; // Q
+                    case 0x11: outUsage = 0x1A; return true; // W
+                    case 0x12: outUsage = 0x08; return true; // E
+                    case 0x13: outUsage = 0x15; return true; // R
+                    case 0x14: outUsage = 0x17; return true; // T
+                    case 0x15: outUsage = 0x1C; return true; // Y
+                    case 0x16: outUsage = 0x18; return true; // U
+                    case 0x17: outUsage = 0x0C; return true; // I
+                    case 0x18: outUsage = 0x12; return true; // O
+                    case 0x19: outUsage = 0x13; return true; // P
+                    case 0x1A: outUsage = 0x2F; return true; // [
+                    case 0x1B: outUsage = 0x30; return true; // ]
+                    case 0x1C: outUsage = 0x28; return true; // Enter
+                    case 0x1D: outModBit = 0x01; return true; // LCtrl
+                    case 0x1E: outUsage = 0x04; return true; // A
+                    case 0x1F: outUsage = 0x16; return true; // S
+                    case 0x20: outUsage = 0x07; return true; // D
+                    case 0x21: outUsage = 0x09; return true; // F
+                    case 0x22: outUsage = 0x0A; return true; // G
+                    case 0x23: outUsage = 0x0B; return true; // H
+                    case 0x24: outUsage = 0x0D; return true; // J
+                    case 0x25: outUsage = 0x0E; return true; // K
+                    case 0x26: outUsage = 0x0F; return true; // L
+                    case 0x27: outUsage = 0x33; return true; // ;
+                    case 0x28: outUsage = 0x34; return true; // '
+                    case 0x29: outUsage = 0x35; return true; // `
+                    case 0x2A: outModBit = 0x02; return true; // LShift
+                    case 0x2B: outUsage = 0x31; return true; // Backslash
+                    case 0x2C: outUsage = 0x1D; return true; // Z
+                    case 0x2D: outUsage = 0x1B; return true; // X
+                    case 0x2E: outUsage = 0x06; return true; // C
+                    case 0x2F: outUsage = 0x19; return true; // V
+                    case 0x30: outUsage = 0x05; return true; // B
+                    case 0x31: outUsage = 0x11; return true; // N
+                    case 0x32: outUsage = 0x10; return true; // M
+                    case 0x33: outUsage = 0x36; return true; // ,
+                    case 0x34: outUsage = 0x37; return true; // .
+                    case 0x35: outUsage = 0x38; return true; // /
+                    case 0x36: outModBit = 0x20; return true; // RShift
+                    case 0x37: outUsage = 0x55; return true; // Numpad *
+                    case 0x38: outModBit = 0x04; return true; // LAlt
+                    case 0x39: outUsage = 0x2C; return true; // Space
+                    case 0x3A: outUsage = 0x39; return true; // CapsLock
+                    case 0x3B: outUsage = 0x3A; return true; // F1
+                    case 0x3C: outUsage = 0x3B; return true; // F2
+                    case 0x3D: outUsage = 0x3C; return true; // F3
+                    case 0x3E: outUsage = 0x3D; return true; // F4
+                    case 0x3F: outUsage = 0x3E; return true; // F5
+                    case 0x40: outUsage = 0x3F; return true; // F6
+                    case 0x41: outUsage = 0x40; return true; // F7
+                    case 0x42: outUsage = 0x41; return true; // F8
+                    case 0x43: outUsage = 0x42; return true; // F9
+                    case 0x44: outUsage = 0x43; return true; // F10
+                    case 0x46: outUsage = 0x47; return true; // ScrollLock
+                    case 0x47: outUsage = 0x5F; return true; // Numpad 7
+                    case 0x48: outUsage = 0x60; return true; // Numpad 8
+                    case 0x49: outUsage = 0x61; return true; // Numpad 9
+                    case 0x4A: outUsage = 0x56; return true; // Numpad -
+                    case 0x4B: outUsage = 0x5C; return true; // Numpad 4
+                    case 0x4C: outUsage = 0x5D; return true; // Numpad 5
+                    case 0x4D: outUsage = 0x5E; return true; // Numpad 6
+                    case 0x4E: outUsage = 0x57; return true; // Numpad +
+                    case 0x4F: outUsage = 0x59; return true; // Numpad 1
+                    case 0x50: outUsage = 0x5A; return true; // Numpad 2
+                    case 0x51: outUsage = 0x5B; return true; // Numpad 3
+                    case 0x52: outUsage = 0x62; return true; // Numpad 0
+                    case 0x53: outUsage = 0x63; return true; // Numpad .
+                    case 0x56: outUsage = 0x64; return true; // ISO Backslash
+                    case 0x57: outUsage = 0x44; return true; // F11
+                    case 0x58: outUsage = 0x45; return true; // F12
+                    case 0x64: outUsage = 0x68; return true; // F13
+                    case 0x65: outUsage = 0x69; return true; // F14
+                    case 0x66: outUsage = 0x6A; return true; // F15
+                    case 0x67: outUsage = 0x6B; return true; // F16
+                    case 0x68: outUsage = 0x6C; return true; // F17
+                    case 0x69: outUsage = 0x6D; return true; // F18
+                    case 0x6A: outUsage = 0x6E; return true; // F19
+                    case 0x6B: outUsage = 0x6F; return true; // F20
+                    case 0x6C: outUsage = 0x70; return true; // F21
+                    case 0x6D: outUsage = 0x71; return true; // F22
+                    case 0x6E: outUsage = 0x72; return true; // F23
+                    case 0x76: outUsage = 0x73; return true; // F24
+                    default: break;
+                    }
+                }
+            }
+
+            // Fallback to VK mapping when scanCode == 0.
+            if (vk >= 'A' && vk <= 'Z') { outUsage = static_cast<uint8_t>(0x04 + (vk - 'A')); return true; }
+            if (vk >= '1' && vk <= '9') { outUsage = static_cast<uint8_t>(0x1E + (vk - '1')); return true; }
+            if (vk == '0') { outUsage = 0x27; return true; }
+            if (vk >= VK_F1 && vk <= VK_F12) { outUsage = static_cast<uint8_t>(0x3A + (vk - VK_F1)); return true; }
+            if (vk >= VK_F13 && vk <= VK_F24) { outUsage = static_cast<uint8_t>(0x68 + (vk - VK_F13)); return true; }
+            if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) { outUsage = static_cast<uint8_t>(0x59 + (vk - VK_NUMPAD1)); return true; }
+
+            switch (vk)
+            {
+            case VK_RETURN:     outUsage = ext ? 0x58 : 0x28; return true;
+            case VK_ESCAPE:     outUsage = 0x29; return true;
+            case VK_BACK:       outUsage = 0x2A; return true;
+            case VK_TAB:        outUsage = 0x2B; return true;
+            case VK_SPACE:      outUsage = 0x2C; return true;
+            case VK_OEM_MINUS:  outUsage = 0x2D; return true;
+            case VK_OEM_PLUS:   outUsage = 0x2E; return true;
+            case VK_OEM_4:      outUsage = 0x2F; return true;
+            case VK_OEM_6:      outUsage = 0x30; return true;
+            case VK_OEM_5:      outUsage = 0x31; return true;
+            case VK_OEM_1:      outUsage = 0x33; return true;
+            case VK_OEM_7:      outUsage = 0x34; return true;
+            case VK_OEM_3:      outUsage = 0x35; return true;
+            case VK_OEM_COMMA:  outUsage = 0x36; return true;
+            case VK_OEM_PERIOD: outUsage = 0x37; return true;
+            case VK_OEM_2:      outUsage = 0x38; return true;
+            case VK_CAPITAL:    outUsage = 0x39; return true;
+            case VK_SCROLL:     outUsage = 0x47; return true;
+            case VK_INSERT:     outUsage = 0x49; return true;
+            case VK_HOME:       outUsage = 0x4A; return true;
+            case VK_PRIOR:      outUsage = 0x4B; return true;
+            case VK_DELETE:     outUsage = 0x4C; return true;
+            case VK_END:        outUsage = 0x4D; return true;
+            case VK_NEXT:       outUsage = 0x4E; return true;
+            case VK_RIGHT:      outUsage = 0x4F; return true;
+            case VK_LEFT:       outUsage = 0x50; return true;
+            case VK_DOWN:       outUsage = 0x51; return true;
+            case VK_UP:         outUsage = 0x52; return true;
+            case VK_DIVIDE:     outUsage = 0x54; return true;
+            case VK_MULTIPLY:   outUsage = 0x55; return true;
+            case VK_SUBTRACT:   outUsage = 0x56; return true;
+            case VK_ADD:        outUsage = 0x57; return true;
+            case VK_NUMPAD0:    outUsage = 0x62; return true;
+            case VK_DECIMAL:    outUsage = 0x63; return true;
+            case VK_OEM_102:    outUsage = 0x64; return true;
+            case VK_APPS:       outUsage = 0x65; return true;
+            default:            return false;
+            }
+        }
     }
 
     bool UsbIpVirtualDevices::SetVirtualMouseEnabled(bool enabled)
@@ -1957,6 +2628,8 @@ namespace osmium
         if (!enabled)
         {
             m_MouseHidReady.store(false);
+            m_MousePendingUrbs.store(0, std::memory_order_relaxed);
+            m_MouseOldestReportMs.store(0, std::memory_order_relaxed);
             std::shared_ptr<HidMouseDevice> dev;
             {
                 std::lock_guard<std::mutex> dl(m_DeviceMutex);
@@ -1975,11 +2648,14 @@ namespace osmium
         }
         if (!StartServer()) return false;
         m_MouseHidReady.store(false);
-        m_MouseLastPollMs.store(0, std::memory_order_relaxed);
-        m_MouseLastPushMs.store(0, std::memory_order_relaxed);
+        m_MousePendingUrbs.store(0, std::memory_order_relaxed);
+        m_MouseOldestReportMs.store(0, std::memory_order_relaxed);
         {
             std::lock_guard<std::mutex> dl(m_DeviceMutex);
-            if (m_MouseDev) m_MouseDev->SetReadyFlag(&m_MouseHidReady, &m_MouseLastPollMs);
+            if (m_MouseDev)
+            {
+                m_MouseDev->SetHealthTrackers(&m_MouseHidReady, &m_MousePendingUrbs, &m_MouseOldestReportMs);
+            }
         }
         m_MouseButtons.store(0);
         int port = 0;
@@ -1995,32 +2671,69 @@ namespace osmium
     bool UsbIpVirtualDevices::HasActiveHidConsumer() const
     {
         if (!m_MouseActive.load() || !m_MouseHidReady.load()) return false;
-        const uint64_t lastPush = m_MouseLastPushMs.load(std::memory_order_relaxed);
-        const uint64_t lastPoll = m_MouseLastPollMs.load(std::memory_order_relaxed);
-        if (lastPush > 0 && lastPoll > 0 && lastPush > lastPoll && (lastPush - lastPoll) > 600ULL)
+        // If Windows currently has at least one pending EP1 IN URB waiting on our mouse, the HID
+        // stack is actively consuming even if the user hasn't moved the mouse for minutes!
+        if (m_MousePendingUrbs.load(std::memory_order_relaxed) > 0) return true;
+        const uint64_t oldestMs = m_MouseOldestReportMs.load(std::memory_order_relaxed);
+        if (oldestMs > 0)
         {
-            // Windows HID stack stopped polling EP1 IN (e.g., UAC/desktop switch or USB stall);
-            // transparently fall back to SendInput so clicks never black-hole.
-            return false;
+            const uint64_t nowMs = NowMillis();
+            if (nowMs > oldestMs && (nowMs - oldestMs) > 600ULL)
+            {
+                // Undelivered reports have been sitting in queue >600ms with zero EP1 IN URBs
+                // (e.g., UAC/secure desktop switch or USB stall); transparently fall back.
+                return false;
+            }
         }
         return true;
     }
 
-    void UsbIpVirtualDevices::PushMouseDelta(int16_t dx, int16_t dy)
+    void UsbIpVirtualDevices::PushMouseDelta(int32_t dx, int32_t dy)
     {
-        if (!m_MouseActive.load()) return;
+        if (!m_MouseActive.load() || (dx == 0 && dy == 0)) return;
         std::shared_ptr<HidMouseDevice> dev;
         {
             std::lock_guard<std::mutex> dl(m_DeviceMutex);
             dev = m_MouseDev;
         }
         if (!dev) return;
-        m_MouseLastPushMs.store(NowMillis(), std::memory_order_relaxed);
-        VirtualMouseReport rpt{};
-        rpt.buttons = m_MouseButtons.load();
-        rpt.dx = dx;
-        rpt.dy = dy;
-        dev->EnqueueReport(rpt);
+
+        // UU-style mouse_section_split: break huge flick deltas into smooth <=64-count HID chunks
+        // so 3D games / DirectInput engines never drop, clamp, or stutter on fast 180-degree turns.
+        constexpr int32_t kMaxStep = 64;
+        constexpr int32_t kMaxChunks = 16;
+        const uint8_t buttons = m_MouseButtons.load();
+        const int32_t clampedDx = std::clamp(dx, -32767, 32767);
+        const int32_t clampedDy = std::clamp(dy, -32767, 32767);
+        const int32_t maxAbs = std::max(std::abs(clampedDx), std::abs(clampedDy));
+        if (maxAbs <= kMaxStep)
+        {
+            VirtualMouseReport rpt{};
+            rpt.buttons = buttons;
+            rpt.dx = static_cast<int16_t>(clampedDx);
+            rpt.dy = static_cast<int16_t>(clampedDy);
+            dev->EnqueueReport(rpt);
+            return;
+        }
+
+        const int32_t chunks = std::clamp((maxAbs + kMaxStep - 1) / kMaxStep, 2, kMaxChunks);
+        int32_t prevX = 0;
+        int32_t prevY = 0;
+        for (int32_t i = 1; i <= chunks; ++i)
+        {
+            const int32_t curX = (clampedDx * i) / chunks;
+            const int32_t curY = (clampedDy * i) / chunks;
+            const int32_t stepX = curX - prevX;
+            const int32_t stepY = curY - prevY;
+            prevX = curX;
+            prevY = curY;
+            if (stepX == 0 && stepY == 0) continue;
+            VirtualMouseReport rpt{};
+            rpt.buttons = buttons;
+            rpt.dx = static_cast<int16_t>(std::clamp(stepX, -32767, 32767));
+            rpt.dy = static_cast<int16_t>(std::clamp(stepY, -32767, 32767));
+            dev->EnqueueReport(rpt);
+        }
     }
 
     void UsbIpVirtualDevices::PushMouseButton(uint8_t buttonMaskBit, bool isDown)
@@ -2037,7 +2750,6 @@ namespace osmium
             dev = m_MouseDev;
         }
         if (!dev) return;
-        m_MouseLastPushMs.store(NowMillis(), std::memory_order_relaxed);
         VirtualMouseReport rpt{};
         rpt.buttons = m_MouseButtons.load();
         dev->EnqueueReport(rpt);
@@ -2057,6 +2769,169 @@ namespace osmium
         rpt.wheel = wheel;
         rpt.hwheel = hwheel;
         dev->EnqueueReport(rpt);
+    }
+
+    bool UsbIpVirtualDevices::SetVirtualKeyboardEnabled(bool enabled)
+    {
+        std::lock_guard<std::mutex> ll(m_LifecycleMutex);
+        if (enabled == m_KeyboardActive.load()) return true;
+        if (!enabled)
+        {
+            m_KeyboardHidReady.store(false);
+            m_KeyboardPendingUrbs.store(0, std::memory_order_relaxed);
+            m_KeyboardOldestReportMs.store(0, std::memory_order_relaxed);
+            std::shared_ptr<HidKeyboardDevice> dev;
+            {
+                std::lock_guard<std::mutex> dl(m_DeviceMutex);
+                dev = m_KeyboardDev;
+            }
+            bool hadKeys = false;
+            {
+                std::lock_guard<std::mutex> kl(m_KbStateMutex);
+                hadKeys = (m_KbModifiers != 0 || !m_KbPressedUsages.empty());
+                m_KbModifiers = 0;
+                m_KbPressedUsages.clear();
+            }
+            if (dev && hadKeys)
+            {
+                VirtualKeyboardReport rel{};
+                dev->EnqueueReport(rel);
+                Sleep(15);
+            }
+            DetachPort(m_KeyboardPort);
+            m_KeyboardActive.store(false);
+            return true;
+        }
+        if (!StartServer()) return false;
+        m_KeyboardHidReady.store(false);
+        m_KeyboardPendingUrbs.store(0, std::memory_order_relaxed);
+        m_KeyboardOldestReportMs.store(0, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> kl(m_KbStateMutex);
+            m_KbModifiers = 0;
+            m_KbPressedUsages.clear();
+        }
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            if (m_KeyboardDev)
+            {
+                m_KeyboardDev->SetHealthTrackers(&m_KeyboardHidReady, &m_KeyboardPendingUrbs,
+                                                 &m_KeyboardOldestReportMs);
+            }
+        }
+        int port = 0;
+        if (!AttachBusId("1-4", true, port))
+        {
+            return false;
+        }
+        m_KeyboardPort = port;
+        m_KeyboardActive.store(true);
+        return true;
+    }
+
+    bool UsbIpVirtualDevices::HasActiveKeyboardHidConsumer() const
+    {
+        if (!m_KeyboardActive.load() || !m_KeyboardHidReady.load()) return false;
+        if (m_KeyboardPendingUrbs.load(std::memory_order_relaxed) > 0) return true;
+        const uint64_t oldestMs = m_KeyboardOldestReportMs.load(std::memory_order_relaxed);
+        if (oldestMs > 0)
+        {
+            const uint64_t nowMs = NowMillis();
+            if (nowMs > oldestMs && (nowMs - oldestMs) > 600ULL)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool UsbIpVirtualDevices::CanMapKeyToHid(uint16_t vkCode, uint16_t scanCode, bool isExtended)
+    {
+        uint8_t mod = 0;
+        uint8_t usage = 0;
+        return MapWinKeyToHid(vkCode, scanCode, isExtended, mod, usage);
+    }
+
+    bool UsbIpVirtualDevices::PushKeyEvent(uint16_t vkCode, uint16_t scanCode, bool isExtended, bool isDown)
+    {
+        if (!m_KeyboardActive.load()) return false;
+        uint8_t modBit = 0;
+        uint8_t usage = 0;
+        if (!MapWinKeyToHid(vkCode, scanCode, isExtended, modBit, usage))
+        {
+            return false;
+        }
+
+        std::shared_ptr<HidKeyboardDevice> dev;
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            dev = m_KeyboardDev;
+        }
+        if (!dev) return false;
+
+        VirtualKeyboardReport rpt{};
+        {
+            std::lock_guard<std::mutex> kl(m_KbStateMutex);
+            if (modBit != 0)
+            {
+                if (isDown) m_KbModifiers |= modBit;
+                else m_KbModifiers &= static_cast<uint8_t>(~modBit);
+            }
+            if (usage != 0)
+            {
+                auto it = std::find(m_KbPressedUsages.begin(), m_KbPressedUsages.end(), usage);
+                if (isDown)
+                {
+                    if (it == m_KbPressedUsages.end())
+                    {
+                        if (m_KbPressedUsages.size() >= 6)
+                        {
+                            m_KbPressedUsages.erase(m_KbPressedUsages.begin());
+                        }
+                        m_KbPressedUsages.push_back(usage);
+                    }
+                }
+                else if (it != m_KbPressedUsages.end())
+                {
+                    m_KbPressedUsages.erase(it);
+                }
+            }
+            rpt.modifiers = m_KbModifiers;
+            for (size_t i = 0; i < m_KbPressedUsages.size() && i < 6; ++i)
+            {
+                rpt.keys[i] = m_KbPressedUsages[i];
+            }
+        }
+        dev->EnqueueReport(rpt);
+        return true;
+    }
+
+    void UsbIpVirtualDevices::ReleaseAllVirtualInputs()
+    {
+        std::shared_ptr<HidMouseDevice> mouseDev;
+        std::shared_ptr<HidKeyboardDevice> kbDev;
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            mouseDev = m_MouseDev;
+            kbDev = m_KeyboardDev;
+        }
+        if (mouseDev && m_MouseActive.load() && m_MouseButtons.exchange(0) != 0)
+        {
+            VirtualMouseReport rel{};
+            mouseDev->EnqueueReport(rel);
+        }
+        bool hadKeys = false;
+        {
+            std::lock_guard<std::mutex> kl(m_KbStateMutex);
+            hadKeys = (m_KbModifiers != 0 || !m_KbPressedUsages.empty());
+            m_KbModifiers = 0;
+            m_KbPressedUsages.clear();
+        }
+        if (kbDev && m_KeyboardActive.load() && hadKeys)
+        {
+            VirtualKeyboardReport rel{};
+            kbDev->EnqueueReport(rel);
+        }
     }
 
     bool UsbIpVirtualDevices::SetVirtualMicEnabled(bool enabled)

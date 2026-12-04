@@ -472,6 +472,52 @@
                     </StackPanel>
                 </Button>
 
+                <Button x:Name="MouseModeToolbarButton"
+                        Height="28"
+                        Padding="10,0"
+                        CornerRadius="6"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource OsmiumSubtlePillBrush}"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        UseSystemFocusVisuals="False"
+                        Click="MouseModeToolbarButton_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="RootBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  Foreground="{TemplateBinding Foreground}"
+                                                  Content="{TemplateBinding Content}"
+                                                  ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <FontIcon x:Name="MouseModeToolbarIcon"
+                                  FontFamily="{StaticResource FluentIconsFont}"
+                                  Glyph="&#xE48D;"
+                                  FontSize="13.5"
+                                  VerticalAlignment="Center" />
+                        <TextBlock x:Name="MouseModeToolbarText"
+                                   Text="智能鼠标"
+                                   FontSize="12"
+                                   FontWeight="Medium"
+                                   VerticalAlignment="Center" />
+                        <Ellipse x:Name="MouseModeActiveDot"
+                                 Width="7"
+                                 Height="7"
+                                 Fill="#38BDF8"
+                                 Visibility="Collapsed"
+                                 VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
                 <Button x:Name="RemoteUsbToolbarButton"
                         Height="28"
                         Padding="10,0"

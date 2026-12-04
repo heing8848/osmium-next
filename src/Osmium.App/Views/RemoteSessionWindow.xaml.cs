@@ -66,6 +66,11 @@ public sealed partial class RemoteSessionWindow : Window
     private const uint RidevInputSink = 0x00000100;
     private const uint RidevRemove = 0x00000001;
     private const ushort MouseMoveAbsolute = 0x0001;
+    private const ushort MouseVirtualDesktop = 0x0002;
+    private const int SmCxScreen = 0;
+    private const int SmCyScreen = 1;
+    private const int SmCxVirtualScreen = 78;
+    private const int SmCyVirtualScreen = 79;
     private const int WhKeyboardLl = 13;
     private const uint MapVkVscToVkEx = 3;
 
@@ -146,6 +151,10 @@ public sealed partial class RemoteSessionWindow : Window
     private bool _hasPrevRawAbs;
     private int _prevRawAbsX;
     private int _prevRawAbsY;
+    private volatile int _captureCenterX;
+    private volatile int _captureCenterY;
+    private volatile int _captureSafeHalfW;
+    private volatile int _captureSafeHalfH;
 
     private readonly object _mousePacerLock = new();
     private readonly ManualResetEventSlim _mousePacerWake = new(false);
@@ -428,6 +437,7 @@ public sealed partial class RemoteSessionWindow : Window
                     UpdateTitleBarPassthroughRegions();
                     UpdateCachedVideoSurfaceBounds();
                     SyncKeyboardHookAndCursorCapture();
+                    UpdateMouseModeToolbarButtonVisual();
                 });
             }
         };
@@ -626,10 +636,13 @@ public sealed partial class RemoteSessionWindow : Window
 
     private void UpdateMouseModeStatusLabel()
     {
-        if (MouseModeControllerMenuItem == null) return;
-        MouseModeControllerMenuItem.IsChecked = _mouseMode == 0;
-        MouseModeVirtualMenuItem.IsChecked = _mouseMode == 1;
-        MouseModeSmartMenuItem.IsChecked = _mouseMode == 2;
+        if (MouseModeControllerMenuItem != null)
+        {
+            MouseModeControllerMenuItem.IsChecked = _mouseMode == 0;
+            MouseModeVirtualMenuItem.IsChecked = _mouseMode == 1;
+            MouseModeSmartMenuItem.IsChecked = _mouseMode == 2;
+        }
+        UpdateMouseModeToolbarButtonVisual();
     }
 
     private void RootSessionGrid_Loaded(object sender, RoutedEventArgs e)
@@ -928,6 +941,7 @@ public sealed partial class RemoteSessionWindow : Window
             }
 
             SyncKeyboardHookAndCursorCapture();
+            UpdateMouseModeToolbarButtonVisual();
 
             if (lastActionChanged)
             {
@@ -1138,6 +1152,7 @@ public sealed partial class RemoteSessionWindow : Window
         {
             if (_openFlyoutCount > 0) _openFlyoutCount--;
             SyncKeyboardHookAndCursorCapture();
+            UpdateMouseModeToolbarButtonVisual();
         }
     }
 

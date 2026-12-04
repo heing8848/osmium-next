@@ -49,6 +49,8 @@ namespace osmium
 
     private:
         bool WillUseVirtualMouse(const uint8_t* data, size_t len) const;
+        bool ShouldUseVirtualMouseForButtons() const;
+        bool ShouldUseVirtualKeyboard(const proto::InputKeyPayload& pkt) const;
         bool EnsureAgentConnectedLocked();
         void CloseAgentPipeLocked();
         bool SendAgentMessageLocked(AgentInputOp op, const void* payload, size_t payloadLen);
@@ -62,7 +64,7 @@ namespace osmium
 
         void HandleKey(const proto::InputKeyPayload& pkt);
         void HandleMouseMove(const proto::InputMouseMovePayload& pkt);
-        void HandleMouseButtonLocal(const proto::InputMouseButtonPayload& pkt);
+        bool HandleMouseButtonLocal(const proto::InputMouseButtonPayload& pkt);
         void HandleMouseWheel(const proto::InputMouseWheelPayload& pkt);
         void HandleUnicodeText(const uint8_t* data, size_t len);
         void HandleTouch(const uint8_t* data, size_t len);
@@ -73,6 +75,7 @@ namespace osmium
         std::atomic<bool> m_Enabled{true};
         std::atomic<bool> m_UseVirtualMouse{false};
         std::atomic<bool> m_ConfineRelativeToRect{false};
+        std::atomic<uint64_t> m_LastRelativeMoveMs{0};
         UsbIpVirtualDevices* m_VirtualDevices = nullptr;
         HDESK m_LastInputDesk = nullptr;
         int32_t m_WheelAccumX = 0;

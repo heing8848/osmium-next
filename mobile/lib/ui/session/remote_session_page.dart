@@ -120,10 +120,17 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
 
   void _toggleControlMode() {
     final cur = ref.read(appControllerProvider).settings;
-    final nextMode = cur.controlMode == ControlMode.directTouch
-        ? ControlMode.precisionMouse
-        : ControlMode.directTouch;
+    final nextMode = switch (cur.controlMode) {
+      ControlMode.directTouch => ControlMode.precisionMouse,
+      ControlMode.precisionMouse => ControlMode.gameRelative,
+      ControlMode.gameRelative => ControlMode.directTouch,
+    };
     _updateSettings(cur.copyWith(controlMode: nextMode));
+    _session.showHintToast(switch (nextMode) {
+      ControlMode.directTouch => '已切至：屏幕直触模式',
+      ControlMode.precisionMouse => '已切至：精准鼠标指针',
+      ControlMode.gameRelative => '已切至：360° 游戏相对视角',
+    });
   }
 
   void _openPanel() {

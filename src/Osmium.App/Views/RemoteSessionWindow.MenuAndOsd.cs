@@ -112,9 +112,30 @@ public sealed partial class RemoteSessionWindow : Window
                 _cursorHidden = true;
             }
 
-            var clip = new NativeRect { Left = cx, Top = cy, Right = cx + 1, Bottom = cy + 1 };
-            SetCursorPos(cx + 1, cy);
-            SetCursorPos(cx, cy);
+            // Avoid 1x1 ClipCursor trap which breaks Precision Touchpads (e.g., Surface Book)
+            // and some high-DPI mouse drivers. Instead, clip to a comfortable centered safe box
+            // strictly inside VideoInputSurface and silently recenter whenever cursor drifts >24px.
+            int halfW = Math.Clamp(widthPx / 4, 24, 160);
+            int halfH = Math.Clamp(heightPx / 4, 24, 160);
+            int clipLeft = Math.Max(topLeft.X + 4, cx - halfW);
+            int clipTop = Math.Max(topLeft.Y + 4, cy - halfH);
+            int clipRight = Math.Min(topLeft.X + widthPx - 4, cx + halfW);
+            int clipBottom = Math.Min(topLeft.Y + heightPx - 4, cy + halfH);
+            if (clipRight <= clipLeft + 4 || clipBottom <= clipTop + 4)
+            {
+                clipLeft = cx;
+                clipTop = cy;
+                clipRight = cx + 1;
+                clipBottom = cy + 1;
+            }
+
+            _captureCenterX = (clipLeft + clipRight) / 2;
+            _captureCenterY = (clipTop + clipBottom) / 2;
+            _captureSafeHalfW = Math.Max(1, (clipRight - clipLeft) / 2);
+            _captureSafeHalfH = Math.Max(1, (clipBottom - clipTop) / 2);
+
+            var clip = new NativeRect { Left = clipLeft, Top = clipTop, Right = clipRight, Bottom = clipBottom };
+            SetCursorPos(_captureCenterX, _captureCenterY);
             if (!ClipCursor(ref clip))
             {
                 ReleaseCursorCapture(manualPause: false);
@@ -127,7 +148,9 @@ public sealed partial class RemoteSessionWindow : Window
             }
 
             UpdateMouseModeStatusLabel();
-            ShowTopToast(LocalizationService.GetString("Session_ToastCursorCaptured"));
+            ShowTopToast(_hostStatus.VirtualMouseHardware
+                ? "游戏视角已锁定（硬件 HID 相对鼠标 · 按 Ctrl+Alt+Shift+M 解锁）"
+                : LocalizationService.GetString("Session_ToastCursorCaptured"));
         }
         catch
         {
@@ -442,7 +465,14 @@ public sealed partial class RemoteSessionWindow : Window
             string spkTag = _hostStatus.VirtualSpeakerActive ? "虚拟扬声器" : "系统声卡";
             string micTag = _hostStatus.VirtualMicActive ? "虚拟麦(传输中)" : "虚拟麦(待命)";
             string vddTag = _hostStatus.VirtualDisplayActive ? $"超级屏({_hostStatus.VirtualDisplayDpiPercent}%)" : "物理屏";
-            OsdVirtualDevicesText.Text = $"外设: {vddTag} · {spkTag} · {micTag}";
+            string hidTag = (_hostStatus.VirtualMouseHardware, _hostStatus.VirtualKeyboardHardware) switch
+            {
+                (true, true) => " · HID键鼠就绪",
+                (true, false) => " · HID鼠标就绪",
+                (false, true) => " · HID键盘就绪",
+                _ => string.Empty
+            };
+            OsdVirtualDevicesText.Text = $"外设: {vddTag} · {spkTag} · {micTag}{hidTag}";
 
             OsdMouseText.Visibility = Visibility.Visible;
             string mText = _mouseMode switch
@@ -453,10 +483,11 @@ public sealed partial class RemoteSessionWindow : Window
                     : "Session_OsdMouseSmartController"),
                 _ => LocalizationService.GetString("Session_OsdMouseController")
             };
+            string lockTag = _isCursorCaptured ? " [已锁视角 300Hz]" : string.Empty;
             string fgPart = string.IsNullOrWhiteSpace(_remoteForegroundAppLabel)
                 ? string.Empty
                 : $" · 前台 {_remoteForegroundAppLabel}";
-            OsdMouseText.Text = $"输入: {mText}{fgPart}";
+            OsdMouseText.Text = $"输入: {mText}{lockTag}{fgPart}";
 
             OsdPeerText.Visibility = Visibility.Visible;
             string localEp = !string.IsNullOrWhiteSpace(s.LocalEndpoint)
@@ -520,6 +551,7 @@ public sealed partial class RemoteSessionWindow : Window
             s.EnableHdr != 0 ? "HDR10" : "SDR", s.EnableYuv444 != 0 ? "4:4:4" : "4:2:0"));
         sb.AppendLine(LocalizationService.Format("Session_DbgLinePeripheralFmt", _mouseMode, _isCursorCaptured,
             _hostStatus.VirtualSpeakerActive, _hostStatus.VirtualMicActive));
+        sb.AppendLine($"Virtual HID: Mouse={_hostStatus.VirtualMouseHardware}, Keyboard={_hostStatus.VirtualKeyboardHardware}, SmartLocked={_hostStatus.SmartFullscreenEngaged}");
         if (App.Engine.SettingsService.Settings.Network.EnableConnectionDiagnostics &&
             App.Engine.Coordinator.ActiveConnectionDiagnostics is { } networkDiagnostics)
         {
@@ -937,6 +969,42 @@ public sealed partial class RemoteSessionWindow : Window
         App.Engine.SettingsService.Settings.EnableVsync = _enableVsync;
         App.Engine.SettingsService.SaveSettings();
         NativeMethods.Osmium_ClientSetVsync(_clientHandle, _enableVsync ? 1 : 0);
+    }
+
+    private void MouseModeToolbarButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_clientHandle == IntPtr.Zero || _isClosed || _remoteSessionEnded) return;
+
+        if (_isCursorCaptured || _mouseMode == 1)
+        {
+            // Exit forced game-lock mode back into Smart Auto mode so desktop/menus work normally.
+            _mouseMode = 2;
+            _userPausedVirtualCapture = _hostStatus.SmartFullscreenEngaged;
+            UpdateMouseModeStatusLabel();
+            App.Engine.SettingsService.Settings.PreferredMouseMode = RemoteMouseMode.SmartMode;
+            App.Engine.SettingsService.SaveSettings();
+            NativeMethods.Osmium_ClientSetMouseMode(_clientHandle, 2, 0);
+            ReleaseCursorCapture(manualPause: _hostStatus.SmartFullscreenEngaged);
+            ShowTopToast("已切回智能游戏鼠标（进 3D 游戏自动锁定 · 桌面绝对定位）");
+        }
+        else
+        {
+            // One-click force Game Relative Mouse Lock!
+            _mouseMode = 1;
+            _userPausedVirtualCapture = false;
+            UpdateMouseModeStatusLabel();
+            App.Engine.SettingsService.Settings.PreferredMouseMode = RemoteMouseMode.VirtualMouse;
+            App.Engine.SettingsService.SaveSettings();
+            NativeMethods.Osmium_ClientSetMouseMode(_clientHandle, 1, 0);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_isClosed)
+                {
+                    VideoInputSurface.Focus(FocusState.Programmatic);
+                    SyncKeyboardHookAndCursorCapture();
+                }
+            });
+        }
     }
 
     private void MouseModeMenuItem_Click(object sender, RoutedEventArgs e)

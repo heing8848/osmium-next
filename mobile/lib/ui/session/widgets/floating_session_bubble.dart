@@ -278,9 +278,31 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
     }
   }
 
+  String _labelForAction(ScenarioActionDef def) {
+    if (def.id == 'mouseMode') {
+      return switch (widget.settings.controlMode) {
+        ControlMode.directTouch => '屏幕触控',
+        ControlMode.precisionMouse => '鼠标指针',
+        ControlMode.gameRelative => '360°视角',
+      };
+    }
+    return def.label;
+  }
+
+  IconData _iconForAction(ScenarioActionDef def) {
+    if (def.id == 'mouseMode') {
+      return switch (widget.settings.controlMode) {
+        ControlMode.directTouch => Icons.touch_app_rounded,
+        ControlMode.precisionMouse => Icons.near_me_rounded,
+        ControlMode.gameRelative => Icons.sports_esports_rounded,
+      };
+    }
+    return def.icon;
+  }
+
   bool _isActionHighlighted(String id) => switch (id) {
     'toggleDrag' => _dragLocked,
-    'mouseMode' => widget.settings.controlMode == ControlMode.precisionMouse,
+    'mouseMode' => widget.settings.controlMode != ControlMode.directTouch,
     'files' => widget.filePanelOpen || widget.activeTransferCount > 0,
     'panel' => widget.panelOpen,
     'gameKeys' => widget.settings.gameOverlayEnabled,
@@ -611,10 +633,10 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(def.icon, size: 15, color: Colors.white),
+                            Icon(_iconForAction(def), size: 15, color: Colors.white),
                             const SizedBox(height: 1),
                             Text(
-                              def.label,
+                              _labelForAction(def),
                               style: const TextStyle(
                                 fontSize: 9,
                                 color: Colors.white70,
@@ -857,7 +879,7 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
                                   Icon(
-                                    def.icon,
+                                    _iconForAction(def),
                                     size: 17,
                                     color: active
                                         ? activeScenario.accent
@@ -865,7 +887,7 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    def.label,
+                                    _labelForAction(def),
                                     style: TextStyle(
                                       fontSize: 10.5,
                                       fontWeight: active

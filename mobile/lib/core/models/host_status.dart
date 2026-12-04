@@ -45,6 +45,10 @@ class HostSessionStatusDto {
     this.hdr = false,
     this.yuv444 = false,
     this.mouseMode = 0,
+    this.virtualMouseEngaged = false,
+    this.virtualMouseHardware = false,
+    this.virtualKeyboardHardware = false,
+    this.smartFullscreenEngaged = false,
     this.virtualSpeakerActive = false,
     this.virtualMicActive = false,
     this.screenLocked = false,
@@ -72,6 +76,10 @@ class HostSessionStatusDto {
   final bool hdr;
   final bool yuv444;
   final int mouseMode;
+  final bool virtualMouseEngaged;
+  final bool virtualMouseHardware;
+  final bool virtualKeyboardHardware;
+  final bool smartFullscreenEngaged;
   final bool virtualSpeakerActive;
   final bool virtualMicActive;
   final bool screenLocked;
@@ -112,6 +120,10 @@ class HostSessionStatusDto {
       hdr: json['hdr'] == true,
       yuv444: json['yuv444'] == true,
       mouseMode: (json['mouseMode'] as num?)?.toInt() ?? 0,
+      virtualMouseEngaged: json['virtualMouseEngaged'] == true,
+      virtualMouseHardware: json['virtualMouseHardware'] == true,
+      virtualKeyboardHardware: json['virtualKeyboardHardware'] == true,
+      smartFullscreenEngaged: json['smartFullscreenEngaged'] == true,
       virtualSpeakerActive: json['virtualSpeakerActive'] == true,
       virtualMicActive: json['virtualMicActive'] == true,
       screenLocked: json['screenLocked'] == true,

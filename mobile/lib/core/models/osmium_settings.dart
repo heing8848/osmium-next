@@ -9,6 +9,9 @@ enum ControlMode {
 
   /// Precision virtual cursor / trackpad mode with micro-deceleration & magnifier
   precisionMouse,
+
+  /// Unbounded 360-degree relative camera look for 3D / FPS / TPS games
+  gameRelative,
 }
 
 enum OsdLevel { off, compact, standard, detailed }
@@ -54,6 +57,7 @@ class ConnectionHistoryEntry {
 class OsmiumSettings {
   const OsmiumSettings({
     this.controlMode = ControlMode.directTouch,
+    this.autoGameRelativeMouse = true,
     this.cursorSensitivity = 1.15,
     this.precisionMagnifierEnabled = true,
     this.pinchZoomEnabled = true,
@@ -110,6 +114,7 @@ class OsmiumSettings {
   });
 
   final ControlMode controlMode;
+  final bool autoGameRelativeMouse;
   final double cursorSensitivity;
   final bool precisionMagnifierEnabled;
   final bool pinchZoomEnabled;
@@ -355,6 +360,7 @@ class OsmiumSettings {
 
   OsmiumSettings copyWith({
     ControlMode? controlMode,
+    bool? autoGameRelativeMouse,
     double? cursorSensitivity,
     bool? precisionMagnifierEnabled,
     bool? pinchZoomEnabled,
@@ -413,6 +419,8 @@ class OsmiumSettings {
   }) {
     return OsmiumSettings(
       controlMode: controlMode ?? this.controlMode,
+      autoGameRelativeMouse:
+          autoGameRelativeMouse ?? this.autoGameRelativeMouse,
       cursorSensitivity: cursorSensitivity ?? this.cursorSensitivity,
       precisionMagnifierEnabled:
           precisionMagnifierEnabled ?? this.precisionMagnifierEnabled,
@@ -489,6 +497,7 @@ class OsmiumSettings {
 
   Map<String, dynamic> toJson() => {
     'controlMode': controlMode.index,
+    'autoGameRelativeMouse': autoGameRelativeMouse,
     'cursorSensitivity': cursorSensitivity,
     'precisionMagnifierEnabled': precisionMagnifierEnabled,
     'pinchZoomEnabled': pinchZoomEnabled,
@@ -572,6 +581,7 @@ class OsmiumSettings {
         json['controlMode'],
         ControlMode.directTouch,
       ),
+      autoGameRelativeMouse: json['autoGameRelativeMouse'] != false,
       cursorSensitivity:
           (json['cursorSensitivity'] as num?)?.toDouble() ?? 1.15,
       precisionMagnifierEnabled: json['precisionMagnifierEnabled'] != false,

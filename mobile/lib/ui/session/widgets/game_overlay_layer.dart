@@ -227,7 +227,11 @@ class _GameOverlayLayerState extends State<GameOverlayLayer> {
     if (item.pressCanDrag) {
       final delta = e.position - prev;
       if (delta.dx != 0 || delta.dy != 0) {
-        final gain = widget.settings.cursorSensitivity.clamp(0.4, 3.0) * 1.45;
+        final dist = delta.distance;
+        final accel = dist < 4.0
+            ? 1.0
+            : (1.0 + ((dist - 4.0) * 0.032)).clamp(1.0, 2.0);
+        final gain = widget.settings.cursorSensitivity.clamp(0.4, 3.0) * 1.85 * accel;
         widget.controller.sendRelativeMouse(delta.dx * gain, delta.dy * gain);
       }
     }

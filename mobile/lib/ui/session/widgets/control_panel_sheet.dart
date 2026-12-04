@@ -453,6 +453,8 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
     final s = widget.settings;
     final ctrl = widget.controller;
     final isDirect = s.controlMode == ControlMode.directTouch;
+    final isPrecision = s.controlMode == ControlMode.precisionMouse;
+    final isGame = s.controlMode == ControlMode.gameRelative;
 
     return _Group(
       children: [
@@ -460,16 +462,26 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: _Segmented(
             height: 38,
-            labels: const ['屏幕触控', '鼠标指针'],
-            icons: const [Icons.touch_app_rounded, Icons.near_me_rounded],
-            selected: isDirect ? 0 : 1,
+            labels: const ['屏幕触控', '鼠标指针', '游戏视角'],
+            icons: const [
+              Icons.touch_app_rounded,
+              Icons.near_me_rounded,
+              Icons.sports_esports_rounded,
+            ],
+            selected: s.controlMode.index.clamp(0, 2),
             onSelect: (i) => widget.onSettingsChanged(
-              s.copyWith(
-                controlMode: i == 0
-                    ? ControlMode.directTouch
-                    : ControlMode.precisionMouse,
-              ),
+              s.copyWith(controlMode: ControlMode.values[i.clamp(0, 2)]),
             ),
+          ),
+        ),
+        _ToggleRow(
+          label: '3D 游戏自动切相对视角',
+          subtitle: ctrl.hostStatus.virtualMouseHardware
+              ? '硬件 HID 键鼠已就绪 · 检测到锁视角自动启用 360° 转向'
+              : '检测到电脑游戏隐藏/锁定光标时自动启用 360° 转向',
+          value: s.autoGameRelativeMouse,
+          onChanged: (v) => widget.onSettingsChanged(
+            s.copyWith(autoGameRelativeMouse: v),
           ),
         ),
         if (isDirect)
@@ -483,7 +495,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
           ),
         if (!isDirect) ...[
           _SliderRow(
-            label: '指针速度',
+            label: isGame ? '视角灵敏度' : '指针速度',
             valueText: '${s.cursorSensitivity.toStringAsFixed(2)}x',
             value: s.cursorSensitivity,
             min: 0.4,
@@ -491,13 +503,14 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             onChanged: (v) =>
                 widget.onSettingsChanged(s.copyWith(cursorSensitivity: v)),
           ),
-          _ToggleRow(
-            label: '放大镜',
-            value: s.precisionMagnifierEnabled,
-            onChanged: (v) => widget.onSettingsChanged(
-              s.copyWith(precisionMagnifierEnabled: v),
+          if (isPrecision)
+            _ToggleRow(
+              label: '放大镜',
+              value: s.precisionMagnifierEnabled,
+              onChanged: (v) => widget.onSettingsChanged(
+                s.copyWith(precisionMagnifierEnabled: v),
+              ),
             ),
-          ),
         ],
         _ToggleRow(
           label: '双指缩放',

@@ -300,6 +300,7 @@ public sealed partial class RemoteSessionWindow : Window
                 if (_isCursorCaptured)
                 {
                     ReleaseCursorCapture(manualPause: true);
+                    ShowTopToast("已解除游戏鼠标锁定（点击画面或再按 Ctrl+Alt+Shift+M 重新锁定）");
                 }
                 else if (IsVirtualMouseEngagedNow)
                 {
@@ -505,6 +506,9 @@ public sealed partial class RemoteSessionWindow : Window
                 RemoteUsbToolbarButton.VerticalAlignment = VerticalAlignment.Center;
                 RemoteUsbToolbarButton.Height = 28;
                 RemoteUsbToolbarButton.CornerRadius = new CornerRadius(6);
+                MouseModeToolbarButton.VerticalAlignment = VerticalAlignment.Center;
+                MouseModeToolbarButton.Height = 28;
+                MouseModeToolbarButton.CornerRadius = new CornerRadius(6);
                 StatsHudToolbarButton.VerticalAlignment = VerticalAlignment.Center;
                 StatsHudToolbarButton.Height = 28;
                 StatsHudToolbarButton.CornerRadius = new CornerRadius(6);
@@ -537,6 +541,9 @@ public sealed partial class RemoteSessionWindow : Window
             RemoteUsbToolbarButton.VerticalAlignment = VerticalAlignment.Center;
             RemoteUsbToolbarButton.Height = btnH;
             RemoteUsbToolbarButton.CornerRadius = new CornerRadius(6);
+            MouseModeToolbarButton.VerticalAlignment = VerticalAlignment.Center;
+            MouseModeToolbarButton.Height = btnH;
+            MouseModeToolbarButton.CornerRadius = new CornerRadius(6);
             StatsHudToolbarButton.VerticalAlignment = VerticalAlignment.Center;
             StatsHudToolbarButton.Height = btnH;
             StatsHudToolbarButton.CornerRadius = new CornerRadius(6);
@@ -602,6 +609,7 @@ public sealed partial class RemoteSessionWindow : Window
             AddElementRect(BrowserTabsArea);
             AddElementRect(UnlockWithSavedPasswordBtn);
             AddElementRect(StatsHudToolbarButton);
+            AddElementRect(MouseModeToolbarButton);
             AddElementRect(RemoteUsbToolbarButton);
             AddElementRect(MicToolbarButton);
             AddElementRect(FileTransferToolbarButton);
@@ -879,15 +887,9 @@ public sealed partial class RemoteSessionWindow : Window
 
                     if (msg == WmMouseMove || msg == WmPointerUpdate || msg == WmPointerEnter || msg == WmMouseActivate)
                     {
-                        if (msg == WmMouseMove && GetCursorPos(out var cur) && GetClipCursor(out var clip) &&
-                            (clip.Right - clip.Left) <= 2 && (clip.Bottom - clip.Top) <= 2)
+                        if (msg == WmMouseMove)
                         {
-                            int cx = clip.Left;
-                            int cy = clip.Top;
-                            if (cur.X != cx || cur.Y != cy)
-                            {
-                                SetCursorPos(cx, cy);
-                            }
+                            win.RecenterCapturedCursorIfNeeded();
                         }
 
                         IntPtr res = CallWindowProc(entry.PrevWndProc, hwnd, msg, wParam, lParam);

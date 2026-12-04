@@ -149,6 +149,9 @@ class SessionSignals {
       nextHost.virtualDisplayActive,
       nextHost.virtualDisplayDpiPercent,
       nextHost.virtualDisplayOrientation,
+      nextHost.smartFullscreenEngaged,
+      nextHost.virtualMouseHardware,
+      nextHost.virtualKeyboardHardware,
       _controller.diagnostics.summaryLine,
     );
     if (misc != _lastMisc) {
@@ -170,6 +173,9 @@ class SessionSignals {
     bool,
     int,
     int,
+    bool,
+    bool,
+    bool,
     String,
   )?
   _lastMisc;
@@ -238,6 +244,10 @@ class SessionSignals {
           a.screenLocked == b.screenLocked &&
           a.displays.length == b.displays.length &&
           a.mouseMode == b.mouseMode &&
+          a.virtualMouseEngaged == b.virtualMouseEngaged &&
+          a.virtualMouseHardware == b.virtualMouseHardware &&
+          a.virtualKeyboardHardware == b.virtualKeyboardHardware &&
+          a.smartFullscreenEngaged == b.smartFullscreenEngaged &&
           a.hasVirtualDisplayDriver == b.hasVirtualDisplayDriver &&
           a.virtualDisplayActive == b.virtualDisplayActive &&
           a.virtualDisplayDpiPercent == b.virtualDisplayDpiPercent &&

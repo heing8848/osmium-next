@@ -59,6 +59,8 @@ class TouchControlLayer extends StatefulWidget {
     required this.signals,
     required this.videoReveal,
     required this.controlMode,
+    this.autoGameRelative = true,
+    this.onExitGameRelative,
     required this.sensitivity,
     required this.magnifierEnabled,
     this.pinchZoomEnabled = true,
@@ -74,6 +76,8 @@ class TouchControlLayer extends StatefulWidget {
   /// 0..1: fades and slightly scales the video in when the first frame lands.
   final Animation<double> videoReveal;
   final ControlMode controlMode;
+  final bool autoGameRelative;
+  final VoidCallback? onExitGameRelative;
   final double sensitivity;
   final bool magnifierEnabled;
   final bool pinchZoomEnabled;
@@ -198,6 +202,27 @@ class TouchControlLayerState extends State<TouchControlLayer>
   double _scrollAccumY = 0.0;
   double _scrollAccumX = 0.0;
 
+  // Unbounded 360-degree relative camera tracking for 3D / FPS games.
+  bool _manualDesktopOverride = false;
+  bool _wasSmartLocked = false;
+  bool _wasGameRelativeActive = false;
+  int? _gameLookPointer;
+  Offset? _gameLookDownPos;
+  Offset? _gameLookLastPos;
+  int _gameLookDownMs = 0;
+  bool _gameLookMoved = false;
+  final Map<int, ({Offset downPos, int downMs, bool moved})> _gameAuxPointers =
+      {};
+  static const double _gameLookSlop = 3.0;
+  static const int _gameTapMaxMs = 220;
+  static const int _gameLongTapMs = 380;
+
+  bool get _isGameRelativeActive =>
+      widget.controlMode == ControlMode.gameRelative ||
+      (widget.autoGameRelative &&
+          widget.signals.hostStatus.value.smartFullscreenEngaged &&
+          !_manualDesktopOverride);
+
   // Subtle tap feedback ripples, animated by one ticker + repaint notifier.
   final List<_TapRipple> _ripples = [];
   late final _RippleRepaint _rippleRepaint;
@@ -244,7 +269,32 @@ class TouchControlLayerState extends State<TouchControlLayer>
       ..addListener(_onLiftTick);
     _cursorRepaint = Listenable.merge([_cursorNorm, _loupe]);
     widget.signals.textFocus.addListener(_updateLift);
+    widget.signals.hostStatus.addListener(_onHostStatusChanged);
     widget.keyboardBar?.addListener(_updateLift);
+    _wasSmartLocked = widget.signals.hostStatus.value.smartFullscreenEngaged;
+    _wasGameRelativeActive = _isGameRelativeActive;
+  }
+
+  void _onHostStatusChanged() {
+    if (!mounted) return;
+    final smartLocked = widget.signals.hostStatus.value.smartFullscreenEngaged;
+    if (smartLocked && !_wasSmartLocked) {
+      _manualDesktopOverride = false;
+    } else if (!smartLocked && _wasSmartLocked) {
+      _manualDesktopOverride = false;
+    }
+    _wasSmartLocked = smartLocked;
+    final activeNow = _isGameRelativeActive;
+    if (activeNow != _wasGameRelativeActive) {
+      _wasGameRelativeActive = activeNow;
+      _clearStuckPointerState();
+      if (activeNow && _zoomed) {
+        _clearZoom();
+      }
+      setState(() {});
+    } else {
+      setState(() {});
+    }
   }
 
   @override
@@ -262,7 +312,19 @@ class TouchControlLayerState extends State<TouchControlLayer>
     super.didUpdateWidget(oldWidget);
     if (widget.signals != oldWidget.signals) {
       oldWidget.signals.textFocus.removeListener(_updateLift);
+      oldWidget.signals.hostStatus.removeListener(_onHostStatusChanged);
       widget.signals.textFocus.addListener(_updateLift);
+      widget.signals.hostStatus.addListener(_onHostStatusChanged);
+    }
+    if (widget.controlMode != oldWidget.controlMode ||
+        widget.autoGameRelative != oldWidget.autoGameRelative) {
+      _manualDesktopOverride = false;
+      final activeNow = _isGameRelativeActive;
+      if (activeNow != _wasGameRelativeActive) {
+        _wasGameRelativeActive = activeNow;
+        _clearStuckPointerState();
+        if (activeNow && _zoomed) _clearZoom();
+      }
     }
     if (widget.keyboardBar != oldWidget.keyboardBar) {
       oldWidget.keyboardBar?.removeListener(_updateLift);
@@ -315,6 +377,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _twoMode = _TwoFingerMode.undecided;
     _activePointers.clear();
     _pointerLastSeenMs.clear();
+    _gameLookPointer = null;
+    _gameLookDownPos = null;
+    _gameLookLastPos = null;
+    _gameLookMoved = false;
+    _gameAuxPointers.clear();
   }
 
   void _pruneStalePointers(int nowMs) {
@@ -374,6 +441,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _rippleTicker.dispose();
     _rippleRepaint.dispose();
     widget.signals.textFocus.removeListener(_updateLift);
+    widget.signals.hostStatus.removeListener(_onHostStatusChanged);
     widget.keyboardBar?.removeListener(_updateLift);
     _loupe.dispose();
     _zoomSpring.dispose();
@@ -663,11 +731,97 @@ class TouchControlLayerState extends State<TouchControlLayer>
     if (next != _pan) setState(() => _pan = next);
   }
 
+  void _onGamePointerDown(PointerDownEvent e, int nowMs) {
+    if (_gameLookPointer == null) {
+      _gameLookPointer = e.pointer;
+      _gameLookDownPos = e.localPosition;
+      _gameLookLastPos = e.localPosition;
+      _gameLookDownMs = nowMs;
+      _gameLookMoved = false;
+      return;
+    }
+    _gameAuxPointers[e.pointer] = (
+      downPos: e.localPosition,
+      downMs: nowMs,
+      moved: false,
+    );
+  }
+
+  void _onGamePointerMove(PointerMoveEvent e) {
+    if (e.pointer == _gameLookPointer &&
+        _gameLookDownPos != null &&
+        _gameLookLastPos != null) {
+      if (!_gameLookMoved) {
+        if ((e.localPosition - _gameLookDownPos!).distance <= _gameLookSlop) {
+          return;
+        }
+        _gameLookMoved = true;
+      }
+      final step = e.localPosition - _gameLookLastPos!;
+      _gameLookLastPos = e.localPosition;
+      if (step.dx == 0 && step.dy == 0) return;
+      final dist = step.distance;
+      final accel = dist < 4.0
+          ? 1.0
+          : (1.0 + ((dist - 4.0) * 0.032)).clamp(1.0, 2.0);
+      final gain = widget.sensitivity.clamp(0.4, 3.0) * 1.85 * accel;
+      widget.controller.sendRelativeMouse(step.dx * gain, step.dy * gain);
+      return;
+    }
+    final aux = _gameAuxPointers[e.pointer];
+    if (aux != null && !aux.moved) {
+      if ((e.localPosition - aux.downPos).distance > _touchSlop) {
+        _gameAuxPointers[e.pointer] = (
+          downPos: aux.downPos,
+          downMs: aux.downMs,
+          moved: true,
+        );
+      }
+    }
+  }
+
+  void _onGamePointerUp(PointerEvent e, {required bool cancelled}) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (e.pointer == _gameLookPointer) {
+      final moved = _gameLookMoved;
+      final elapsed = nowMs - _gameLookDownMs;
+      final downPos = _gameLookDownPos ?? e.localPosition;
+      _gameLookPointer = null;
+      _gameLookDownPos = null;
+      _gameLookLastPos = null;
+      _gameLookMoved = false;
+      if (!cancelled && !moved) {
+        if (elapsed >= _gameLongTapMs) {
+          _hapticMedium();
+          widget.controller.sendMouseClick(_rightButton);
+          _addRipple(downPos, rightClick: true);
+        } else if (elapsed <= _gameTapMaxMs + 140) {
+          widget.controller.sendMouseClick(_leftButton);
+          _addRipple(downPos);
+        }
+      }
+      return;
+    }
+    final aux = _gameAuxPointers.remove(e.pointer);
+    if (aux != null && !cancelled && !aux.moved) {
+      final elapsed = nowMs - aux.downMs;
+      if (elapsed <= _gameTapMaxMs + 120) {
+        // Secondary finger tap while aiming fires Left Click seamlessly!
+        widget.controller.sendMouseClick(_leftButton);
+        _addRipple(aux.downPos);
+      }
+    }
+  }
+
   void _onPointerDown(PointerDownEvent e, Size viewport) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     _pruneStalePointers(nowMs);
     _pointerLastSeenMs[e.pointer] = nowMs;
     widget.onUserInteraction();
+    if (_isGameRelativeActive) {
+      _onGamePointerDown(e, nowMs);
+      return;
+    }
     final nativeTouch =
         widget.controlMode == ControlMode.directTouch &&
         widget.controller.hostStatus.touchInput;
@@ -772,6 +926,12 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   void _onPointerMove(PointerMoveEvent e, Size viewport) {
     _pointerLastSeenMs[e.pointer] = DateTime.now().millisecondsSinceEpoch;
+    if (_isGameRelativeActive ||
+        e.pointer == _gameLookPointer ||
+        _gameAuxPointers.containsKey(e.pointer)) {
+      _onGamePointerMove(e);
+      return;
+    }
     final remote = _remoteContacts[e.pointer];
     if (remote != null) {
       if (e.pointer == _soloPointer &&
@@ -896,6 +1056,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   void _onPointerUp(PointerUpEvent e, Size viewport) {
     _pointerLastSeenMs.remove(e.pointer);
+    if (e.pointer == _gameLookPointer ||
+        _gameAuxPointers.containsKey(e.pointer)) {
+      _onGamePointerUp(e, cancelled: false);
+      return;
+    }
     if (_remoteContacts.containsKey(e.pointer)) {
       final tap = e.pointer == _soloPointer;
       _finishRemoteContact(
@@ -941,6 +1106,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   void _onPointerCancel(PointerCancelEvent e, Size viewport) {
     _pointerLastSeenMs.remove(e.pointer);
+    if (e.pointer == _gameLookPointer ||
+        _gameAuxPointers.containsKey(e.pointer)) {
+      _onGamePointerUp(e, cancelled: true);
+      return;
+    }
     if (_remoteContacts.containsKey(e.pointer)) {
       _finishRemoteContact(
         e,
@@ -1340,7 +1510,8 @@ class TouchControlLayerState extends State<TouchControlLayer>
             ),
 
             // Precision virtual cursor & optional fine-control crosshair loupe
-            if (widget.controlMode == ControlMode.precisionMouse)
+            if (widget.controlMode == ControlMode.precisionMouse &&
+                !_isGameRelativeActive)
               IgnorePointer(
                 child: RepaintBoundary(
                   child: CustomPaint(
@@ -1352,6 +1523,36 @@ class TouchControlLayerState extends State<TouchControlLayer>
                       loupe: _loupe,
                       repaint: _cursorRepaint,
                     ),
+                  ),
+                ),
+              ),
+
+            // 360-degree relative gaming camera badge (compact top-center status pill)
+            if (_isGameRelativeActive ||
+                (widget.autoGameRelative &&
+                    widget.signals.hostStatus.value.smartFullscreenEngaged &&
+                    _manualDesktopOverride))
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + 8,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: _GameCameraModeBadge(
+                    active: _isGameRelativeActive,
+                    hardwareHid:
+                        widget.signals.hostStatus.value.virtualMouseHardware,
+                    isAuto: widget.controlMode != ControlMode.gameRelative,
+                    onToggle: () {
+                      if (widget.controlMode == ControlMode.gameRelative) {
+                        widget.onExitGameRelative?.call();
+                      } else {
+                        setState(() {
+                          _manualDesktopOverride = !_manualDesktopOverride;
+                          _wasGameRelativeActive = _isGameRelativeActive;
+                          _clearStuckPointerState();
+                        });
+                      }
+                    },
                   ),
                 ),
               ),
@@ -1441,6 +1642,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
             // Precision mouse quick action dock (shown in classic edgeRail layout;
             // in floating bubble/pill layouts mouse actions live inside the draggable bubble)
             if (widget.controlMode == ControlMode.precisionMouse &&
+                !_isGameRelativeActive &&
                 widget.showBottomDock)
               Positioned(
                 bottom: MediaQuery.paddingOf(context).bottom + 14,
@@ -1761,4 +1963,91 @@ class _TapRipplePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _TapRipplePainter oldDelegate) =>
       oldDelegate.ripples != ripples || oldDelegate.nowUs != nowUs;
+}
+
+class _GameCameraModeBadge extends StatelessWidget {
+  const _GameCameraModeBadge({
+    required this.active,
+    required this.hardwareHid,
+    required this.isAuto,
+    required this.onToggle,
+  });
+
+  final bool active;
+  final bool hardwareHid;
+  final bool isAuto;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = active
+        ? (hardwareHid ? const Color(0xFF34D399) : const Color(0xFF38BDF8))
+        : const Color(0xFFF59E0B);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onToggle,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: BackdropFilter(
+          filter: OsmiumGlass.filter(12),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0x8A0E121B),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: accent.withValues(alpha: 0.45),
+                width: 0.8,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 6.5,
+                  height: 6.5,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: accent,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  active
+                      ? (hardwareHid ? '360° 游戏视角 · HID' : '360° 游戏视角')
+                      : '已切回桌面指针',
+                  style: const TextStyle(
+                    fontFamily: OsmiumTheme.fontFamily,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    active ? (isAuto ? '切桌面' : '退出') : '恢复视角',
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white.withValues(alpha: 0.9),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

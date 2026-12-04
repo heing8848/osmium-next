@@ -154,6 +154,13 @@ public sealed class HostSessionStatusDto
         set;
     }
 
+    [JsonPropertyName("virtualKeyboardHardware")]
+    public bool VirtualKeyboardHardware
+    {
+        get;
+        set;
+    }
+
     [JsonPropertyName("smartFullscreenEngaged")]
     public bool SmartFullscreenEngaged
     {

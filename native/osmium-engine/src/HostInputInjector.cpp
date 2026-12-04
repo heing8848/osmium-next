@@ -48,9 +48,34 @@ namespace osmium
         }
     }
 
+    bool HostInputInjector::ShouldUseVirtualMouseForButtons() const
+    {
+        if (!m_VirtualDevices || !m_VirtualDevices->HasActiveHidConsumer())
+        {
+            return false;
+        }
+        if (HostSystemAgent::IsNonDefaultInputDesktop())
+        {
+            return false;
+        }
+        if (m_UseVirtualMouse.load())
+        {
+            return true;
+        }
+        const uint64_t lastRel = m_LastRelativeMoveMs.load(std::memory_order_relaxed);
+        return lastRel != 0 && (NowMillis() - lastRel) <= 1500ULL;
+    }
+
+    bool HostInputInjector::ShouldUseVirtualKeyboard(const proto::InputKeyPayload& pkt) const
+    {
+        return m_VirtualDevices &&
+               m_VirtualDevices->HasActiveKeyboardHidConsumer() &&
+               UsbIpVirtualDevices::CanMapKeyToHid(pkt.vkCode, pkt.scanCode, pkt.isExtended != 0);
+    }
+
     bool HostInputInjector::WillUseVirtualMouse(const uint8_t* data, size_t len) const
     {
-        if (!m_UseVirtualMouse.load() || !m_VirtualDevices || !m_VirtualDevices->HasActiveHidConsumer())
+        if (!m_VirtualDevices || !m_VirtualDevices->HasActiveHidConsumer())
         {
             return false;
         }
@@ -66,13 +91,15 @@ namespace osmium
             if (len >= sizeof(proto::InputMouseMovePayload))
             {
                 const auto* pkt = reinterpret_cast<const proto::InputMouseMovePayload*>(data);
+                // Always route relative moves through hardware USB/IP HID mouse whenever active,
+                // even before host mouseMode flips (e.g. Android GameOverlay pressCanDrag or gameRelative).
                 return !pkt->isAbsolute;
             }
             return false;
         case proto::AppPacketType::InputMouseButton:
-            return len >= sizeof(proto::InputMouseButtonPayload);
+            return len >= sizeof(proto::InputMouseButtonPayload) && ShouldUseVirtualMouseForButtons();
         case proto::AppPacketType::InputMouseWheel:
-            return len >= sizeof(proto::InputMouseWheelPayload);
+            return len >= sizeof(proto::InputMouseWheelPayload) && ShouldUseVirtualMouseForButtons();
         default:
             return false;
         }
@@ -371,8 +398,7 @@ namespace osmium
     {
         const uint8_t hidBit = HidButtonBit(pkt.button);
         const bool useHid = (forced == HeldInputRoute::None)
-                                ? (m_UseVirtualMouse.load() && m_VirtualDevices &&
-                                    m_VirtualDevices->HasActiveHidConsumer())
+                                ? ShouldUseVirtualMouseForButtons()
                                 : (forced == HeldInputRoute::VirtualHid);
         if (useHid && hidBit != 0 && m_VirtualDevices)
         {
@@ -384,12 +410,31 @@ namespace osmium
         {
             return HeldInputRoute::Agent;
         }
-        HandleMouseButtonLocal(pkt);
+        if (HandleMouseButtonLocal(pkt))
+        {
+            return HeldInputRoute::Local;
+        }
+        // UU-style fallback: if user-mode SendInput returned 0 (elevated / protected game window),
+        // transparently promote to hardware Virtual HID Mouse when active.
+        if (forced == HeldInputRoute::None && hidBit != 0 && m_VirtualDevices &&
+            m_VirtualDevices->HasActiveHidConsumer())
+        {
+            m_VirtualDevices->PushMouseButton(hidBit, pkt.isDown != 0);
+            return HeldInputRoute::VirtualHid;
+        }
         return HeldInputRoute::Local;
     }
 
     HeldInputRoute HostInputInjector::RouteKey(const proto::InputKeyPayload& pkt, HeldInputRoute forced)
     {
+        const bool useHid = (forced == HeldInputRoute::None)
+                                ? ShouldUseVirtualKeyboard(pkt)
+                                : (forced == HeldInputRoute::VirtualHid);
+        if (useHid && m_VirtualDevices &&
+            m_VirtualDevices->PushKeyEvent(pkt.vkCode, pkt.scanCode, pkt.isExtended != 0, pkt.isDown != 0))
+        {
+            return HeldInputRoute::VirtualHid;
+        }
         if (forced != HeldInputRoute::Local && m_AllowAgentForwarding &&
             TryForwardPacketToAgent(reinterpret_cast<const uint8_t*>(&pkt), sizeof(pkt)))
         {
@@ -527,6 +572,10 @@ namespace osmium
     void HostInputInjector::ReleaseAllInputs()
     {
         ReleaseHeldInput();
+        if (m_VirtualDevices)
+        {
+            m_VirtualDevices->ReleaseAllVirtualInputs();
+        }
         {
             std::lock_guard<std::mutex> lock(m_RectMutex);
             if (m_Touch) m_Touch->ReleaseAll();
@@ -604,39 +653,82 @@ namespace osmium
     void HostInputInjector::HandleMouseMove(const proto::InputMouseMovePayload& pkt)
     {
         const bool confineRel = m_ConfineRelativeToRect.load();
-        if (m_UseVirtualMouse.load() && !pkt.isAbsolute && m_VirtualDevices && m_VirtualDevices->HasActiveHidConsumer())
+        if (!pkt.isAbsolute)
         {
-            int32_t dx = static_cast<int32_t>(std::lround(pkt.xOrDeltaX));
-            int32_t dy = static_cast<int32_t>(std::lround(pkt.yOrDeltaY));
-            if (dx != 0 || dy != 0)
+            m_LastRelativeMoveMs.store(NowMillis(), std::memory_order_relaxed);
+            m_RelAccumX += static_cast<double>(pkt.xOrDeltaX);
+            m_RelAccumY += static_cast<double>(pkt.yOrDeltaY);
+            const int32_t dx = static_cast<int32_t>(std::lround(m_RelAccumX));
+            const int32_t dy = static_cast<int32_t>(std::lround(m_RelAccumY));
+            m_RelAccumX -= static_cast<double>(dx);
+            m_RelAccumY -= static_cast<double>(dy);
+            if (dx == 0 && dy == 0) return;
+
+            HostSystemAgent::NotifyInjectedMouseMove(false, dx, dy, 0, 0);
+
+            if (m_VirtualDevices && m_VirtualDevices->HasActiveHidConsumer())
             {
-                m_VirtualDevices->PushMouseDelta(
-                    static_cast<int16_t>(std::clamp(dx, -32767, 32767)),
-                    static_cast<int16_t>(std::clamp(dy, -32767, 32767)));
-            }
-            if (confineRel)
-            {
-                RECT disp{};
+                m_VirtualDevices->PushMouseDelta(dx, dy);
+                if (confineRel)
                 {
-                    std::lock_guard<std::mutex> lock(m_RectMutex);
-                    disp = m_DisplayRect;
-                }
-                // Never fight a 3D game's cursor lock/recenter with SetCursorPos clamping.
-                if (!HostSystemAgent::IsSmartFullscreenOrCursorLocked(disp))
-                {
-                    POINT pt{};
-                    if (GetCursorPos(&pt))
+                    RECT disp{};
                     {
-                        LONG maxX = std::max<LONG>(disp.left, disp.right - 1);
-                        LONG maxY = std::max<LONG>(disp.top, disp.bottom - 1);
-                        LONG cx = std::clamp<LONG>(pt.x, disp.left, maxX);
-                        LONG cy = std::clamp<LONG>(pt.y, disp.top, maxY);
-                        if (cx != pt.x || cy != pt.y)
+                        std::lock_guard<std::mutex> lock(m_RectMutex);
+                        disp = m_DisplayRect;
+                    }
+                    // Never fight a 3D game's cursor lock/recenter with SetCursorPos clamping.
+                    if (!HostSystemAgent::IsSmartFullscreenOrCursorLocked(disp))
+                    {
+                        POINT pt{};
+                        if (GetCursorPos(&pt))
                         {
-                            SetCursorPos(cx, cy);
+                            LONG maxX = std::max<LONG>(disp.left, disp.right - 1);
+                            LONG maxY = std::max<LONG>(disp.top, disp.bottom - 1);
+                            LONG cx = std::clamp<LONG>(pt.x, disp.left, maxX);
+                            LONG cy = std::clamp<LONG>(pt.y, disp.top, maxY);
+                            if (cx != pt.x || cy != pt.y)
+                            {
+                                SetCursorPos(cx, cy);
+                            }
                         }
                     }
                 }
+                return;
+            }
+
+            // Fallback when USB/IP driver is unavailable: smooth chunked SendInput relative move.
+            HostSystemAgent::SyncThreadDesktopToInput(&m_LastInputDesk);
+            constexpr int32_t kMaxStep = 64;
+            const int32_t maxAbs = std::max(std::abs(dx), std::abs(dy));
+            const int32_t chunks = (maxAbs <= kMaxStep) ? 1 : std::clamp((maxAbs + kMaxStep - 1) / kMaxStep, 2, 16);
+            int32_t prevX = 0;
+            int32_t prevY = 0;
+            UINT totalSent = 0;
+            for (int32_t i = 1; i <= chunks; ++i)
+            {
+                const int32_t curX = (dx * i) / chunks;
+                const int32_t curY = (dy * i) / chunks;
+                const LONG stepX = static_cast<LONG>(curX - prevX);
+                const LONG stepY = static_cast<LONG>(curY - prevY);
+                prevX = curX;
+                prevY = curY;
+                if (stepX == 0 && stepY == 0) continue;
+                INPUT input{};
+                input.type = INPUT_MOUSE;
+                input.mi.dx = stepX;
+                input.mi.dy = stepY;
+                input.mi.dwFlags = MOUSEEVENTF_MOVE;
+                totalSent += SendInputWithDesktopRetry(input, &m_LastInputDesk);
+            }
+            if (totalSent == 0 && !m_LoggedSendErr)
+            {
+                m_LoggedSendErr = true;
+                OSM_LOG_WARN("Host SendInput(mouse move rel) failed (err=%lu)", GetLastError());
+            }
+            else if (totalSent > 0 && !m_LoggedFirstMove)
+            {
+                m_LoggedFirstMove = true;
+                OSM_LOG_INFO("Host mouse input active (abs=0, fallback=SendInput)");
             }
             return;
         }
@@ -645,94 +737,58 @@ namespace osmium
 
         INPUT input{};
         input.type = INPUT_MOUSE;
-        double targetScreenX = 0.0;
-        double targetScreenY = 0.0;
-        // CRITICAL: NEVER convert relative deltas (pkt.isAbsolute == 0) into screen-clamped
-        // MOUSEEVENTF_ABSOLUTE coordinates — even when Super Virtual Display input isolation is
-        // enabled. 3D games rely on unbounded relative MOUSEEVENTF_MOVE deltas for infinite 360° look!
-        bool useClampedScreenPos = (pkt.isAbsolute != 0);
-
-        if (useClampedScreenPos)
+        m_RelAccumX = 0.0;
+        m_RelAccumY = 0.0;
+        RECT disp{};
         {
-            m_RelAccumX = 0.0;
-            m_RelAccumY = 0.0;
-            RECT disp{};
-            {
-                std::lock_guard<std::mutex> lock(m_RectMutex);
-                disp = m_DisplayRect;
-            }
-            int dispW = std::max(1L, disp.right - disp.left);
-            int dispH = std::max(1L, disp.bottom - disp.top);
-            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            int vw = std::max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
-            int vh = std::max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+            std::lock_guard<std::mutex> lock(m_RectMutex);
+            disp = m_DisplayRect;
+        }
+        int dispW = std::max(1L, disp.right - disp.left);
+        int dispH = std::max(1L, disp.bottom - disp.top);
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = std::max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        int vh = std::max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
 
-            if (pkt.isAbsolute)
-            {
-                double nx = std::clamp(static_cast<double>(pkt.xOrDeltaX), 0.0, 1.0);
-                double ny = std::clamp(static_cast<double>(pkt.yOrDeltaY), 0.0, 1.0);
-                targetScreenX = disp.left + nx * static_cast<double>(std::max(1, dispW - 1));
-                targetScreenY = disp.top + ny * static_cast<double>(std::max(1, dispH - 1));
-            }
-            else
-            {
-                POINT cur{};
-                if (!GetCursorPos(&cur))
-                {
-                    cur.x = disp.left + dispW / 2;
-                    cur.y = disp.top + dispH / 2;
-                }
-                const double maxX = static_cast<double>(std::max<LONG>(disp.left, disp.right - 1));
-                const double maxY = static_cast<double>(std::max<LONG>(disp.top, disp.bottom - 1));
-                targetScreenX = std::clamp(static_cast<double>(cur.x) + static_cast<double>(pkt.xOrDeltaX),
-                                           static_cast<double>(disp.left), maxX);
-                targetScreenY = std::clamp(static_cast<double>(cur.y) + static_cast<double>(pkt.yOrDeltaY),
-                                           static_cast<double>(disp.top), maxY);
-            }
+        double nx = std::clamp(static_cast<double>(pkt.xOrDeltaX), 0.0, 1.0);
+        double ny = std::clamp(static_cast<double>(pkt.yOrDeltaY), 0.0, 1.0);
+        double targetScreenX = disp.left + nx * static_cast<double>(std::max(1, dispW - 1));
+        double targetScreenY = disp.top + ny * static_cast<double>(std::max(1, dispH - 1));
 
-            const bool multiMon = (vx != 0 || vy != 0 || vw != dispW || vh != dispH || disp.left != 0 || disp.top != 0);
-            if (multiMon)
-            {
-                LONG absX = static_cast<LONG>(std::lround(
-                    ((targetScreenX - vx) * 65535.0) / static_cast<double>(std::max(1, vw - 1))));
-                LONG absY = static_cast<LONG>(std::lround(
-                    ((targetScreenY - vy) * 65535.0) / static_cast<double>(std::max(1, vh - 1))));
-                input.mi.dx = std::clamp(absX, 0L, 65535L);
-                input.mi.dy = std::clamp(absY, 0L, 65535L);
-                input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-                m_HasLastAbsPos = true;
-                m_LastAbsDx = input.mi.dx;
-                m_LastAbsDy = input.mi.dy;
-                m_LastAbsVirtualDesk = true;
-            }
-            else
-            {
-                LONG absX = static_cast<LONG>(std::lround(
-                    (targetScreenX * 65535.0) / static_cast<double>(std::max(1, dispW - 1))));
-                LONG absY = static_cast<LONG>(std::lround(
-                    (targetScreenY * 65535.0) / static_cast<double>(std::max(1, dispH - 1))));
-                input.mi.dx = std::clamp(absX, 0L, 65535L);
-                input.mi.dy = std::clamp(absY, 0L, 65535L);
-                input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
-                m_HasLastAbsPos = true;
-                m_LastAbsDx = input.mi.dx;
-                m_LastAbsDy = input.mi.dy;
-                m_LastAbsVirtualDesk = false;
-            }
+        HostSystemAgent::NotifyInjectedMouseMove(
+            true, 0, 0,
+            static_cast<int32_t>(std::lround(targetScreenX)),
+            static_cast<int32_t>(std::lround(targetScreenY)));
+
+        const bool multiMon = (vx != 0 || vy != 0 || vw != dispW || vh != dispH || disp.left != 0 || disp.top != 0);
+        if (multiMon)
+        {
+            LONG absX = static_cast<LONG>(std::lround(
+                ((targetScreenX - vx) * 65535.0) / static_cast<double>(std::max(1, vw - 1))));
+            LONG absY = static_cast<LONG>(std::lround(
+                ((targetScreenY - vy) * 65535.0) / static_cast<double>(std::max(1, vh - 1))));
+            input.mi.dx = std::clamp(absX, 0L, 65535L);
+            input.mi.dy = std::clamp(absY, 0L, 65535L);
+            input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+            m_HasLastAbsPos = true;
+            m_LastAbsDx = input.mi.dx;
+            m_LastAbsDy = input.mi.dy;
+            m_LastAbsVirtualDesk = true;
         }
         else
         {
-            m_RelAccumX += static_cast<double>(pkt.xOrDeltaX);
-            m_RelAccumY += static_cast<double>(pkt.yOrDeltaY);
-            LONG dx = static_cast<LONG>(std::lround(m_RelAccumX));
-            LONG dy = static_cast<LONG>(std::lround(m_RelAccumY));
-            m_RelAccumX -= static_cast<double>(dx);
-            m_RelAccumY -= static_cast<double>(dy);
-            if (dx == 0 && dy == 0) return;
-            input.mi.dx = dx;
-            input.mi.dy = dy;
-            input.mi.dwFlags = MOUSEEVENTF_MOVE;
+            LONG absX = static_cast<LONG>(std::lround(
+                (targetScreenX * 65535.0) / static_cast<double>(std::max(1, dispW - 1))));
+            LONG absY = static_cast<LONG>(std::lround(
+                (targetScreenY * 65535.0) / static_cast<double>(std::max(1, dispH - 1))));
+            input.mi.dx = std::clamp(absX, 0L, 65535L);
+            input.mi.dy = std::clamp(absY, 0L, 65535L);
+            input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+            m_HasLastAbsPos = true;
+            m_LastAbsDx = input.mi.dx;
+            m_LastAbsDy = input.mi.dy;
+            m_LastAbsVirtualDesk = false;
         }
 
         UINT sent = SendInputWithDesktopRetry(input, &m_LastInputDesk);
@@ -742,22 +798,19 @@ namespace osmium
             if (!m_LoggedSendErr)
             {
                 m_LoggedSendErr = true;
-                OSM_LOG_WARN("Host SendInput(mouse move) failed (err=%lu, abs=%d)", err, pkt.isAbsolute ? 1 : 0);
+                OSM_LOG_WARN("Host SendInput(mouse move) failed (err=%lu, abs=1)", err);
             }
-            if (useClampedScreenPos)
-            {
-                SetCursorPos(static_cast<int>(std::lround(targetScreenX)),
-                             static_cast<int>(std::lround(targetScreenY)));
-            }
+            SetCursorPos(static_cast<int>(std::lround(targetScreenX)),
+                         static_cast<int>(std::lround(targetScreenY)));
         }
         else if (!m_LoggedFirstMove)
         {
             m_LoggedFirstMove = true;
-            OSM_LOG_INFO("Host mouse input active (abs=%d)", pkt.isAbsolute ? 1 : 0);
+            OSM_LOG_INFO("Host mouse input active (abs=1)");
         }
     }
 
-    void HostInputInjector::HandleMouseButtonLocal(const proto::InputMouseButtonPayload& pkt)
+    bool HostInputInjector::HandleMouseButtonLocal(const proto::InputMouseButtonPayload& pkt)
     {
         HostSystemAgent::SyncThreadDesktopToInput(&m_LastInputDesk);
 
@@ -778,7 +831,7 @@ namespace osmium
         case 5: input.mi.dwFlags = pkt.isDown ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP;
             input.mi.mouseData = XBUTTON2;
             break;
-        default: return;
+        default: return true;
         }
 
         // On UAC / Winlogon secure desktop, pair button transitions with the last absolute cursor
@@ -791,16 +844,21 @@ namespace osmium
                                 (m_LastAbsVirtualDesk ? MOUSEEVENTF_VIRTUALDESK : 0);
         }
 
-        if (SendInputWithDesktopRetry(input, &m_LastInputDesk) == 0 && !m_LoggedSendErr)
+        if (SendInputWithDesktopRetry(input, &m_LastInputDesk) == 0)
         {
-            m_LoggedSendErr = true;
-            OSM_LOG_WARN("Host SendInput(mouse button %u) failed (err=%lu)", pkt.button, GetLastError());
+            if (!m_LoggedSendErr)
+            {
+                m_LoggedSendErr = true;
+                OSM_LOG_WARN("Host SendInput(mouse button %u) failed (err=%lu)", pkt.button, GetLastError());
+            }
+            return false;
         }
+        return true;
     }
 
     void HostInputInjector::HandleMouseWheel(const proto::InputMouseWheelPayload& pkt)
     {
-        if (m_UseVirtualMouse.load() && m_VirtualDevices && m_VirtualDevices->HasActiveHidConsumer())
+        if (ShouldUseVirtualMouseForButtons())
         {
             m_WheelAccumY += static_cast<int32_t>(pkt.deltaY);
             int32_t stepsY = m_WheelAccumY / WHEEL_DELTA;

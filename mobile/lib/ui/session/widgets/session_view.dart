@@ -289,6 +289,10 @@ class _SessionViewState extends State<SessionView>
                   signals: widget.signals,
                   videoReveal: _videoReveal,
                   controlMode: settings.controlMode,
+                  autoGameRelative: settings.autoGameRelativeMouse,
+                  onExitGameRelative: () => widget.onSettingsChanged(
+                    settings.copyWith(controlMode: ControlMode.precisionMouse),
+                  ),
                   sensitivity: settings.cursorSensitivity,
                   magnifierEnabled: settings.precisionMagnifierEnabled,
                   pinchZoomEnabled: settings.pinchZoomEnabled,
@@ -426,9 +430,15 @@ class _SessionViewState extends State<SessionView>
                 onTap: () => _setKeyboardMode(KeyboardOverlayMode.systemIme),
               ),
               SessionRailAction(
-                icon: Icons.near_me_rounded,
-                label: '鼠标',
-                active: settings.controlMode == ControlMode.precisionMouse,
+                icon: settings.controlMode == ControlMode.gameRelative
+                    ? Icons.sports_esports_rounded
+                    : Icons.near_me_rounded,
+                label: switch (settings.controlMode) {
+                  ControlMode.gameRelative => '视角',
+                  ControlMode.precisionMouse => '鼠标',
+                  ControlMode.directTouch => '触控',
+                },
+                active: settings.controlMode != ControlMode.directTouch,
                 onTap: widget.onToggleControlMode,
               ),
               SessionRailAction(

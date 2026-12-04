@@ -1621,17 +1621,13 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                   startAction: const OsmiumPrefIcon(
                                     Icons.touch_app_outlined,
                                   ),
-                                  items: const ['屏幕点控', '精细鼠标'],
-                                  selectedIndex:
-                                      s.controlMode == ControlMode.directTouch
-                                      ? 0
-                                      : 1,
+                                  items: const ['屏幕点控', '精细鼠标', '游戏视角'],
+                                  selectedIndex: s.controlMode.index.clamp(0, 2),
                                   onSelectedIndexChange: (i) {
                                     _update(
                                       s.copyWith(
-                                        controlMode: i == 0
-                                            ? ControlMode.directTouch
-                                            : ControlMode.precisionMouse,
+                                        controlMode: ControlMode
+                                            .values[i.clamp(0, 2)],
                                       ),
                                     );
                                   },

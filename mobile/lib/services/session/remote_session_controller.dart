@@ -566,6 +566,7 @@ class RemoteSessionController extends ChangeNotifier {
     _virtualSpeaker = _settings.muteHostSpeakers;
     _micEnabled = false;
     _localImeMicPaused = false;
+    _lastHostMouseModeSent = null;
     _orientationMode = _settings.screenOrientationMode;
     _directTransfers = const [];
     _hostStatus = const HostSessionStatusDto();
@@ -2153,6 +2154,7 @@ class RemoteSessionController extends ChangeNotifier {
               _confirmSessionAfterFirstFrame();
               _requestTextFocus();
               _syncHostTabletKeyboard();
+              _syncHostMouseMode();
               _maybeAutoEnableVirtualDisplay();
               notifyListeners();
             }
@@ -2164,11 +2166,19 @@ class RemoteSessionController extends ChangeNotifier {
               final next = HostSessionStatusDto.fromJson(map);
               final prevAction = _hostStatus.lastAction;
               final prevActionSeq = _hostStatus.lastActionSeq;
+              final prevSmartLocked = _hostStatus.smartFullscreenEngaged;
               _completeVirtualDisplayRequest(next);
               final sizeChanged =
                   next.streamWidth != _hostStatus.streamWidth ||
                   next.streamHeight != _hostStatus.streamHeight;
               _hostStatus = next;
+              if (!prevSmartLocked &&
+                  next.smartFullscreenEngaged &&
+                  _settings.autoGameRelativeMouse &&
+                  _settings.controlMode != ControlMode.gameRelative &&
+                  !_viewOnly) {
+                _emitToast('检测到 3D 游戏锁视角，已自动切至 360° 相对视角');
+              }
               final nowMs = DateTime.now().millisecondsSinceEpoch;
               if (nowMs - _lastVirtualAudioToggleMs >= 10000) {
                 _virtualSpeaker = next.virtualSpeakerActive;
@@ -2292,7 +2302,9 @@ class RemoteSessionController extends ChangeNotifier {
         _confirmSessionAfterFirstFrame();
         _requestTextFocus();
         _lastHostTabletKeyboardAllowed = null;
+        _lastHostMouseModeSent = null;
         _syncHostTabletKeyboard();
+        _syncHostMouseMode();
         _maybeAutoEnableVirtualDisplay();
       }
       if (next.transportRoute > 0 &&
@@ -2598,6 +2610,24 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   bool? _lastHostTabletKeyboardAllowed;
+  int? _lastHostMouseModeSent;
+
+  void showHintToast(String message) => _emitToast(message);
+
+  void _syncHostMouseMode() {
+    if (_viewOnly || _sessionHandle == null) return;
+    final desired = (_pointerCaptureActive ||
+            _settings.controlMode == ControlMode.gameRelative)
+        ? 1
+        : (_settings.autoGameRelativeMouse ? 2 : 0);
+    if (_lastHostMouseModeSent == desired) return;
+    _lastHostMouseModeSent = desired;
+    engine.setMouseMode(
+      _sessionHandle,
+      mouseMode: desired,
+      hideHostCursor: false,
+    );
+  }
 
   void _syncHostTabletKeyboard() {
     if (_viewOnly || _sessionHandle == null) return;
@@ -2618,6 +2648,7 @@ class RemoteSessionController extends ChangeNotifier {
     final prev = _settings;
     _settings = next;
     _syncHostTabletKeyboard();
+    _syncHostMouseMode();
     if (_auxChannel != null &&
         (prev.sharedClipboardEnabled != next.sharedClipboardEnabled ||
             prev.fileTransferEnabled != next.fileTransferEnabled ||
@@ -2965,11 +2996,8 @@ class RemoteSessionController extends ChangeNotifier {
     final next = !_pointerCaptureActive;
     final ok = await platformBridge.setPointerCapture(next);
     _pointerCaptureActive = ok;
-    engine.setMouseMode(
-      _sessionHandle,
-      mouseMode: ok ? 1 : 0,
-      hideHostCursor: false,
-    );
+    _lastHostMouseModeSent = null;
+    _syncHostMouseMode();
     notifyListeners();
   }
 

@@ -89,7 +89,8 @@ public sealed partial class RemoteSessionWindow : Window
                     continue;
                 }
 
-                long minTicks = Math.Max(1L, Stopwatch.Frequency / Math.Max(60, _targetMouseSamplingHz));
+                int effectiveHz = _isCursorCaptured ? Math.Max(300, _targetMouseSamplingHz) : _targetMouseSamplingHz;
+                long minTicks = Math.Max(1L, Stopwatch.Frequency / Math.Max(60, effectiveHz));
                 long now = Stopwatch.GetTimestamp();
                 long remaining = (_lastMouseSendTicks + minTicks) - now;
                 if (remaining <= 0)
@@ -136,7 +137,8 @@ public sealed partial class RemoteSessionWindow : Window
         bool captured = _isCursorCaptured;
         ushort bf = rm.ButtonFlags;
         long now = Stopwatch.GetTimestamp();
-        long minTicks = Math.Max(1L, Stopwatch.Frequency / Math.Max(60, _targetMouseSamplingHz));
+        int effectiveHz = captured ? Math.Max(300, _targetMouseSamplingHz) : _targetMouseSamplingHz;
+        long minTicks = Math.Max(1L, Stopwatch.Frequency / Math.Max(60, effectiveHz));
 
         if (!captured)
         {
@@ -182,9 +184,14 @@ public sealed partial class RemoteSessionWindow : Window
         {
             if (_hasPrevRawAbs)
             {
-                double adx = (rm.LastX - _prevRawAbsX) / 40.0;
-                double ady = (rm.LastY - _prevRawAbsY) / 40.0;
-                if (Math.Abs(adx) >= 0.5 || Math.Abs(ady) >= 0.5)
+                bool isVirtDesk = (rm.Flags & MouseVirtualDesktop) != 0;
+                double screenW = Math.Max(1, GetSystemMetrics(isVirtDesk ? SmCxVirtualScreen : SmCxScreen));
+                double screenH = Math.Max(1, GetSystemMetrics(isVirtDesk ? SmCyVirtualScreen : SmCyScreen));
+                double adx = (rm.LastX - _prevRawAbsX) * screenW / 65535.0;
+                double ady = (rm.LastY - _prevRawAbsY) * screenH / 65535.0;
+                // Keep sub-pixel precision into _pendingRelX/Y (no /40.0 or >=0.5 drop) while
+                // rejecting single-frame absolute wrap jumps > 500px.
+                if (Math.Abs(adx) <= 500.0 && Math.Abs(ady) <= 500.0)
                 {
                     dx = adx;
                     dy = ady;
@@ -195,6 +202,8 @@ public sealed partial class RemoteSessionWindow : Window
             _prevRawAbsY = rm.LastY;
             _hasPrevRawAbs = true;
         }
+
+        RecenterCapturedCursorIfNeeded();
 
         bool hasButtons = (bf & 0x03FF) != 0;
         lock (_mousePacerLock)
@@ -232,6 +241,21 @@ public sealed partial class RemoteSessionWindow : Window
         if ((bf & 0x0200) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 5, 0);
         if ((bf & 0x0400) != 0) SendMouseWheelInput(0, (short)rm.ButtonData);
         if ((bf & 0x0800) != 0) SendMouseWheelInput((short)rm.ButtonData, 0);
+    }
+
+    private void RecenterCapturedCursorIfNeeded()
+    {
+        if (!_isCursorCaptured) return;
+        int cx = _captureCenterX;
+        int cy = _captureCenterY;
+        if (cx == 0 && cy == 0) return;
+        if (!GetCursorPos(out var cur)) return;
+        int driftLimitX = Math.Clamp(_captureSafeHalfW / 2, 12, 40);
+        int driftLimitY = Math.Clamp(_captureSafeHalfH / 2, 12, 40);
+        if (Math.Abs(cur.X - cx) >= driftLimitX || Math.Abs(cur.Y - cy) >= driftLimitY)
+        {
+            SetCursorPos(cx, cy);
+        }
     }
 
     // Uncaptured mode takes presses from XAML, but releases also come through raw input: a drag
@@ -577,6 +601,9 @@ public sealed partial class RemoteSessionWindow : Window
 
     [DllImport("user32.dll")]
     private static extern bool ScreenToClient(IntPtr hWnd, ref NativePoint pt);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out NativePoint pt);

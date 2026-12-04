@@ -24,6 +24,13 @@ namespace osmium
         int8_t hwheel = 0;
     };
 
+    struct VirtualKeyboardReport
+    {
+        uint8_t modifiers = 0;
+        uint8_t reserved = 0;
+        uint8_t keys[6] = {};
+    };
+
     class UsbIpVirtualDevices
     {
     public:
@@ -48,9 +55,16 @@ namespace osmium
         bool SetVirtualMouseEnabled(bool enabled);
         bool IsVirtualMouseActive() const { return m_MouseActive.load(); }
         bool HasActiveHidConsumer() const;
-        void PushMouseDelta(int16_t dx, int16_t dy);
+        void PushMouseDelta(int32_t dx, int32_t dy);
         void PushMouseButton(uint8_t buttonMaskBit, bool isDown);
         void PushMouseWheel(int8_t wheel, int8_t hwheel);
+
+        bool SetVirtualKeyboardEnabled(bool enabled);
+        bool IsVirtualKeyboardActive() const { return m_KeyboardActive.load(); }
+        bool HasActiveKeyboardHidConsumer() const;
+        static bool CanMapKeyToHid(uint16_t vkCode, uint16_t scanCode, bool isExtended);
+        bool PushKeyEvent(uint16_t vkCode, uint16_t scanCode, bool isExtended, bool isDown);
+        void ReleaseAllVirtualInputs();
 
         bool SetVirtualMicEnabled(bool enabled);
         bool SetVirtualMicPresence(bool attachDevice, bool routeDefaultCapture);
@@ -67,6 +81,7 @@ namespace osmium
         struct PendingMouseSubmit;
         class VirtualDeviceBase;
         class HidMouseDevice;
+        class HidKeyboardDevice;
         class Uac1AudioBase;
         class UacMicDevice;
         class UacSpeakerDevice;
@@ -99,22 +114,34 @@ namespace osmium
 
         std::mutex m_DeviceMutex;
         std::shared_ptr<HidMouseDevice> m_MouseDev;
+        std::shared_ptr<HidKeyboardDevice> m_KeyboardDev;
         std::shared_ptr<UacMicDevice> m_MicDev;
         std::shared_ptr<UacSpeakerDevice> m_SpeakerDev;
 
         std::mutex m_LifecycleMutex;
         int m_MousePort = 0;
+        int m_KeyboardPort = 0;
         int m_MicPort = 0;
         int m_SpeakerPort = 0;
 
         std::atomic<bool> m_MouseActive{false};
         std::atomic<bool> m_MouseHidReady{false};
-        std::atomic<uint64_t> m_MouseLastPollMs{0};
-        std::atomic<uint64_t> m_MouseLastPushMs{0};
+        std::atomic<uint32_t> m_MousePendingUrbs{0};
+        std::atomic<uint64_t> m_MouseOldestReportMs{0};
+
+        std::atomic<bool> m_KeyboardActive{false};
+        std::atomic<bool> m_KeyboardHidReady{false};
+        std::atomic<uint32_t> m_KeyboardPendingUrbs{0};
+        std::atomic<uint64_t> m_KeyboardOldestReportMs{0};
+
         std::atomic<bool> m_MicAttached{false};
         std::atomic<bool> m_MicActive{false};
         std::atomic<bool> m_SpeakerActive{false};
         std::atomic<uint8_t> m_MouseButtons{0};
+
+        std::mutex m_KbStateMutex;
+        uint8_t m_KbModifiers = 0;
+        std::vector<uint8_t> m_KbPressedUsages;
 
         std::mutex m_AudioPolicyMutex;
         std::wstring m_OriginalRenderIds[3];

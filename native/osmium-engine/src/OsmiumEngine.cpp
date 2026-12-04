@@ -494,7 +494,8 @@ namespace
         bool yuv444 = ctx->cachedYuv444.load(std::memory_order_relaxed);
         int32_t mMode = 0;
         bool smartEng = false;
-        bool vMouse = ctx->virtualUsb.IsVirtualMouseActive();
+        bool vMouse = ctx->virtualUsb.HasActiveHidConsumer();
+        bool vKeyboard = ctx->virtualUsb.HasActiveKeyboardHidConsumer();
         bool vSpk = ctx->virtualUsb.IsVirtualSpeakerActive();
         bool vMic = ctx->virtualUsb.IsVirtualMicActive();
         bool locked = HostSystemAgent::IsSessionLocked();
@@ -542,6 +543,7 @@ namespace
             << ",\"mouseMode\":" << mMode
             << ",\"virtualMouseEngaged\":" << ((mMode == 1 || (mMode == 2 && smartEng)) ? "true" : "false")
             << ",\"virtualMouseHardware\":" << (vMouse ? "true" : "false")
+            << ",\"virtualKeyboardHardware\":" << (vKeyboard ? "true" : "false")
             << ",\"smartFullscreenEngaged\":" << (smartEng ? "true" : "false")
             << ",\"virtualSpeakerActive\":" << (vSpk ? "true" : "false")
             << ",\"virtualMicActive\":" << (vMic ? "true" : "false")
@@ -714,6 +716,31 @@ namespace
         if (!DriverSetupHelper::IsRunningAsSystem())
         {
             HostSystemAgent::RequestServiceEnsureInputAgent(2000);
+        }
+
+        // Attach permanent session-lifetime USB/IP hardware HID Mouse (1-1) and HID Keyboard (1-4)
+        // right at session startup (matching UU Remote's always-present VHF HID architecture) so
+        // 3D games see a real hardware mouse & keyboard immediately with zero mid-game PnP hot-plugging.
+        if (ctx->config.allowInputControl != 0 && UsbIpVirtualDevices::IsDriverAvailable())
+        {
+            const bool mOk = ctx->virtualUsb.SetVirtualMouseEnabled(true);
+            const bool kOk = ctx->virtualUsb.SetVirtualKeyboardEnabled(true);
+            OSM_LOG_INFO("Permanent USB/IP Virtual HID init: mouse(1-1)=%d keyboard(1-4)=%d",
+                         mOk ? 1 : 0, kOk ? 1 : 0);
+            if (mOk || kOk)
+            {
+                for (int i = 0; i < 30 && !ctx->stopFlag.load(); ++i)
+                {
+                    const bool mReady = !mOk || ctx->virtualUsb.HasActiveHidConsumer();
+                    const bool kReady = !kOk || ctx->virtualUsb.HasActiveKeyboardHidConsumer();
+                    if (mReady && kReady) break;
+                    Sleep(50);
+                }
+                OSM_LOG_INFO("Permanent USB/IP Virtual HID ready: mouse=%d keyboard=%d",
+                             ctx->virtualUsb.HasActiveHidConsumer() ? 1 : 0,
+                             ctx->virtualUsb.HasActiveKeyboardHidConsumer() ? 1 : 0);
+                NotifyHostStatusDirty(ctx, false, true);
+            }
         }
 
         uint64_t lastKbCheckMs = 0;
@@ -927,6 +954,12 @@ namespace
                 else
                 {
                     ok = DriverSetupHelper::RunElevatedSelfDriverOp(isInstall, 60000);
+                }
+
+                if (isInstall && ok && ctx->config.allowInputControl != 0 && UsbIpVirtualDevices::IsDriverAvailable())
+                {
+                    ctx->virtualUsb.SetVirtualMouseEnabled(true);
+                    ctx->virtualUsb.SetVirtualKeyboardEnabled(true);
                 }
 
                 std::lock_guard<std::mutex> lock(ctx->cfgMutex);
@@ -1232,13 +1265,11 @@ namespace
             });
         }
 
-        if (ctx->virtualMouseRequested)
-        {
-            ctx->virtualUsb.SetVirtualMouseEnabled(true);
-        }
+        HostSystemAgent::ResetSmartCursorDetector();
 
         uint64_t lastStatsMs = NowMillis();
         uint64_t lastMonitorTickMs = 0;
+        uint64_t lastSmartCursorTickMs = 0;
         uint64_t lastEncodedPacketMs = NowMillis();
         uint64_t lastEncoderRecoverMs = 0;
         uint32_t consecutiveEncodeErrors = 0;
@@ -1296,25 +1327,31 @@ namespace
                 lastEncodedPacketMs = NowMillis();
             }
 
-            bool wantVirtMouse = false;
+            uint64_t nowMs = NowMillis();
+
+            // High-frequency (50ms / 20Hz) game cursor-lock detection (matching UU Remote's cursor_poll):
+            // runs across all mouse modes so both PC Smart Mode and Android auto-relative-camera mode
+            // react within 50ms of a 3D game hiding/clipping/recentering or installing a transparent cursor.
+            if (nowMs - lastSmartCursorTickMs >= 50)
             {
-                std::lock_guard<std::mutex> lock(ctx->cfgMutex);
-                wantVirtMouse = ctx->virtualMouseRequested;
-            }
-            if (wantVirtMouse && !ctx->virtualUsb.IsVirtualMouseActive())
-            {
-                if (ctx->virtualUsb.SetVirtualMouseEnabled(true))
+                lastSmartCursorTickMs = nowMs;
+                const bool nextSmart = HostSystemAgent::IsSmartFullscreenOrCursorLocked(ctx->capture.GetDesktopRect());
+                bool smartChanged = false;
                 {
+                    std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                    if (nextSmart != ctx->smartEngaged)
+                    {
+                        ctx->smartEngaged = nextSmart;
+                        ApplyHostMouseModeLocked(ctx);
+                        smartChanged = true;
+                    }
+                }
+                if (smartChanged)
+                {
+                    OSM_LOG_INFO("Host smart game-cursor state changed -> %s", nextSmart ? "LOCKED" : "FREE");
                     NotifyHostStatusDirty(ctx);
                 }
             }
-            else if (!wantVirtMouse && ctx->virtualUsb.IsVirtualMouseActive())
-            {
-                ctx->virtualUsb.SetVirtualMouseEnabled(false);
-                NotifyHostStatusDirty(ctx);
-            }
-
-            uint64_t nowMs = NowMillis();
 
             // Service pending keyframe chunk NACKs cleanly before the next frame burst so missing
             // WAN keyframe packets are repaired in 1 RTT without encoding a new giant IDR.
@@ -1705,13 +1742,9 @@ namespace
                     }
                 }
 
-                int32_t mMode = 0;
-                bool curSmart = false;
                 bool hdrRequested = false;
                 {
                     std::lock_guard<std::mutex> lock(ctx->cfgMutex);
-                    mMode = ctx->mouseMode;
-                    curSmart = ctx->smartEngaged;
                     hdrRequested = ctx->videoSettings.hdr;
                 }
 
@@ -1726,18 +1759,6 @@ namespace
                         ctx->lastHostHdr = curHostHdr;
                         ctx->cachedHostHdr.store(curHostHdr, std::memory_order_relaxed);
                         ctx->reconfigNeeded.store(true);
-                        NotifyHostStatusDirty(ctx);
-                    }
-                }
-
-                if (mMode == 2)
-                {
-                    bool nextSmart = HostSystemAgent::IsSmartFullscreenOrCursorLocked(ctx->capture.GetDesktopRect());
-                    if (nextSmart != curSmart)
-                    {
-                        std::lock_guard<std::mutex> lock(ctx->cfgMutex);
-                        ctx->smartEngaged = nextSmart;
-                        ApplyHostMouseModeLocked(ctx);
                         NotifyHostStatusDirty(ctx);
                     }
                 }
@@ -2213,6 +2234,7 @@ namespace
             hiResTimer.WaitUntilUs(nextFrameDeadlineUs);
         }
 
+        HostSystemAgent::ResetSmartCursorDetector();
         ctx->injector.SetConfineRelativeToTargetRect(false);
         ctx->injector.ReleaseAllInputs();
         ctx->audio.Stop();
@@ -5401,6 +5423,8 @@ OSMIUM_API int32_t Osmium_StartHostSession(
                                               }, ctx->transport->GetTransportRoute());
     ctx->mouseMode = profile.mouseMode;
     ctx->hideHostCursorInHostMode = (ctx->mouseMode == 0);
+    ctx->virtualMouseRequested = (ctx->mouseMode == 1);
+    ctx->injector.SetVirtualMousePreferred(ctx->mouseMode == 1);
 
     if (ctx->config.enableVirtualDisplay != 0 && ctx->config.allowInputControl != 0)
     {
@@ -5434,6 +5458,8 @@ OSMIUM_API int32_t Osmium_StartHostSession(
         }
     }
 
+    ctx->injector.SetVirtualDevices(&ctx->virtualUsb);
+    ctx->audio.SetVirtualDevices(&ctx->virtualUsb);
     ctx->sysActionThread = std::thread(HostSysActionLoop, ctx);
     ctx->statusThread = std::thread(HostStatusLoop, ctx);
     ctx->auxThread = std::thread(HostAuxCallbackLoop, ctx);

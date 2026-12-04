@@ -1,15 +1,15 @@
 {
-  "version": "next-1.18",
-  "buildNumber": 28,
-  "releasedAt": "2026-12-04",
-  "notes": "Osmium next-1.18 虚拟麦克风根因修复 · 远控无人值守自动更新 · 文件传输高并发提速（Windows & Android 双端推荐升级）：\n1. 修复 Windows 主控端麦克风透传始终无声的根因（ClientMicCapture COM CLSID 错误）：\n   - 定位到 ClientMicCapture.cpp 中枚举与采集麦克风误将接口 IID（__uuidof(IMMDeviceEnumerator)）传给 CoCreateInstance（应为 CoClass __uuidof(MMDeviceEnumerator)），导致所有 Windows 主控端枚举返回 0 个麦克风且采集线程静默退出，因此右上角麦克风开启后被控端虽切到 Osmium Virtual Microphone 却始终收不到音频帧；\n   - 修正 CLSID 为 __uuidof(MMDeviceEnumerator)，补全默认通信麦克风回退与完整错误日志，PC↔PC 双向语音与远端语音输入恢复正常。\n2. 远控友好零弹窗无人值守更新与自动重连：\n   - 安装程序（setup.iss）升级时自动静默停止 OsmiumSvc 并关闭旧版 Osmium.exe，彻底移除“是否关闭程序”弹窗、向导确认页与安装完成页；\n   - 安装结束后无条件以原桌面用户身份（runasoriginaluser）自动重启 Osmium.exe（静默/交互双模式生效），远程操控期间更新后数秒即可自动恢复在线重连；\n   - 应用内更新弹窗新增“一键下载并自动更新”按钮（支持国内镜像自动回退 GitHub 直连与 PE 完整性校验），且允许在远程控制会话中手动触发检查更新。\n3. 文件传输高并发与 KCP 带宽窗口翻倍提速：\n   - 默认并发从保守的 2/1 并发提升至 6 并发（独立满速）/ 3 并发（远控避让），最大并发提升至 12，并按文件大小智能动态分片（单段 >=2MB），显著消除多文件/文件夹的 Start-ACK 往返等待；\n   - 原生 KCP Aux 通道窗口从 1024 翻倍至 2048（BBR+RACK 拥塞控制保底无缓冲膨胀），单次 Flush 上限 96→160，应用层聚合窗口扩展至 ~2.88MB，充分跑满局域网与 Tailscale 广域网高 BDP 链路。",
+  "version": "next-2.0",
+  "buildNumber": 29,
+  "releasedAt": "2026-12-05",
+  "notes": "Osmium next-2.0 游戏级键鼠大版本重构（常驻硬件虚拟 HID 鼠标 + 虚拟 HID 键盘 · 透明光标与中心回弹检测 · Windows 300Hz 触控板兼容锁鼠 · Android 360° 游戏相对视角，Windows & Android 双端推荐升级）：\n1. 宿主机常驻 USB/IP 硬件虚拟 HID 鼠标（1-1）+ 虚拟 HID 键盘（1-4）：\n   - 复用已签名 usbip2_ude.sys，会话建立即在后台常驻挂载真硬件 HID 鼠标（1000Hz）与 6KRO HID 键盘（1000Hz），彻底消除游戏中途热插拔卡顿与 SendInput LLMHF_INJECTED/LLKHF_INJECTED 被 3D 游戏/反作弊忽略的问题；\n   - 根治 UsbIpVirtualDevices::HasActiveHidConsumer() 静置超过 600ms 误判卡死退回 SendInput 的致命 Bug，并加入按住期间同后端锁定与甩枪大位移平滑分段拆分（±64/report，Bresenham 零像素误差）及亚像素微动累积；\n   - 键盘注入优先通过 USB/IP HID 硬件通道发送 PS/2 布局无关扫描码，媒体键/Unicode 文本/安全桌面仍无缝走 SYSTEM 代理与 SendInput。\n2. 宿主机 50ms 高精度游戏光标捕获检测（全模式同步）：\n   - 轮询提速至 50ms（20Hz），新增 HCURSOR 逐像素全透明位图检测（命中 Unity/Unreal/DX 换透明光标隐藏指针的游戏）与 SetCursorPos 中心回弹检测（Center-Warp），并移除全屏浏览器/视频误锁，退出锁鼠带 2 帧防抖；\n   - 所有模式下持续同步 smartFullscreenEngaged 与 HID 硬件就绪状态至 Windows 与 Android 客户端。\n3. Windows 主控端游戏鼠标与工具栏重做：\n   - 顶栏新增显眼一键切换按钮（智能鼠标 / 视角已锁 / 锁鼠暂停 / 办公鼠标，带 HID 就绪指示灯与 Ctrl+Alt+Shift+M 快捷锁/解锁）；\n   - 废弃破坏精密触控板（如 Surface Book）的 1×1 ClipCursor 死锁，改用画面中心安全框 + 漂移静默回中，锁鼠态放开至 300Hz+ 高刷回报，并修复绝对 RawInput 误除 40.0 丢微动的问题；OSD 详显实时展示 HID 键鼠硬件状态。\n4. Android 手机端新增真正的「360° 游戏相对视角」与自动联动：\n   - 新增 ControlMode.gameRelative（屏幕触控 / 鼠标指针 / 游戏视角三档自由切换），滑屏直接发送无边界 360° 相对增量（支持主指瞄准+副指点射、微动精准+急转加速、顶部紧凑状态胶囊一键切桌面/恢复）；\n   - 默认开启「3D 游戏自动切相对视角」，检测到电脑进入 3D 游戏锁视角后自动接管 360° 视角，切回游戏菜单后自动恢复桌面操控。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.18/Osmium-next-1.18-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.18/Osmium-next-1.18-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.0/Osmium-next-2.0-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.0/Osmium-next-2.0-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 28,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.18/Osmium-next-1.18-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.18/Osmium-next-1.18-Android.apk"
+    "versionCode": 29,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.0/Osmium-next-2.0-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.0/Osmium-next-2.0-Android.apk"
   }
 }
