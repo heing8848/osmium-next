@@ -1710,22 +1710,41 @@ extern "C"
         if (enabled)
         {
             auto loggedFirstMicSend = std::make_shared<std::atomic<bool>>(false);
+            auto prevMicOpus = std::make_shared<std::vector<uint8_t>>();
+            auto isFirstMicFrame = std::make_shared<bool>(true);
             bool started = ctx->audio.StartMicCapture(
-                [ctx, loggedFirstMicSend](const uint8_t* opusData, uint16_t payloadBytes,
-                      uint16_t sampleRate, uint8_t channels, uint16_t sampleCount)
+                [ctx, loggedFirstMicSend, prevMicOpus, isFirstMicFrame](
+                    const uint8_t* opusData, uint16_t payloadBytes,
+                    uint16_t sampleRate, uint8_t channels, uint16_t sampleCount)
                 {
-                    if (ctx->stopFlag.load(std::memory_order_acquire)) return;
+                    if (ctx->stopFlag.load(std::memory_order_acquire) || !opusData || payloadBytes == 0) return;
                     MobileTransport* audioTx = ctx->audioTransport.load(std::memory_order_acquire);
-                    std::vector<uint8_t> buf(sizeof(osmium::proto::AudioFrameHeader) + payloadBytes);
+                    const bool firstFrame = *isFirstMicFrame;
+                    *isFirstMicFrame = false;
+
+                    const size_t redBytes = (!firstFrame && !prevMicOpus->empty() &&
+                                             (static_cast<size_t>(payloadBytes) + prevMicOpus->size()) <= 1320)
+                                                ? prevMicOpus->size()
+                                                : 0;
+                    std::vector<uint8_t> buf(sizeof(osmium::proto::AudioFrameHeader) + payloadBytes + redBytes);
                     auto* hdr = reinterpret_cast<osmium::proto::AudioFrameHeader*>(buf.data());
                     std::memset(hdr, 0, sizeof(*hdr));
+                    if (firstFrame) hdr->hdr.flags |= osmium::proto::kAudioFlagStreamStart;
+                    if (redBytes > 0) hdr->hdr.flags |= osmium::proto::kAudioFlagHasPrevRedundant;
                     hdr->sequence = ctx->micSeqCounter.fetch_add(1, std::memory_order_relaxed);
                     hdr->captureTimeUs = MobileTransport::NowMicros();
                     hdr->sampleRate = sampleRate;
                     hdr->channels = channels;
                     hdr->sampleCount = sampleCount;
                     hdr->payloadBytes = payloadBytes;
+                    hdr->redundantBytes = static_cast<uint16_t>(redBytes);
                     std::memcpy(buf.data() + sizeof(osmium::proto::AudioFrameHeader), opusData, payloadBytes);
+                    if (redBytes > 0)
+                    {
+                        std::memcpy(buf.data() + sizeof(osmium::proto::AudioFrameHeader) + payloadBytes,
+                                    prevMicOpus->data(), redBytes);
+                    }
+                    prevMicOpus->assign(opusData, opusData + payloadBytes);
 
                     bool sent = false;
                     const char* via = "none";
@@ -1743,8 +1762,8 @@ extern "C"
                     }
                     if (sent && !loggedFirstMicSend->exchange(true, std::memory_order_relaxed))
                     {
-                        LOGI("Mobile sent first ClientMicAudioFrame via %s transport (seq=%u, %uHz, %uch, %uB)",
-                             via, hdr->sequence, sampleRate, channels, payloadBytes);
+                        LOGI("Mobile sent first ClientMicAudioFrame via %s transport (seq=%u, %uHz, %uch, %uB, red=%zuB)",
+                             via, hdr->sequence, sampleRate, channels, payloadBytes, redBytes);
                     }
                 });
             return started ? 1 : 0;

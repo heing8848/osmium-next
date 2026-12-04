@@ -2708,14 +2708,28 @@ namespace
                          plain.size() >= sizeof(proto::AudioFrameHeader))
                 {
                     const auto* hdr = reinterpret_cast<const proto::AudioFrameHeader*>(plain.data());
-                    if (plain.size() >= sizeof(proto::AudioFrameHeader) + hdr->payloadBytes)
+                    const size_t primaryEnd = sizeof(proto::AudioFrameHeader) + hdr->payloadBytes;
+                    if (plain.size() >= primaryEnd)
                     {
+                        const uint8_t* redPtr = nullptr;
+                        int redLen = 0;
+                        if ((hdr->hdr.flags & proto::kAudioFlagHasPrevRedundant) != 0 &&
+                            hdr->redundantBytes > 0 &&
+                            plain.size() >= primaryEnd + hdr->redundantBytes)
+                        {
+                            redPtr = plain.data() + primaryEnd;
+                            redLen = hdr->redundantBytes;
+                        }
                         ctx->audio.PushClientMicOpus(
                             plain.data() + sizeof(proto::AudioFrameHeader),
                             hdr->payloadBytes,
                             hdr->sampleRate,
                             hdr->channels,
-                            hdr->sampleCount);
+                            hdr->sampleCount,
+                            hdr->sequence,
+                            hdr->hdr.flags,
+                            redPtr,
+                            redLen);
                     }
                 }
                 else
@@ -2769,14 +2783,28 @@ namespace
             if (type == proto::AppPacketType::ClientMicAudioFrame && plain.size() >= sizeof(proto::AudioFrameHeader))
             {
                 const auto* hdr = reinterpret_cast<const proto::AudioFrameHeader*>(plain.data());
-                if (plain.size() >= sizeof(proto::AudioFrameHeader) + hdr->payloadBytes)
+                const size_t primaryEnd = sizeof(proto::AudioFrameHeader) + hdr->payloadBytes;
+                if (plain.size() >= primaryEnd)
                 {
+                    const uint8_t* redPtr = nullptr;
+                    int redLen = 0;
+                    if ((hdr->hdr.flags & proto::kAudioFlagHasPrevRedundant) != 0 &&
+                        hdr->redundantBytes > 0 &&
+                        plain.size() >= primaryEnd + hdr->redundantBytes)
+                    {
+                        redPtr = plain.data() + primaryEnd;
+                        redLen = hdr->redundantBytes;
+                    }
                     ctx->audio.PushClientMicOpus(
                         plain.data() + sizeof(proto::AudioFrameHeader),
                         hdr->payloadBytes,
                         hdr->sampleRate,
                         hdr->channels,
-                        hdr->sampleCount);
+                        hdr->sampleCount,
+                        hdr->sequence,
+                        hdr->hdr.flags,
+                        redPtr,
+                        redLen);
                 }
             }
             else if (type == proto::AppPacketType::AudioPing && plain.size() >= sizeof(proto::AudioPingPongPayload))
@@ -5896,20 +5924,39 @@ OSMIUM_API void Osmium_ClientSetVirtualAudio(
         {
             ctx->activeMicDeviceId = micId;
             auto loggedFirstMicSend = std::make_shared<std::atomic<bool>>(false);
-            ctx->micCapture.Start(micId, [ctx, loggedFirstMicSend](const uint8_t* opusData, int bytes, int sampleCount)
+            auto prevMicOpus = std::make_shared<std::vector<uint8_t>>();
+            auto isFirstMicFrame = std::make_shared<bool>(true);
+            ctx->micCapture.Start(micId, [ctx, loggedFirstMicSend, prevMicOpus, isFirstMicFrame](
+                const uint8_t* opusData, int bytes, int sampleCount)
             {
                 if (ctx->stopFlag.load(std::memory_order_acquire) || bytes <= 0 || bytes > 1350) return;
                 OsmiumTransport* audioTx = ctx->audioTransport.load(std::memory_order_acquire);
-                std::vector<uint8_t> mpkt(sizeof(proto::AudioFrameHeader) + static_cast<size_t>(bytes));
+                const bool firstFrame = *isFirstMicFrame;
+                *isFirstMicFrame = false;
+
+                const size_t redBytes = (!firstFrame && !prevMicOpus->empty() &&
+                                         (static_cast<size_t>(bytes) + prevMicOpus->size()) <= 1320)
+                                            ? prevMicOpus->size()
+                                            : 0;
+                std::vector<uint8_t> mpkt(sizeof(proto::AudioFrameHeader) + static_cast<size_t>(bytes) + redBytes);
                 auto* hdr = reinterpret_cast<proto::AudioFrameHeader*>(mpkt.data());
                 memset(hdr, 0, sizeof(*hdr));
+                if (firstFrame) hdr->hdr.flags |= proto::kAudioFlagStreamStart;
+                if (redBytes > 0) hdr->hdr.flags |= proto::kAudioFlagHasPrevRedundant;
                 hdr->sequence = ctx->micSeqCounter.fetch_add(1, std::memory_order_relaxed);
                 hdr->captureTimeUs = NowMicros();
                 hdr->sampleRate = 48000;
                 hdr->channels = 2;
                 hdr->sampleCount = static_cast<uint16_t>(sampleCount);
                 hdr->payloadBytes = static_cast<uint16_t>(bytes);
+                hdr->redundantBytes = static_cast<uint16_t>(redBytes);
                 memcpy(mpkt.data() + sizeof(proto::AudioFrameHeader), opusData, static_cast<size_t>(bytes));
+                if (redBytes > 0)
+                {
+                    memcpy(mpkt.data() + sizeof(proto::AudioFrameHeader) + static_cast<size_t>(bytes),
+                           prevMicOpus->data(), redBytes);
+                }
+                prevMicOpus->assign(opusData, opusData + bytes);
 
                 bool sent = false;
                 const char* via = "none";
@@ -5925,8 +5972,8 @@ OSMIUM_API void Osmium_ClientSetVirtualAudio(
                 }
                 if (sent && !loggedFirstMicSend->exchange(true, std::memory_order_relaxed))
                 {
-                    OSM_LOG_INFO("Client sent first ClientMicAudioFrame via %s transport (seq=%u, bytes=%d)",
-                                 via, hdr->sequence, bytes);
+                    OSM_LOG_INFO("Client sent first ClientMicAudioFrame via %s transport (seq=%u, bytes=%d, red=%zu)",
+                                 via, hdr->sequence, bytes, redBytes);
                 }
             });
         }

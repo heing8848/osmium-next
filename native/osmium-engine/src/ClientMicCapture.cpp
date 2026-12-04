@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cwctype>
 
 #ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
 #define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000
@@ -192,6 +193,48 @@ namespace osmium
 
         auto pickRealPhysicalMic = [&]() -> ComPtr<IMMDevice>
         {
+            auto readFriendlyName = [](IMMDevice* dev) -> std::wstring
+            {
+                if (!dev) return {};
+                ComPtr<IPropertyStore> ps;
+                if (FAILED(dev->OpenPropertyStore(STGM_READ, &ps)) || !ps) return {};
+                PROPVARIANT pv{};
+                PropVariantInit(&pv);
+                std::wstring out;
+                if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal)
+                {
+                    out = pv.pwszVal;
+                }
+                PropVariantClear(&pv);
+                return out;
+            };
+            auto containsInsensitive = [](const std::wstring& hay, const wchar_t* needle) -> bool
+            {
+                if (!needle || !*needle) return false;
+                std::wstring h = hay;
+                std::wstring n = needle;
+                for (auto& c : h) c = static_cast<wchar_t>(towlower(c));
+                for (auto& c : n) c = static_cast<wchar_t>(towlower(c));
+                return h.find(n) != std::wstring::npos;
+            };
+            auto isOsmiumVirtualMic = [&](IMMDevice* dev) -> bool
+            {
+                return containsInsensitive(readFriendlyName(dev), L"osmium virtual");
+            };
+            auto isLoopbackOrRemoteVirtualMic = [&](IMMDevice* dev) -> bool
+            {
+                const std::wstring name = readFriendlyName(dev);
+                return containsInsensitive(name, L"osmium virtual") ||
+                       containsInsensitive(name, L"stereo mix") ||
+                       containsInsensitive(name, L"立体声混音") ||
+                       containsInsensitive(name, L"what u hear") ||
+                       containsInsensitive(name, L"您听到的声音") ||
+                       containsInsensitive(name, L"uu远程") ||
+                       containsInsensitive(name, L"todesk") ||
+                       containsInsensitive(name, L"parsec virtual") ||
+                       containsInsensitive(name, L"steam streaming");
+            };
+
             ComPtr<IMMDevice> chosen;
             if (!deviceIdUtf8.empty())
             {
@@ -199,34 +242,21 @@ namespace osmium
                 if (SUCCEEDED(en->GetDevice(wid.c_str(), &chosen)) && chosen)
                 {
                     DWORD state = 0;
-                    if (SUCCEEDED(chosen->GetState(&state)) && state == DEVICE_STATE_ACTIVE)
+                    if (SUCCEEDED(chosen->GetState(&state)) && state == DEVICE_STATE_ACTIVE &&
+                        !isOsmiumVirtualMic(chosen.Get()))
                     {
                         return chosen;
                     }
                 }
                 chosen.Reset();
             }
-            auto isOsmiumVirtualMic = [](IMMDevice* dev) -> bool
-            {
-                if (!dev) return false;
-                ComPtr<IPropertyStore> ps;
-                if (FAILED(dev->OpenPropertyStore(STGM_READ, &ps)) || !ps) return false;
-                PROPVARIANT pv{};
-                PropVariantInit(&pv);
-                bool virt = false;
-                if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal)
-                {
-                    virt = (wcsstr(pv.pwszVal, L"Osmium Virtual") != nullptr);
-                }
-                PropVariantClear(&pv);
-                return virt;
-            };
             if (SUCCEEDED(en->GetDefaultAudioEndpoint(eCapture, eConsole, &chosen)) && chosen)
             {
-                if (!isOsmiumVirtualMic(chosen.Get())) return chosen;
+                if (!isLoopbackOrRemoteVirtualMic(chosen.Get())) return chosen;
                 chosen.Reset();
             }
-            // Fallback: pick first non-Osmium active capture endpoint (prevents bidirectional feedback loop)
+            // Fallback: prefer first active physical mic (avoiding loopback mixers and virtual remote mics)
+            ComPtr<IMMDevice> secondaryFallback;
             ComPtr<IMMDeviceCollection> col;
             if (SUCCEEDED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col)) && col)
             {
@@ -237,11 +267,18 @@ namespace osmium
                     ComPtr<IMMDevice> cand;
                     if (SUCCEEDED(col->Item(i, &cand)) && cand && !isOsmiumVirtualMic(cand.Get()))
                     {
-                        return cand;
+                        if (!isLoopbackOrRemoteVirtualMic(cand.Get()))
+                        {
+                            return cand;
+                        }
+                        if (!secondaryFallback)
+                        {
+                            secondaryFallback = cand;
+                        }
                     }
                 }
             }
-            return nullptr;
+            return secondaryFallback;
         };
 
         auto getDeviceFriendlyName = [](IMMDevice* dev) -> std::string
@@ -473,9 +510,10 @@ namespace osmium
             return;
         }
         opus_encoder_ctl(opus, OPUS_SET_BITRATE(64000));
-        opus_encoder_ctl(opus, OPUS_SET_COMPLEXITY(5));
+        opus_encoder_ctl(opus, OPUS_SET_COMPLEXITY(6));
+        opus_encoder_ctl(opus, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
         opus_encoder_ctl(opus, OPUS_SET_INBAND_FEC(1));
-        opus_encoder_ctl(opus, OPUS_SET_PACKET_LOSS_PERC(5));
+        opus_encoder_ctl(opus, OPUS_SET_PACKET_LOSS_PERC(10));
         opus_encoder_ctl(opus, OPUS_SET_DTX(0));
 
         bool loggedInitialUnavail = false;

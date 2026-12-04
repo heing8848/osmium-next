@@ -47,7 +47,16 @@ namespace osmium
         void SetRedundancyEnabled(bool enabled) { m_RedundancyEnabled.store(enabled, std::memory_order_release); }
         void SetExpectedLossPerc(int perc);
 
-        void PushClientMicOpus(const uint8_t* opusData, int len, int sampleRate, int channels, int sampleCount);
+        void PushClientMicOpus(
+            const uint8_t* opusData,
+            int len,
+            int sampleRate,
+            int channels,
+            int sampleCount,
+            uint32_t sequence = 0,
+            uint8_t flags = 0,
+            const uint8_t* redundantData = nullptr,
+            int redundantBytes = 0);
 
     private:
         void CaptureThreadProc();
@@ -70,9 +79,17 @@ namespace osmium
         OpusDecoder* m_MicOpus = nullptr;
         int m_MicSampleRate = 48000;
         int m_MicChannels = 2;
+        bool m_HasMicExpectedSeq = false;
+        uint32_t m_MicExpectedSeq = 0;
+        uint64_t m_LastMicPktMs = 0;
+        uint64_t m_MicRecoveredRedundant = 0;
+        uint64_t m_MicRecoveredFec = 0;
+        uint64_t m_MicConcealedPlc = 0;
+        uint64_t m_MicDroppedLate = 0;
         std::vector<int16_t> m_MicPcmBuf;
         std::atomic<bool> m_LoggedFirstMicPkt{false};
         std::atomic<bool> m_LoggedFirstMicNonSilent{false};
         std::atomic<bool> m_LoggedMicDrop{false};
+        std::atomic<bool> m_LoggedFirstMicRecovery{false};
     };
 }

@@ -302,6 +302,10 @@ namespace osmium
                 std::lock_guard<std::mutex> lock(m_Mutex);
                 m_Head = m_Tail = m_Count = 0;
                 m_Primed = false;
+                m_EmptyStreak = 0;
+                m_NeedFadeIn = true;
+                m_LastL = 0;
+                m_LastR = 0;
             }
 
             size_t AvailableBytes()
@@ -340,22 +344,44 @@ namespace osmium
                 m_Count += len;
             }
 
-            // Jitter-buffered read for virtual mic: waits for primeBytes before starting playback
-            // so network jitter does not produce hard-zero clicks; tolerates brief 1-3ms jitter spikes
-            // without forcing a full 36ms re-prime silence gap that breaks voice keyboards/ASR.
+            // Jitter-buffered read for virtual mic: waits for primeBytes (40ms = 2 Opus frames) before
+            // starting playback so WAN packet jitter never causes hard-zero clicks; applies 5ms linear
+            // fade-out on underrun and 5ms fade-in on recovery so ASR/voice input never sees harsh pops.
             size_t ReadPrimed(uint8_t* outData, size_t len, size_t primeBytes)
             {
                 if (!outData || len == 0) return 0;
                 std::lock_guard<std::mutex> lock(m_Mutex);
+                auto applyFade = [](uint8_t* pcmBytes, size_t byteLen, bool fadeIn)
+                {
+                    const size_t totalFrames = byteLen / 4; // 48kHz 16-bit stereo = 4 bytes/frame
+                    if (totalFrames < 4) return;
+                    constexpr size_t kMaxFadeFrames = 240; // 5ms @ 48kHz
+                    const size_t n = std::min(totalFrames, kMaxFadeFrames);
+                    auto* s = reinterpret_cast<int16_t*>(pcmBytes);
+                    const size_t startFrame = fadeIn ? 0 : (totalFrames - n);
+                    for (size_t i = 0; i < n; ++i)
+                    {
+                        const float g = fadeIn
+                            ? (static_cast<float>(i + 1) / static_cast<float>(n))
+                            : (static_cast<float>(n - 1 - i) / static_cast<float>(n));
+                        const size_t idx = (startFrame + i) * 2;
+                        s[idx] = static_cast<int16_t>(static_cast<float>(s[idx]) * g);
+                        s[idx + 1] = static_cast<int16_t>(static_cast<float>(s[idx + 1]) * g);
+                    }
+                };
+
                 if (!m_Primed)
                 {
                     if (m_Count < primeBytes)
                     {
                         memset(outData, 0, len);
+                        m_LastL = 0;
+                        m_LastR = 0;
                         return 0;
                     }
                     m_Primed = true;
                     m_EmptyStreak = 0;
+                    m_NeedFadeIn = true;
                 }
                 if (m_Count < len)
                 {
@@ -367,14 +393,39 @@ namespace osmium
                         if (toRead > first) memcpy(outData + first, m_Buf.data(), toRead - first);
                         m_Tail = (m_Tail + toRead) % m_Buf.size();
                         m_Count -= toRead;
+                        if (m_NeedFadeIn)
+                        {
+                            applyFade(outData, toRead, true);
+                            m_NeedFadeIn = false;
+                        }
+                        applyFade(outData, toRead, false);
+                        m_LastL = 0;
+                        m_LastR = 0;
                         m_EmptyStreak = 0;
                     }
                     else
                     {
                         m_EmptyStreak++;
                     }
+                    m_NeedFadeIn = true;
                     memset(outData + toRead, 0, len - toRead);
-                    if (m_EmptyStreak >= 12)
+                    if (toRead == 0 && (m_LastL != 0 || m_LastR != 0) && len >= 4)
+                    {
+                        // Smoothly decay previous URB's boundary sample to zero over ~2ms so an underrun
+                        // right after an exact-multiple URB never creates a hard step click.
+                        const size_t totalFrames = len / 4;
+                        const size_t decayFrames = std::min<size_t>(totalFrames, 96);
+                        auto* s = reinterpret_cast<int16_t*>(outData);
+                        for (size_t i = 0; i < decayFrames; ++i)
+                        {
+                            const float g = static_cast<float>(decayFrames - 1 - i) / static_cast<float>(decayFrames);
+                            s[i * 2] = static_cast<int16_t>(static_cast<float>(m_LastL) * g);
+                            s[i * 2 + 1] = static_cast<int16_t>(static_cast<float>(m_LastR) * g);
+                        }
+                        m_LastL = 0;
+                        m_LastR = 0;
+                    }
+                    if (m_EmptyStreak >= 6)
                     {
                         m_Primed = false;
                     }
@@ -386,6 +437,18 @@ namespace osmium
                 if (len > first) memcpy(outData + first, m_Buf.data(), len - first);
                 m_Tail = (m_Tail + len) % m_Buf.size();
                 m_Count -= len;
+                if (m_NeedFadeIn)
+                {
+                    applyFade(outData, len, true);
+                    m_NeedFadeIn = false;
+                }
+                if (len >= 4)
+                {
+                    const auto* s = reinterpret_cast<const int16_t*>(outData);
+                    const size_t lastFrame = (len / 4) - 1;
+                    m_LastL = s[lastFrame * 2];
+                    m_LastR = s[lastFrame * 2 + 1];
+                }
                 return len;
             }
 
@@ -447,6 +510,9 @@ namespace osmium
             size_t m_Count = 0;
             bool m_Primed = false;
             int m_EmptyStreak = 0;
+            bool m_NeedFadeIn = true;
+            int16_t m_LastL = 0;
+            int16_t m_LastR = 0;
         };
     }
 
@@ -810,7 +876,7 @@ namespace osmium
     {
     public:
         Uac1AudioBase(bool isMic, const std::u16string& productName, const char* busId, uint32_t devNum, uint16_t pid)
-            : m_IsMic(isMic), m_BusId(busId), m_DevNum(devNum), m_Pid(pid), m_Ring(48000 * 4 * 200 / 1000)
+            : m_IsMic(isMic), m_BusId(busId), m_DevNum(devNum), m_Pid(pid), m_Ring(48000 * 4 * 240 / 1000)
         {
             m_DeviceDesc = {
                 18, 0x01, 0x10, 0x01,
@@ -880,8 +946,8 @@ namespace osmium
         void PushPcm(const int16_t* samples, size_t frameCount)
         {
             if (!samples || frameCount == 0) return;
-            // Cap mic backlog at 140ms (48000*4*140/1000 = 26880 bytes) so WAN bursts don't drift latency
-            m_Ring.WriteCapped(reinterpret_cast<const uint8_t*>(samples), frameCount * 4, 48000 * 4 * 140 / 1000);
+            // Cap mic backlog at 160ms (48000*4*160/1000 = 30720 bytes) so WAN bursts don't drift latency
+            m_Ring.WriteCapped(reinterpret_cast<const uint8_t*>(samples), frameCount * 4, 48000 * 4 * 160 / 1000);
         }
 
         size_t PopPcm(int16_t* outSamples, size_t maxFrames)
@@ -1211,9 +1277,9 @@ namespace osmium
                             std::vector<uint8_t> inData(totalBytes, 0);
                             if (!muted && totalBytes > 0)
                             {
-                                // Prime with 20ms jitter cushion (~3840 bytes = 1 Opus frame) so mic speech
-                                // starts immediately without hard-zero clicks or multi-frame startup delay.
-                                size_t got = m_Ring.ReadPrimed(inData.data(), inData.size(), 48000 * 4 * 20 / 1000);
+                                // Prime with 50ms WAN jitter cushion (9600 bytes = 2.5 Opus frames) so a dropped
+                                // packet (+20ms redundancy wait) + 25ms WAN jitter never drains the USB ISO ring.
+                                size_t got = m_Ring.ReadPrimed(inData.data(), inData.size(), 48000 * 4 * 50 / 1000);
                                 if (!loggedFirstMicNonZero && got >= 4)
                                 {
                                     int peak = 0;

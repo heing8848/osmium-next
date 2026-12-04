@@ -766,17 +766,34 @@ public sealed partial class RemoteSessionWindow : Window
         UpdateMicToolbarButtonVisual();
     }
 
+    private string GetActiveLocalMicDisplayName()
+    {
+        if (_localMicDevices.Count == 0) return string.Empty;
+        if (!string.IsNullOrWhiteSpace(_selectedLocalMicId))
+        {
+            var matched = _localMicDevices.FirstOrDefault(m => m.Id == _selectedLocalMicId);
+            if (!string.IsNullOrWhiteSpace(matched.Name)) return matched.Name;
+        }
+        var defMic = _localMicDevices.FirstOrDefault(m => m.IsDefault != 0);
+        if (!string.IsNullOrWhiteSpace(defMic.Name)) return defMic.Name;
+        return _localMicDevices[0].Name ?? string.Empty;
+    }
+
     private void UpdateMicToolbarButtonVisual()
     {
         if (MicToolbarButton == null) return;
         if (_virtualMicEnabled)
         {
+            string micName = GetActiveLocalMicDisplayName();
+            string tip = string.IsNullOrWhiteSpace(micName)
+                ? "麦克风透传已开启（本机 → 被控端）· 点击关闭"
+                : $"麦克风透传已开启（{micName} → 被控端）· 点击关闭";
             MicToolbarButton.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xDC, 0x05, 0x96, 0x69));
             MicToolbarButton.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
             MicToolbarIcon.Glyph = "\uE720";
             MicToolbarBtnText.Text = "麦克风已开";
             MicActiveDot.Visibility = Visibility.Visible;
-            ToolTipService.SetToolTip(MicToolbarButton, "麦克风透传已开启（本机 → 被控端）· 点击关闭");
+            ToolTipService.SetToolTip(MicToolbarButton, tip);
         }
         else
         {

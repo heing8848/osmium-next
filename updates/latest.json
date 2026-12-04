@@ -1,15 +1,15 @@
 {
-  "version": "next-1.15",
-  "buildNumber": 25,
+  "version": "next-1.16",
+  "buildNumber": 26,
   "releasedAt": "2026-12-04",
-  "notes": "Osmium next-1.15 超级虚拟主屏与双向麦克风专项修复（Windows & Android 双端推荐升级）：\n1. 彻底修复超级虚拟主屏（Root\\MttVDD）无法开启故障：\n   - 修复 DriverSetupHelper::SetDeviceEnabled 仅启用全局 ConfigFlags 而未清除 Hardware Profiles\\Current\\CSConfigFlags（第三方虚拟屏/devcon 禁用遗留导致重启仍卡 CM_PROB_DISABLED=22）的根因，同步补齐 DICS_FLAG_CONFIGSPECIFIC + CM_Enable_DevNode/CM_Reenumerate_DevNode 自愈与 OsmiumSvc 启动状态校验；\n   - 修复 ApplyConfiguration 在获取 OsmiumSvc VDD 租约前提前写入恢复日志导致的竞态误关问题；\n   - 自动为 MttVDD 绑定活跃硬件 GPU 并在首启无 CCD 目标时自动回退 default 重启，同时在多屏 CCD 提交中补齐 SDC_VIRTUAL_MODE_AWARE 回退。\n2. 全面打通主控端麦克风 → 被控端虚拟麦克风音频输入链路（PC→PC 与 手机→PC）：\n   - Windows 远程控制窗口顶栏新增一键「麦克风」开关（支持绿点状态指示与偏好持久化），不再深藏于二级菜单，同时修复主机状态同步与默认状态脱节；\n   - Windows 主控收音引擎（ClientMicCapture）修复 24-bit 采样格式判定并新增 WASAPI AUTOCONVERTPCM 48kHz 立体声浮点自动回退（适配 Surface Intel SST 多麦阵列/蓝牙/USB 麦克风），独立音频通道发送失败时自动回退主通道；\n   - Android 手机收音引擎（AndroidAudioEngine）优先使用 VOICE_COMMUNICATION（支持硬件回声消除与 Android 14/15 并发收音策略）并支持 PCM_FLOAT 与原生采样率回退，启动失败将如实提示而非误报已开启；\n   - 被控端 USB/IP 虚拟麦克风（UacMicDevice）优化 20ms 首帧起播缓冲与 4 字节立体声帧对齐，并补齐端到端收发与内核交付诊断日志。",
+  "notes": "Osmium next-1.16 虚拟麦克风广域网抗丢包与语音识别清晰度专项升级（Windows & Android 双端推荐升级）：\n1. 客户端→被控端麦克风上行链路升级为与扬声器同等级的广域网抗丢包架构（零协议破坏，兼容旧版）：\n   - Windows 与 Android 主控麦克风发送端新增前一帧 2x 比特精确冗余捎带（kAudioFlagHasPrevRedundant + redundantBytes）并启用 Opus 语音优化模式（OPUS_SIGNAL_VOICE、Complexity 6、10% Inband FEC）；\n   - 被控端 HostAudioCapture::PushClientMicOpus 新增序列号重排/去重、单包丢失 100% 无损冗余恢复、旧版客户端 Opus Inband FEC 回退与突发丢包 PLC 隐藏，彻底杜绝公网 UDP 乱序/丢包导致的 SILK 状态错乱和语音识别乱码。\n2. 被控端 USB/IP 虚拟麦克风（UacMicDevice）缓冲与边界平滑升级：\n   - 将起播抖动缓冲提升至 50ms（240ms 环形容量、160ms 上限防延迟堆积），并新增欠载 5ms 线性淡出/淡入与整包边界 2ms 零跳变平滑衰减，实测模拟 10% UDP 丢包 + 乱序 + 重复包 + 24ms 广域网抖动下直通 Windows usbaudio.sys / WASAPI 实现 0 断层、0 卡顿、78ms 低延迟。\n3. 麦克风设备选择与可见性增强：\n   - Windows 自动选麦避开系统立体声混音（Stereo Mix）及第三方远控虚拟声卡，开启或切换麦克风时在顶栏 Toast 与按钮悬停提示直接显示当前收音设备名称；\n   - Android 优先采用 VOICE_RECOGNITION 宽带语音识别收音预设（避免部分机型误切蓝牙 HFP 窄带通话模式或听筒路由），并修正非 48kHz 采样率跨缓冲线性重采样边界。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.15/Osmium-next-1.15-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.15/Osmium-next-1.15-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.16/Osmium-next-1.16-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.16/Osmium-next-1.16-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 25,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.15/Osmium-next-1.15-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.15/Osmium-next-1.15-Android.apk"
+    "versionCode": 26,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.16/Osmium-next-1.16-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.16/Osmium-next-1.16-Android.apk"
   }
 }

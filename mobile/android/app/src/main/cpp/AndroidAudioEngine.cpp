@@ -1260,9 +1260,10 @@ namespace osmium::mobile
             return false;
         }
         opus_encoder_ctl(m_Encoder, OPUS_SET_BITRATE(64000));
-        opus_encoder_ctl(m_Encoder, OPUS_SET_COMPLEXITY(5));
+        opus_encoder_ctl(m_Encoder, OPUS_SET_COMPLEXITY(6));
+        opus_encoder_ctl(m_Encoder, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
         opus_encoder_ctl(m_Encoder, OPUS_SET_INBAND_FEC(1));
-        opus_encoder_ctl(m_Encoder, OPUS_SET_PACKET_LOSS_PERC(5));
+        opus_encoder_ctl(m_Encoder, OPUS_SET_PACKET_LOSS_PERC(10));
         // Keep continuous 20ms VoIP frames flowing (DTX=0) so the host's synchronous USB UAC1
         // microphone ring never starves on 1-byte comfort-noise DTX packets.
         opus_encoder_ctl(m_Encoder, OPUS_SET_DTX(0));
@@ -1330,17 +1331,20 @@ namespace osmium::mobile
             return true;
         };
 
-        // Prefer VOICE_COMMUNICATION (7) for simultaneous remote speaker playback + mic capture
-        // (enables device AEC and passes Android 14/15 OEM concurrent-audio policy), with broad
-        // fallback across GENERIC, VOICE_RECOGNITION, native HAL rate/channels, and PCM_FLOAT.
+        // Prefer VOICE_RECOGNITION (6) first: wideband speech-to-text/ASR-clean capture that avoids
+        // forcing Bluetooth HFP narrowband call-mode or earpiece playback routing on OEM Android ROMs.
+        // Fall back broadly across GENERIC, VOICE_COMMUNICATION, native HAL rate/channels, and PCM_FLOAT.
         constexpr int32_t kPresetVoiceComm = 7; // AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION
-        if (!tryOpenMic(kPresetVoiceComm, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, AAUDIO_FORMAT_PCM_I16, true) &&
-            !tryOpenMic(kPresetVoiceComm, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, true) &&
-            !tryOpenMic(kPresetVoiceComm, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_FLOAT, false) &&
+        if (!tryOpenMic(AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, AAUDIO_FORMAT_PCM_I16, true) &&
+            !tryOpenMic(AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, true) &&
+            !tryOpenMic(AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, false) &&
+            !tryOpenMic(AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_FLOAT, false) &&
             !tryOpenMic(AAUDIO_INPUT_PRESET_GENERIC, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, AAUDIO_FORMAT_PCM_I16, true) &&
             !tryOpenMic(AAUDIO_INPUT_PRESET_GENERIC, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, false) &&
             !tryOpenMic(AAUDIO_INPUT_PRESET_GENERIC, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_FLOAT, false) &&
-            !tryOpenMic(AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, false) &&
+            !tryOpenMic(kPresetVoiceComm, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, AAUDIO_FORMAT_PCM_I16, true) &&
+            !tryOpenMic(kPresetVoiceComm, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, false) &&
+            !tryOpenMic(kPresetVoiceComm, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_FLOAT, false) &&
             !tryOpenMic(0, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, false) &&
             !tryOpenMic(0, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_FLOAT, false))
         {
@@ -1474,7 +1478,8 @@ namespace osmium::mobile
         {
             const double step = static_cast<double>(rate) / static_cast<double>(kMicSampleRate);
             double pos = self->m_MicResamplePhase;
-            while (pos < static_cast<double>(numFrames))
+            if (pos < -1.0) pos = 0.0;
+            while (pos < static_cast<double>(numFrames - 1))
             {
                 const int32_t i0 = static_cast<int32_t>(std::floor(pos));
                 const int32_t i1 = std::min(i0 + 1, numFrames - 1);

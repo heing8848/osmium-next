@@ -1010,8 +1010,6 @@ public sealed partial class RemoteSessionWindow : Window
         {
             _isUpdatingUi = prevUp;
         }
-        UpdateMicToolbarButtonVisual();
-
         bool missingLocalMic = false;
         if (_virtualMicEnabled)
         {
@@ -1022,6 +1020,7 @@ public sealed partial class RemoteSessionWindow : Window
                 ShowTopToast("未检测到本机麦克风，已开启远端虚拟麦克风（插入麦克风后自动收音）");
             }
         }
+        UpdateMicToolbarButtonVisual();
 
         App.Engine.SettingsService.Settings.MuteHostSpeakers = _virtualSpeakerEnabled;
         App.Engine.SettingsService.Settings.EnableVirtualMic = _virtualMicEnabled;
@@ -1035,7 +1034,11 @@ public sealed partial class RemoteSessionWindow : Window
 
         if (showMicToast && !missingLocalMic)
         {
-            ShowTopToast(_virtualMicEnabled ? "麦克风透传已开启（本机 → 被控端）" : "麦克风透传已关闭");
+            string micName = GetActiveLocalMicDisplayName();
+            string openMsg = string.IsNullOrWhiteSpace(micName)
+                ? "麦克风透传已开启（本机 → 被控端）"
+                : $"麦克风透传已开启（{micName} → 被控端）";
+            ShowTopToast(_virtualMicEnabled ? openMsg : "麦克风透传已关闭");
         }
     }
 
@@ -1047,6 +1050,7 @@ public sealed partial class RemoteSessionWindow : Window
             _selectedLocalMicId = id;
             App.Engine.SettingsService.Settings.PreferredLocalMicDeviceId = id;
             App.Engine.SettingsService.SaveSettings();
+            UpdateMicToolbarButtonVisual();
 
             if (_virtualMicEnabled && _clientHandle != IntPtr.Zero)
             {
@@ -1055,6 +1059,11 @@ public sealed partial class RemoteSessionWindow : Window
                     _virtualSpeakerEnabled ? 1 : 0,
                     1,
                     id);
+                string micName = GetActiveLocalMicDisplayName();
+                if (!string.IsNullOrWhiteSpace(micName))
+                {
+                    ShowTopToast($"已切换麦克风输入：{micName}");
+                }
             }
         }
     }

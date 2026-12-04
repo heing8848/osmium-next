@@ -101,14 +101,30 @@ namespace osmium
             opus_decoder_destroy(m_MicOpus);
             m_MicOpus = nullptr;
         }
+        m_HasMicExpectedSeq = false;
+        m_MicExpectedSeq = 0;
+        m_LastMicPktMs = 0;
+        m_MicRecoveredRedundant = 0;
+        m_MicRecoveredFec = 0;
+        m_MicConcealedPlc = 0;
+        m_MicDroppedLate = 0;
         m_MicPcmBuf.clear();
         m_LoggedFirstMicPkt.store(false, std::memory_order_relaxed);
         m_LoggedFirstMicNonSilent.store(false, std::memory_order_relaxed);
         m_LoggedMicDrop.store(false, std::memory_order_relaxed);
+        m_LoggedFirstMicRecovery.store(false, std::memory_order_relaxed);
     }
 
-    void HostAudioCapture::PushClientMicOpus(const uint8_t* opusData, int len, int sampleRate, int channels,
-                                             int sampleCount)
+    void HostAudioCapture::PushClientMicOpus(
+        const uint8_t* opusData,
+        int len,
+        int sampleRate,
+        int channels,
+        int sampleCount,
+        uint32_t sequence,
+        uint8_t flags,
+        const uint8_t* redundantData,
+        int redundantBytes)
     {
         if (!opusData || len <= 0)
         {
@@ -125,7 +141,9 @@ namespace osmium
         }
 
         std::lock_guard<std::mutex> lock(m_MicDecMutex);
-        if (!m_MicOpus || sampleRate != m_MicSampleRate || channels != m_MicChannels)
+        const int normRate = (sampleRate > 0) ? sampleRate : 48000;
+        const int normCh = (channels == 1) ? 1 : 2;
+        if (!m_MicOpus || normRate != m_MicSampleRate || normCh != m_MicChannels)
         {
             if (m_MicOpus)
             {
@@ -133,61 +151,162 @@ namespace osmium
                 m_MicOpus = nullptr;
             }
             int err = OPUS_OK;
-            m_MicOpus = opus_decoder_create(sampleRate > 0 ? sampleRate : 48000,
-                                            channels == 1 ? 1 : 2, &err);
+            m_MicOpus = opus_decoder_create(normRate, normCh, &err);
             if (!m_MicOpus || err != OPUS_OK)
             {
                 OSM_LOG_WARN("HostAudioCapture opus_decoder_create(mic, %dHz, %dch) failed: %d",
-                             sampleRate, channels, err);
+                             normRate, normCh, err);
                 m_MicOpus = nullptr;
                 return;
             }
-            m_MicSampleRate = sampleRate > 0 ? sampleRate : 48000;
-            m_MicChannels = (channels == 1 ? 1 : 2);
+            m_MicSampleRate = normRate;
+            m_MicChannels = normCh;
+            m_HasMicExpectedSeq = false;
         }
 
-        int maxSamples = std::max(sampleCount, 1920);
+        const int frameSamples = (sampleCount > 0 && sampleCount <= 2880) ? sampleCount : 960;
+        const int maxSamples = std::max(frameSamples, 1920);
         if (static_cast<int>(m_MicPcmBuf.size()) < maxSamples * 2)
         {
             m_MicPcmBuf.resize(static_cast<size_t>(maxSamples) * 2);
         }
 
+        auto emitDecoded = [&](int decoded)
+        {
+            if (decoded <= 0) return;
+            if (m_MicChannels == 1)
+            {
+                for (int i = decoded - 1; i >= 0; --i)
+                {
+                    int16_t s = m_MicPcmBuf[static_cast<size_t>(i)];
+                    m_MicPcmBuf[static_cast<size_t>(i) * 2] = s;
+                    m_MicPcmBuf[static_cast<size_t>(i) * 2 + 1] = s;
+                }
+            }
+
+            if (!m_LoggedFirstMicPkt.load(std::memory_order_relaxed) ||
+                !m_LoggedFirstMicNonSilent.load(std::memory_order_relaxed))
+            {
+                int peak = 0;
+                for (int i = 0; i < decoded * 2; ++i)
+                {
+                    int v = std::abs(static_cast<int>(m_MicPcmBuf[static_cast<size_t>(i)]));
+                    if (v > peak) peak = v;
+                }
+                if (!m_LoggedFirstMicPkt.exchange(true, std::memory_order_relaxed))
+                {
+                    OSM_LOG_INFO("HostAudioCapture received first client mic Opus frame (seq=%u, %d Hz, %d ch, %d samples, peak=%d, micActive=%d, hasRed=%d)",
+                                 sequence, m_MicSampleRate, m_MicChannels, decoded, peak,
+                                 m_VirtualDevices->IsVirtualMicActive() ? 1 : 0,
+                                 (redundantData && redundantBytes > 0) ? 1 : 0);
+                }
+                if (peak > 16 && !m_LoggedFirstMicNonSilent.exchange(true, std::memory_order_relaxed))
+                {
+                    OSM_LOG_INFO("HostAudioCapture decoded first non-silent client mic frame (peak=%d, %d Hz, %d ch)",
+                                 peak, m_MicSampleRate, m_MicChannels);
+                }
+            }
+
+            m_VirtualDevices->PushMicPcm48kStereo(m_MicPcmBuf.data(), static_cast<size_t>(decoded));
+        };
+
+        const uint64_t nowMs = NowMillis();
+        const bool isStreamStart = (flags & proto::kAudioFlagStreamStart) != 0;
+        const bool hasRedundant = ((flags & proto::kAudioFlagHasPrevRedundant) != 0) &&
+                                  redundantData != nullptr && redundantBytes > 0 && redundantBytes <= 1350;
+        const bool idleGap = (m_LastMicPktMs > 0) && (nowMs >= m_LastMicPktMs + 800ULL);
+        m_LastMicPktMs = nowMs;
+
+        if (!m_HasMicExpectedSeq || isStreamStart || idleGap)
+        {
+            m_HasMicExpectedSeq = true;
+            m_MicExpectedSeq = sequence;
+        }
+
+        const int32_t diff = static_cast<int32_t>(sequence - m_MicExpectedSeq);
+        if (diff < 0)
+        {
+            // Out-of-order / duplicate packet: if far behind (>32 frames), assume sender restarted seq.
+            if (diff < -32)
+            {
+                m_MicExpectedSeq = sequence;
+            }
+            else
+            {
+                m_MicDroppedLate++;
+                return;
+            }
+        }
+        else if (diff > 0)
+        {
+            if (diff <= 4)
+            {
+                // Conceal intermediate missing frames (seq - diff .. seq - 2) with Opus PLC
+                for (int32_t m = 0; m < diff - 1; ++m)
+                {
+                    int plcDecoded = opus_decode(m_MicOpus, nullptr, 0, m_MicPcmBuf.data(), frameSamples, 0);
+                    emitDecoded(plcDecoded);
+                    m_MicConcealedPlc++;
+                }
+
+                // Recover the immediately preceding missing frame (seq - 1):
+                // prefer bit-exact piggybacked redundant frame, else Opus Inband FEC.
+                int recDecoded = 0;
+                if (hasRedundant)
+                {
+                    recDecoded = opus_decode(m_MicOpus, redundantData, redundantBytes, m_MicPcmBuf.data(), maxSamples, 0);
+                    if (recDecoded > 0) m_MicRecoveredRedundant++;
+                }
+                else
+                {
+                    recDecoded = opus_decode(m_MicOpus, opusData, len, m_MicPcmBuf.data(), frameSamples, 1);
+                    if (recDecoded > 0) m_MicRecoveredFec++;
+                }
+                if (recDecoded > 0)
+                {
+                    emitDecoded(recDecoded);
+                    if (!m_LoggedFirstMicRecovery.exchange(true, std::memory_order_relaxed))
+                    {
+                        OSM_LOG_INFO("HostAudioCapture recovered missing client mic frame (gap=%d, mode=%s, seq=%u)",
+                                     diff, hasRedundant ? "prev-redundant" : "opus-fec", sequence);
+                    }
+                }
+                else
+                {
+                    int plcDecoded = opus_decode(m_MicOpus, nullptr, 0, m_MicPcmBuf.data(), frameSamples, 0);
+                    emitDecoded(plcDecoded);
+                    m_MicConcealedPlc++;
+                }
+            }
+            else if (diff > 24)
+            {
+                // Large sequence jump (e.g. sender restarted): resync cleanly without long synthetic PLC.
+                m_MicExpectedSeq = sequence;
+            }
+            else
+            {
+                // Moderate burst gap (5..24 frames): conceal up to 2 frames + recover seq-1 if redundant available.
+                for (int m = 0; m < 2; ++m)
+                {
+                    int plcDecoded = opus_decode(m_MicOpus, nullptr, 0, m_MicPcmBuf.data(), frameSamples, 0);
+                    emitDecoded(plcDecoded);
+                    m_MicConcealedPlc++;
+                }
+                if (hasRedundant)
+                {
+                    int recDecoded = opus_decode(m_MicOpus, redundantData, redundantBytes, m_MicPcmBuf.data(), maxSamples, 0);
+                    if (recDecoded > 0)
+                    {
+                        emitDecoded(recDecoded);
+                        m_MicRecoveredRedundant++;
+                    }
+                }
+            }
+        }
+
         int decoded = opus_decode(m_MicOpus, opusData, len, m_MicPcmBuf.data(), maxSamples, 0);
-        if (decoded <= 0) return;
-
-        if (m_MicChannels == 1)
-        {
-            for (int i = decoded - 1; i >= 0; --i)
-            {
-                int16_t s = m_MicPcmBuf[static_cast<size_t>(i)];
-                m_MicPcmBuf[static_cast<size_t>(i) * 2] = s;
-                m_MicPcmBuf[static_cast<size_t>(i) * 2 + 1] = s;
-            }
-        }
-
-        if (!m_LoggedFirstMicPkt.load(std::memory_order_relaxed) ||
-            !m_LoggedFirstMicNonSilent.load(std::memory_order_relaxed))
-        {
-            int peak = 0;
-            for (int i = 0; i < decoded * 2; ++i)
-            {
-                int v = std::abs(static_cast<int>(m_MicPcmBuf[static_cast<size_t>(i)]));
-                if (v > peak) peak = v;
-            }
-            if (!m_LoggedFirstMicPkt.exchange(true, std::memory_order_relaxed))
-            {
-                OSM_LOG_INFO("HostAudioCapture received first client mic Opus frame (%d Hz, %d ch, %d samples, peak=%d, micActive=%d)",
-                             m_MicSampleRate, m_MicChannels, decoded, peak,
-                             m_VirtualDevices->IsVirtualMicActive() ? 1 : 0);
-            }
-            if (peak > 16 && !m_LoggedFirstMicNonSilent.exchange(true, std::memory_order_relaxed))
-            {
-                OSM_LOG_INFO("HostAudioCapture decoded first non-silent client mic frame (peak=%d, %d Hz, %d ch)",
-                             peak, m_MicSampleRate, m_MicChannels);
-            }
-        }
-
-        m_VirtualDevices->PushMicPcm48kStereo(m_MicPcmBuf.data(), static_cast<size_t>(decoded));
+        emitDecoded(decoded);
+        m_MicExpectedSeq = sequence + 1;
     }
 
     void HostAudioCapture::CaptureThreadProc()
