@@ -763,6 +763,30 @@ public sealed partial class RemoteSessionWindow : Window
             FileTransferToolbarButton.Background = SessionMenuButton.Background;
             FileTransferToolbarButton.Foreground = SessionMenuButton.Foreground;
         }
+        UpdateMicToolbarButtonVisual();
+    }
+
+    private void UpdateMicToolbarButtonVisual()
+    {
+        if (MicToolbarButton == null) return;
+        if (_virtualMicEnabled)
+        {
+            MicToolbarButton.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xDC, 0x05, 0x96, 0x69));
+            MicToolbarButton.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF));
+            MicToolbarIcon.Glyph = "\uE720";
+            MicToolbarBtnText.Text = "麦克风已开";
+            MicActiveDot.Visibility = Visibility.Visible;
+            ToolTipService.SetToolTip(MicToolbarButton, "麦克风透传已开启（本机 → 被控端）· 点击关闭");
+        }
+        else
+        {
+            MicToolbarButton.Background = SessionMenuButton.Background;
+            MicToolbarButton.Foreground = SessionMenuButton.Foreground;
+            MicToolbarIcon.Glyph = "\uE720";
+            MicToolbarBtnText.Text = "麦克风";
+            MicActiveDot.Visibility = Visibility.Collapsed;
+            ToolTipService.SetToolTip(MicToolbarButton, "点击开启麦克风透传（将本机麦克风声音传给被控端）");
+        }
     }
 
     private void UpdateTabSelectionStyles()

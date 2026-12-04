@@ -1669,13 +1669,25 @@ namespace osmium
                         EnsureVddDirectoryAcl();
                         std::lock_guard<std::mutex> pnpLock(vddPnpMutex);
                         vddLeases.AcquireLease(clientPid, clientSid);
-                        bool running = false;
-                        if (DriverSetupHelper::IsDeviceInstalled(L"Root\\MttVDD", &running))
+                        bool wasRunning = false;
+                        bool nowRunning = false;
+                        uint32_t devStatus = 0, devProblem = 0;
+                        if (DriverSetupHelper::GetDeviceStatus(L"Root\\MttVDD", &wasRunning, &devStatus, &devProblem))
                         {
-                            ok = running ? true : DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", true);
+                            if (wasRunning)
+                            {
+                                nowRunning = true;
+                                ok = true;
+                            }
+                            else
+                            {
+                                bool enOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", true);
+                                DriverSetupHelper::GetDeviceStatus(L"Root\\MttVDD", &nowRunning, &devStatus, &devProblem);
+                                ok = enOk && nowRunning;
+                            }
                         }
-                        OSM_LOG_INFO("OsmiumSvc ENABLE_VDD completed (pid=%lu, wasRunning=%d, ok=%d)",
-                                     clientPid, running ? 1 : 0, ok ? 1 : 0);
+                        OSM_LOG_INFO("OsmiumSvc ENABLE_VDD completed (pid=%lu, wasRunning=%d, nowRunning=%d, status=0x%08X, problem=%u, ok=%d)",
+                                     clientPid, wasRunning ? 1 : 0, nowRunning ? 1 : 0, devStatus, devProblem, ok ? 1 : 0);
                     }
                     else if (cmd == "DISABLE_VDD")
                     {
@@ -1711,9 +1723,12 @@ namespace osmium
                         bool disOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", false);
                         Sleep(350);
                         bool enOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", true);
-                        ok = enOk;
-                        OSM_LOG_INFO("OsmiumSvc RESTART_VDD completed (pid=%lu, disable=%d, enable=%d)",
-                                     clientPid, disOk ? 1 : 0, enOk ? 1 : 0);
+                        bool nowRunning = false;
+                        uint32_t devStatus = 0, devProblem = 0;
+                        DriverSetupHelper::GetDeviceStatus(L"Root\\MttVDD", &nowRunning, &devStatus, &devProblem);
+                        ok = enOk && nowRunning;
+                        OSM_LOG_INFO("OsmiumSvc RESTART_VDD completed (pid=%lu, disable=%d, enable=%d, nowRunning=%d, status=0x%08X, problem=%u)",
+                                     clientPid, disOk ? 1 : 0, enOk ? 1 : 0, nowRunning ? 1 : 0, devStatus, devProblem);
                     }
                     else if (cmd == "ENSURE_WEBCLIENT")
                     {

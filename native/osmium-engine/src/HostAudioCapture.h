@@ -72,5 +72,7 @@ namespace osmium
         int m_MicChannels = 2;
         std::vector<int16_t> m_MicPcmBuf;
         std::atomic<bool> m_LoggedFirstMicPkt{false};
+        std::atomic<bool> m_LoggedFirstMicNonSilent{false};
+        std::atomic<bool> m_LoggedMicDrop{false};
     };
 }

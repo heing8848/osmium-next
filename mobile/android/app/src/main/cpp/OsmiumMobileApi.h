@@ -287,7 +287,7 @@ OSMIUM_MOBILE_API void OsmiumMobile_SetVirtualAudio(
     int32_t virtualSpeaker,
     int32_t virtualMic);
 
-OSMIUM_MOBILE_API void OsmiumMobile_SetMicCaptureEnabled(
+OSMIUM_MOBILE_API int32_t OsmiumMobile_SetMicCaptureEnabled(
     void* session,
     int32_t enabled);
 

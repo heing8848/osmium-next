@@ -436,8 +436,8 @@ class NativeBindings {
 
     setMicCaptureEnabled = _lib
         .lookupFunction<
-          Void Function(Pointer<Void>, Int32),
-          void Function(Pointer<Void>, int)
+          Int32 Function(Pointer<Void>, Int32),
+          int Function(Pointer<Void>, int)
         >('OsmiumMobile_SetMicCaptureEnabled');
 
     setTextFocusTracking = _lib
@@ -692,7 +692,7 @@ class NativeBindings {
   late final void Function(Pointer<Void>, int, int) setMouseMode;
   late final void Function(Pointer<Void>, int) setAudioMute;
   late final void Function(Pointer<Void>, int, int) setVirtualAudio;
-  late final void Function(Pointer<Void>, int) setMicCaptureEnabled;
+  late final int Function(Pointer<Void>, int) setMicCaptureEnabled;
   late final void Function(Pointer<Void>, int) setTextFocusTracking;
   late final void Function(Pointer<Void>, int) sendSystemAction;
   late final void Function(Pointer<Void>) requestIdr;

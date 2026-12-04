@@ -879,6 +879,7 @@ public sealed partial class RemoteSessionWindow : Window
 
             if (Environment.TickCount64 - _lastVirtualAudioToggleMs > 10000)
             {
+                bool prevMic = _virtualMicEnabled;
                 bool prevUp = _isUpdatingUi;
                 _isUpdatingUi = true;
                 try
@@ -891,6 +892,15 @@ public sealed partial class RemoteSessionWindow : Window
                 finally
                 {
                     _isUpdatingUi = prevUp;
+                }
+                UpdateMicToolbarButtonVisual();
+                if (prevMic != _virtualMicEnabled && _clientHandle != IntPtr.Zero)
+                {
+                    NativeMethods.Osmium_ClientSetVirtualAudio(
+                        _clientHandle,
+                        _virtualSpeakerEnabled ? 1 : 0,
+                        _virtualMicEnabled ? 1 : 0,
+                        string.IsNullOrWhiteSpace(_selectedLocalMicId) ? null : _selectedLocalMicId);
                 }
             }
 
@@ -937,6 +947,7 @@ public sealed partial class RemoteSessionWindow : Window
                     {
                         _isUpdatingUi = prevUp;
                     }
+                    UpdateMicToolbarButtonVisual();
 
                     if (hadMicEnabled && _clientHandle != IntPtr.Zero)
                     {

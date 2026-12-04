@@ -458,6 +458,12 @@ public sealed class OsmiumSettings
         set;
     } = true;
 
+    public bool EnableVirtualMic
+    {
+        get;
+        set;
+    } = false;
+
     public bool MuteOnFocusLoss
     {
         get;

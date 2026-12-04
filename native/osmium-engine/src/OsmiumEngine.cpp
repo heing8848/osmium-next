@@ -5895,12 +5895,11 @@ OSMIUM_API void Osmium_ClientSetVirtualAudio(
         if (!ctx->micCapture.IsRunning() || ctx->activeMicDeviceId != micId)
         {
             ctx->activeMicDeviceId = micId;
-            ctx->micCapture.Start(micId, [ctx](const uint8_t* opusData, int bytes, int sampleCount)
+            auto loggedFirstMicSend = std::make_shared<std::atomic<bool>>(false);
+            ctx->micCapture.Start(micId, [ctx, loggedFirstMicSend](const uint8_t* opusData, int bytes, int sampleCount)
             {
                 if (ctx->stopFlag.load(std::memory_order_acquire) || bytes <= 0 || bytes > 1350) return;
                 OsmiumTransport* audioTx = ctx->audioTransport.load(std::memory_order_acquire);
-                OsmiumTransport* tx = (audioTx && audioTx->IsConnected()) ? audioTx : ctx->transport;
-                if (!tx || !tx->IsConnected()) return;
                 std::vector<uint8_t> mpkt(sizeof(proto::AudioFrameHeader) + static_cast<size_t>(bytes));
                 auto* hdr = reinterpret_cast<proto::AudioFrameHeader*>(mpkt.data());
                 memset(hdr, 0, sizeof(*hdr));
@@ -5911,7 +5910,24 @@ OSMIUM_API void Osmium_ClientSetVirtualAudio(
                 hdr->sampleCount = static_cast<uint16_t>(sampleCount);
                 hdr->payloadBytes = static_cast<uint16_t>(bytes);
                 memcpy(mpkt.data() + sizeof(proto::AudioFrameHeader), opusData, static_cast<size_t>(bytes));
-                tx->SendEncrypted(proto::AppPacketType::ClientMicAudioFrame, mpkt.data(), mpkt.size());
+
+                bool sent = false;
+                const char* via = "none";
+                if (audioTx && audioTx->IsConnected())
+                {
+                    sent = audioTx->SendEncrypted(proto::AppPacketType::ClientMicAudioFrame, mpkt.data(), mpkt.size());
+                    via = "audio";
+                }
+                if (!sent && ctx->transport && ctx->transport->IsConnected())
+                {
+                    sent = ctx->transport->SendEncrypted(proto::AppPacketType::ClientMicAudioFrame, mpkt.data(), mpkt.size());
+                    via = "main";
+                }
+                if (sent && !loggedFirstMicSend->exchange(true, std::memory_order_relaxed))
+                {
+                    OSM_LOG_INFO("Client sent first ClientMicAudioFrame via %s transport (seq=%u, bytes=%d)",
+                                 via, hdr->sequence, bytes);
+                }
             });
         }
     }

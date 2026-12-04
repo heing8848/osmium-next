@@ -1954,7 +1954,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     MuteOnFocusLoss = s.MuteOnFocusLoss ? 1 : 0,
                     KeepAwake = s.KeepAwake ? 1 : 0,
                     EnableVirtualSpeaker = s.MuteHostSpeakers ? 1 : 0,
-                    EnableVirtualMic = 0,
+                    EnableVirtualMic = (!fileTransferOnly && s.EnableVirtualMic) ? 1 : 0,
                     LocalMicDeviceId = string.IsNullOrWhiteSpace(s.PreferredLocalMicDeviceId)
                         ? null
                         : s.PreferredLocalMicDeviceId,

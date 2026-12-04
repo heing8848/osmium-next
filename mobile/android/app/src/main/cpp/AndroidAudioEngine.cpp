@@ -1271,8 +1271,11 @@ namespace osmium::mobile
         m_MicAccum.clear();
         m_MicAccum.reserve(kMicFrameSamples * 4);
         m_MicReadPos = 0;
+        m_MicLoggedFirstNonSilent.store(false, std::memory_order_relaxed);
 
-        auto tryOpenMic = [&](int32_t inputPreset, aaudio_performance_mode_t perfMode) -> bool
+        int32_t openedPreset = 0;
+        auto tryOpenMic = [&](int32_t inputPreset, aaudio_performance_mode_t perfMode,
+                              aaudio_format_t reqFmt, bool explicitRateCh) -> bool
         {
             AAudioStreamBuilder* builder = nullptr;
             if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder)
@@ -1281,9 +1284,12 @@ namespace osmium::mobile
             }
             AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_INPUT);
             AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
-            AAudioStreamBuilder_setSampleRate(builder, kMicSampleRate);
-            AAudioStreamBuilder_setChannelCount(builder, kMicChannels);
-            AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_I16);
+            if (explicitRateCh)
+            {
+                AAudioStreamBuilder_setSampleRate(builder, kMicSampleRate);
+                AAudioStreamBuilder_setChannelCount(builder, kMicChannels);
+            }
+            AAudioStreamBuilder_setFormat(builder, reqFmt);
             using SetInputPresetFn = void (*)(AAudioStreamBuilder*, int32_t);
             if (inputPreset > 0)
             {
@@ -1300,34 +1306,55 @@ namespace osmium::mobile
             AAudioStreamBuilder_delete(builder);
             if (res != AAUDIO_OK || !m_MicStream)
             {
+                LOGW("AAudio mic open attempt failed (preset=%d, perf=%d, fmt=%d, explicit=%d, res=%d)",
+                     inputPreset, static_cast<int>(perfMode), static_cast<int>(reqFmt),
+                     explicitRateCh ? 1 : 0, static_cast<int>(res));
                 m_MicStream = nullptr;
                 return false;
             }
             m_MicActualRate = AAudioStream_getSampleRate(m_MicStream);
             m_MicActualChannels = AAudioStream_getChannelCount(m_MicStream);
+            m_MicActualFormat = AAudioStream_getFormat(m_MicStream);
             if (m_MicActualRate <= 0) m_MicActualRate = kMicSampleRate;
             if (m_MicActualChannels <= 0) m_MicActualChannels = kMicChannels;
+            if (m_MicActualFormat != AAUDIO_FORMAT_PCM_I16 && m_MicActualFormat != AAUDIO_FORMAT_PCM_FLOAT)
+            {
+                LOGW("AAudio mic returned unsupported sample format %d; closing", static_cast<int>(m_MicActualFormat));
+                AAudioStream_close(m_MicStream);
+                m_MicStream = nullptr;
+                return false;
+            }
             m_MicResamplePhase = 0.0;
             m_MicPrevSample = 0;
+            openedPreset = inputPreset;
             return true;
         };
 
-        // Prefer GENERIC (1) in SHARED mode so Android 10+ concurrent-capture policy does not
-        // silence local IME voice keyboards (VOICE_RECOGNITION claims higher capture priority).
-        if (!tryOpenMic(AAUDIO_INPUT_PRESET_GENERIC, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY) &&
-            !tryOpenMic(AAUDIO_INPUT_PRESET_GENERIC, AAUDIO_PERFORMANCE_MODE_NONE) &&
-            !tryOpenMic(AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, AAUDIO_PERFORMANCE_MODE_NONE) &&
-            !tryOpenMic(0, AAUDIO_PERFORMANCE_MODE_NONE))
+        // Prefer VOICE_COMMUNICATION (7) for simultaneous remote speaker playback + mic capture
+        // (enables device AEC and passes Android 14/15 OEM concurrent-audio policy), with broad
+        // fallback across GENERIC, VOICE_RECOGNITION, native HAL rate/channels, and PCM_FLOAT.
+        constexpr int32_t kPresetVoiceComm = 7; // AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION
+        if (!tryOpenMic(kPresetVoiceComm, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, AAUDIO_FORMAT_PCM_I16, true) &&
+            !tryOpenMic(kPresetVoiceComm, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, true) &&
+            !tryOpenMic(kPresetVoiceComm, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_FLOAT, false) &&
+            !tryOpenMic(AAUDIO_INPUT_PRESET_GENERIC, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, AAUDIO_FORMAT_PCM_I16, true) &&
+            !tryOpenMic(AAUDIO_INPUT_PRESET_GENERIC, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, false) &&
+            !tryOpenMic(AAUDIO_INPUT_PRESET_GENERIC, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_FLOAT, false) &&
+            !tryOpenMic(AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, false) &&
+            !tryOpenMic(0, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_I16, false) &&
+            !tryOpenMic(0, AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_FORMAT_PCM_FLOAT, false))
         {
-            LOGW("AAudio mic stream open failed across all presets");
+            LOGE("AAudio mic stream open failed across all presets and formats");
             opus_encoder_destroy(m_Encoder);
             m_Encoder = nullptr;
             return false;
         }
 
         m_MicRunning.store(true, std::memory_order_release);
-        if (AAudioStream_requestStart(m_MicStream) != AAUDIO_OK)
+        aaudio_result_t startRes = AAudioStream_requestStart(m_MicStream);
+        if (startRes != AAUDIO_OK)
         {
+            LOGE("AAudioStream_requestStart(mic) failed: %d", static_cast<int>(startRes));
             m_MicRunning.store(false, std::memory_order_release);
             AAudioStream_close(m_MicStream);
             m_MicStream = nullptr;
@@ -1336,8 +1363,8 @@ namespace osmium::mobile
             return false;
         }
 
-        LOGI("AAudio mic capture started (actualRate=%d, actualCh=%d, sharing=SHARED)",
-             m_MicActualRate, m_MicActualChannels);
+        LOGI("AAudio mic capture started (preset=%d, actualRate=%d, actualCh=%d, fmt=%d, sharing=SHARED)",
+             openedPreset, m_MicActualRate, m_MicActualChannels, static_cast<int>(m_MicActualFormat));
         return true;
     }
 
@@ -1409,48 +1436,72 @@ namespace osmium::mobile
         if (!self->m_Encoder || !self->m_MicCb || numFrames <= 0)
             return AAUDIO_CALLBACK_RESULT_CONTINUE;
 
-        const auto* in = static_cast<const int16_t*>(audioData);
         const int32_t ch = std::max(1, self->m_MicActualChannels);
         const int32_t rate = std::max(8000, self->m_MicActualRate);
+        const bool isFloat = (self->m_MicActualFormat == AAUDIO_FORMAT_PCM_FLOAT);
+        const auto* inI16 = isFloat ? nullptr : static_cast<const int16_t*>(audioData);
+        const auto* inFlt = isFloat ? static_cast<const float*>(audioData) : nullptr;
 
-        if (ch == 1 && rate == kMicSampleRate)
+        auto readMonoSample = [&](int32_t idx) -> int16_t
         {
-            self->m_MicAccum.insert(self->m_MicAccum.end(), in, in + numFrames);
+            if (idx < 0) return self->m_MicPrevSample;
+            if (isFloat)
+            {
+                float sum = 0.0f;
+                for (int32_t c = 0; c < ch; ++c) sum += inFlt[idx * ch + c];
+                float avg = std::clamp(sum / static_cast<float>(ch), -1.0f, 1.0f);
+                return static_cast<int16_t>(std::lround(avg * 32767.0f));
+            }
+            if (ch == 1) return inI16[idx];
+            int32_t sum = 0;
+            for (int32_t c = 0; c < ch; ++c) sum += inI16[idx * ch + c];
+            return static_cast<int16_t>(sum / ch);
+        };
+
+        const size_t prevAccumSize = self->m_MicAccum.size();
+        if (!isFloat && ch == 1 && rate == kMicSampleRate)
+        {
+            self->m_MicAccum.insert(self->m_MicAccum.end(), inI16, inI16 + numFrames);
         }
         else if (rate == kMicSampleRate)
         {
             for (int32_t i = 0; i < numFrames; ++i)
             {
-                int32_t sum = 0;
-                for (int32_t c = 0; c < ch; ++c) sum += in[i * ch + c];
-                self->m_MicAccum.push_back(static_cast<int16_t>(sum / ch));
+                self->m_MicAccum.push_back(readMonoSample(i));
             }
         }
         else
         {
             const double step = static_cast<double>(rate) / static_cast<double>(kMicSampleRate);
             double pos = self->m_MicResamplePhase;
-            auto getMono = [&](int32_t idx) -> int16_t
-            {
-                if (idx < 0) return self->m_MicPrevSample;
-                if (ch == 1) return in[idx];
-                int32_t sum = 0;
-                for (int32_t c = 0; c < ch; ++c) sum += in[idx * ch + c];
-                return static_cast<int16_t>(sum / ch);
-            };
             while (pos < static_cast<double>(numFrames))
             {
                 const int32_t i0 = static_cast<int32_t>(std::floor(pos));
                 const int32_t i1 = std::min(i0 + 1, numFrames - 1);
                 const double frac = pos - static_cast<double>(i0);
-                const double s0 = static_cast<double>(getMono(i0));
-                const double s1 = static_cast<double>(getMono(i1));
+                const double s0 = static_cast<double>(readMonoSample(i0));
+                const double s1 = static_cast<double>(readMonoSample(i1));
                 const int32_t interp = static_cast<int32_t>(std::lround(s0 + (s1 - s0) * frac));
                 self->m_MicAccum.push_back(static_cast<int16_t>(std::clamp(interp, -32768, 32767)));
                 pos += step;
             }
             self->m_MicResamplePhase = pos - static_cast<double>(numFrames);
-            self->m_MicPrevSample = getMono(numFrames - 1);
+            self->m_MicPrevSample = readMonoSample(numFrames - 1);
+        }
+
+        if (!self->m_MicLoggedFirstNonSilent.load(std::memory_order_relaxed))
+        {
+            int peak = 0;
+            for (size_t i = prevAccumSize; i < self->m_MicAccum.size(); ++i)
+            {
+                int v = std::abs(static_cast<int>(self->m_MicAccum[i]));
+                if (v > peak) peak = v;
+            }
+            if (peak > 16 && !self->m_MicLoggedFirstNonSilent.exchange(true, std::memory_order_relaxed))
+            {
+                LOGI("AAudio mic captured first non-silent audio frame (peak=%d, rate=%d, ch=%d, fmt=%d)",
+                     peak, rate, ch, static_cast<int>(self->m_MicActualFormat));
+            }
         }
 
         while (self->m_MicAccum.size() - self->m_MicReadPos >= kMicFrameSamples)

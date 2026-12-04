@@ -977,23 +977,54 @@ public sealed partial class RemoteSessionWindow : Window
         NativeMethods.Osmium_ClientSetMute(_clientHandle, _remoteAudioMuted ? 1 : 0);
     }
 
+    private void MicToolbarButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_clientHandle == IntPtr.Zero) return;
+        bool nextMic = !_virtualMicEnabled;
+        ApplyVirtualAudioSelection(_virtualSpeakerEnabled, nextMic, showMicToast: true);
+    }
+
     private void VirtualAudioMenuItem_Click(object sender, RoutedEventArgs e)
     {
         if (_isUpdatingUi || _clientHandle == IntPtr.Zero) return;
-        _virtualSpeakerEnabled = VirtualSpeakerMenuItem.IsChecked;
-        _virtualMicEnabled = VirtualMicMenuItem.IsChecked;
+        bool prevMic = _virtualMicEnabled;
+        ApplyVirtualAudioSelection(VirtualSpeakerMenuItem.IsChecked, VirtualMicMenuItem.IsChecked,
+            showMicToast: VirtualMicMenuItem.IsChecked != prevMic);
+    }
+
+    private void ApplyVirtualAudioSelection(bool virtualSpeaker, bool virtualMic, bool showMicToast)
+    {
+        if (_clientHandle == IntPtr.Zero) return;
+        _virtualSpeakerEnabled = virtualSpeaker;
+        _virtualMicEnabled = virtualMic;
         _lastVirtualAudioToggleMs = Environment.TickCount64;
 
-        if (_virtualMicEnabled && _localMicDevices.Count == 0)
+        bool prevUp = _isUpdatingUi;
+        _isUpdatingUi = true;
+        try
+        {
+            VirtualSpeakerMenuItem.IsChecked = _virtualSpeakerEnabled;
+            VirtualMicMenuItem.IsChecked = _virtualMicEnabled;
+        }
+        finally
+        {
+            _isUpdatingUi = prevUp;
+        }
+        UpdateMicToolbarButtonVisual();
+
+        bool missingLocalMic = false;
+        if (_virtualMicEnabled)
         {
             RefreshLocalMicList();
             if (_localMicDevices.Count == 0)
             {
-                ShowTopToast("未检测到本机麦克风，已开启远端虚拟麦克风（插入麦克风后可再次勾选以收音）");
+                missingLocalMic = true;
+                ShowTopToast("未检测到本机麦克风，已开启远端虚拟麦克风（插入麦克风后自动收音）");
             }
         }
 
         App.Engine.SettingsService.Settings.MuteHostSpeakers = _virtualSpeakerEnabled;
+        App.Engine.SettingsService.Settings.EnableVirtualMic = _virtualMicEnabled;
         App.Engine.SettingsService.SaveSettings();
 
         NativeMethods.Osmium_ClientSetVirtualAudio(
@@ -1001,6 +1032,11 @@ public sealed partial class RemoteSessionWindow : Window
             _virtualSpeakerEnabled ? 1 : 0,
             _virtualMicEnabled ? 1 : 0,
             string.IsNullOrWhiteSpace(_selectedLocalMicId) ? null : _selectedLocalMicId);
+
+        if (showMicToast && !missingLocalMic)
+        {
+            ShowTopToast(_virtualMicEnabled ? "麦克风透传已开启（本机 → 被控端）" : "麦克风透传已关闭");
+        }
     }
 
     private void LocalMicMenuItem_Click(object sender, RoutedEventArgs e)

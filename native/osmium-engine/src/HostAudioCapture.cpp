@@ -103,15 +103,24 @@ namespace osmium
         }
         m_MicPcmBuf.clear();
         m_LoggedFirstMicPkt.store(false, std::memory_order_relaxed);
+        m_LoggedFirstMicNonSilent.store(false, std::memory_order_relaxed);
+        m_LoggedMicDrop.store(false, std::memory_order_relaxed);
     }
 
     void HostAudioCapture::PushClientMicOpus(const uint8_t* opusData, int len, int sampleRate, int channels,
                                              int sampleCount)
     {
-        if (!m_VirtualDevices ||
-            (!m_VirtualDevices->IsVirtualMicActive() && !m_VirtualDevices->IsVirtualMicAttached()) ||
-            !opusData || len <= 0)
+        if (!opusData || len <= 0)
         {
+            return;
+        }
+        if (!m_VirtualDevices ||
+            (!m_VirtualDevices->IsVirtualMicActive() && !m_VirtualDevices->IsVirtualMicAttached()))
+        {
+            if (!m_LoggedMicDrop.exchange(true, std::memory_order_relaxed))
+            {
+                OSM_LOG_WARN("HostAudioCapture dropped client mic Opus frame (%dB): virtual mic not attached yet", len);
+            }
             return;
         }
 
@@ -128,6 +137,8 @@ namespace osmium
                                             channels == 1 ? 1 : 2, &err);
             if (!m_MicOpus || err != OPUS_OK)
             {
+                OSM_LOG_WARN("HostAudioCapture opus_decoder_create(mic, %dHz, %dch) failed: %d",
+                             sampleRate, channels, err);
                 m_MicOpus = nullptr;
                 return;
             }
@@ -154,16 +165,26 @@ namespace osmium
             }
         }
 
-        if (!m_LoggedFirstMicPkt.exchange(true, std::memory_order_relaxed))
+        if (!m_LoggedFirstMicPkt.load(std::memory_order_relaxed) ||
+            !m_LoggedFirstMicNonSilent.load(std::memory_order_relaxed))
         {
-            int16_t peak = 0;
+            int peak = 0;
             for (int i = 0; i < decoded * 2; ++i)
             {
                 int v = std::abs(static_cast<int>(m_MicPcmBuf[static_cast<size_t>(i)]));
-                if (v > peak) peak = static_cast<int16_t>(v);
+                if (v > peak) peak = v;
             }
-            OSM_LOG_INFO("HostAudioCapture received first client mic Opus frame (%d Hz, %d ch, %d samples, peak=%d)",
-                         m_MicSampleRate, m_MicChannels, decoded, static_cast<int>(peak));
+            if (!m_LoggedFirstMicPkt.exchange(true, std::memory_order_relaxed))
+            {
+                OSM_LOG_INFO("HostAudioCapture received first client mic Opus frame (%d Hz, %d ch, %d samples, peak=%d, micActive=%d)",
+                             m_MicSampleRate, m_MicChannels, decoded, peak,
+                             m_VirtualDevices->IsVirtualMicActive() ? 1 : 0);
+            }
+            if (peak > 16 && !m_LoggedFirstMicNonSilent.exchange(true, std::memory_order_relaxed))
+            {
+                OSM_LOG_INFO("HostAudioCapture decoded first non-silent client mic frame (peak=%d, %d Hz, %d ch)",
+                             peak, m_MicSampleRate, m_MicChannels);
+            }
         }
 
         m_VirtualDevices->PushMicPcm48kStereo(m_MicPcmBuf.data(), static_cast<size_t>(decoded));

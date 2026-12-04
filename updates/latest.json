@@ -1,15 +1,15 @@
 {
-  "version": "next-1.14",
-  "buildNumber": 24,
+  "version": "next-1.15",
+  "buildNumber": 25,
   "releasedAt": "2026-12-04",
-  "notes": "Osmium next-1.14 紧急连通性热修复（Windows & Android 双端必升）：\n1. 修复「无法连接服务器 / 信令暂未就绪」故障：\n   - 官方旧信令域名 osmium.fufu.skin 及 1.3.0.0 之前的协议版本已停止服务，双端现已完整迁移至新官方服务地址 api.osmiumremote.org（直连无需代理）；\n   - 已保存旧地址 osmium.fufu.skin 的客户端会在启动时自动无感迁移到新服务器，无需手动改设置（自建私有信令服务器地址保持不变）。\n2. 全面适配 1.3.0.0 新版握手协议与社区中继 v2：\n   - 协议版本升级至 1.3.0.0，采用精简建连握手（候选地址直接随 connect_auth / connect_auth_verified 交换直达 bridge_ready），连接更快更稳；\n   - 新增社区中继 v2（支持上海/深圳节点动态分配、Bearer 鉴权与节点证明校验、排队提示及静默断流自动切换恢复），同时坚持保留 Osmium Next 的直连 / Tailscale / NAT 打洞优先策略。\n3. 提示：因官方服务端迁移，如旧预览版账号登录态失效，请在新版客户端重新登录或注册即可恢复设备同步。",
+  "notes": "Osmium next-1.15 超级虚拟主屏与双向麦克风专项修复（Windows & Android 双端推荐升级）：\n1. 彻底修复超级虚拟主屏（Root\\MttVDD）无法开启故障：\n   - 修复 DriverSetupHelper::SetDeviceEnabled 仅启用全局 ConfigFlags 而未清除 Hardware Profiles\\Current\\CSConfigFlags（第三方虚拟屏/devcon 禁用遗留导致重启仍卡 CM_PROB_DISABLED=22）的根因，同步补齐 DICS_FLAG_CONFIGSPECIFIC + CM_Enable_DevNode/CM_Reenumerate_DevNode 自愈与 OsmiumSvc 启动状态校验；\n   - 修复 ApplyConfiguration 在获取 OsmiumSvc VDD 租约前提前写入恢复日志导致的竞态误关问题；\n   - 自动为 MttVDD 绑定活跃硬件 GPU 并在首启无 CCD 目标时自动回退 default 重启，同时在多屏 CCD 提交中补齐 SDC_VIRTUAL_MODE_AWARE 回退。\n2. 全面打通主控端麦克风 → 被控端虚拟麦克风音频输入链路（PC→PC 与 手机→PC）：\n   - Windows 远程控制窗口顶栏新增一键「麦克风」开关（支持绿点状态指示与偏好持久化），不再深藏于二级菜单，同时修复主机状态同步与默认状态脱节；\n   - Windows 主控收音引擎（ClientMicCapture）修复 24-bit 采样格式判定并新增 WASAPI AUTOCONVERTPCM 48kHz 立体声浮点自动回退（适配 Surface Intel SST 多麦阵列/蓝牙/USB 麦克风），独立音频通道发送失败时自动回退主通道；\n   - Android 手机收音引擎（AndroidAudioEngine）优先使用 VOICE_COMMUNICATION（支持硬件回声消除与 Android 14/15 并发收音策略）并支持 PCM_FLOAT 与原生采样率回退，启动失败将如实提示而非误报已开启；\n   - 被控端 USB/IP 虚拟麦克风（UacMicDevice）优化 20ms 首帧起播缓冲与 4 字节立体声帧对齐，并补齐端到端收发与内核交付诊断日志。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.14/Osmium-next-1.14-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.14/Osmium-next-1.14-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.15/Osmium-next-1.15-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.15/Osmium-next-1.15-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 24,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.14/Osmium-next-1.14-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.14/Osmium-next-1.14-Android.apk"
+    "versionCode": 25,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.15/Osmium-next-1.15-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.15/Osmium-next-1.15-Android.apk"
   }
 }

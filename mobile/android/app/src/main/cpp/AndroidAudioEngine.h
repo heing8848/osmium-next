@@ -187,9 +187,11 @@ namespace osmium::mobile
         MicFrameCallback m_MicCb;
         int32_t m_MicActualRate = 48000;
         int32_t m_MicActualChannels = 1;
+        aaudio_format_t m_MicActualFormat = AAUDIO_FORMAT_PCM_I16;
         double m_MicResamplePhase = 0.0;
         int16_t m_MicPrevSample = 0;
         std::atomic<bool> m_MicRunning{false};
+        std::atomic<bool> m_MicLoggedFirstNonSilent{false};
         std::vector<int16_t> m_MicAccum;
         size_t m_MicReadPos = 0;
         uint8_t m_MicOutBuf[1024]{};

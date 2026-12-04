@@ -3,7 +3,15 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <objbase.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+
+#ifndef AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+#define AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM 0x80000000
+#endif
+#ifndef AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+#define AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY 0x08000000
+#endif
 
 namespace osmium
 {
@@ -236,6 +244,26 @@ namespace osmium
             return nullptr;
         };
 
+        auto getDeviceFriendlyName = [](IMMDevice* dev) -> std::string
+        {
+            if (!dev) return "unknown";
+            ComPtr<IPropertyStore> ps;
+            if (FAILED(dev->OpenPropertyStore(STGM_READ, &ps)) || !ps) return "unknown";
+            PROPVARIANT pv{};
+            PropVariantInit(&pv);
+            std::string name = "unknown";
+            if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal)
+            {
+                name = WideToUtf8(pv.pwszVal);
+            }
+            PropVariantClear(&pv);
+            return name;
+        };
+
+        bool useAutoConvertFloat48k = false;
+        bool loggedFirstNonSilent = false;
+        uint32_t openFailCount = 0;
+
         auto openMicPipeline = [&]() -> bool
         {
             if (client) client->Stop();
@@ -245,75 +273,195 @@ namespace osmium
             if (mixFmt) { CoTaskMemFree(mixFmt); mixFmt = nullptr; }
             if (swr) { swr_free(&swr); swr = nullptr; }
             useEventDriven = false;
+            useAutoConvertFloat48k = false;
 
             device = pickRealPhysicalMic();
-            if (!device ||
-                FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                        reinterpret_cast<void**>(client.GetAddressOf()))) ||
-                FAILED(client->GetMixFormat(&mixFmt)) || !mixFmt)
+            if (!device)
             {
+                if (openFailCount++ == 0)
+                {
+                    OSM_LOG_WARN("ClientMicCapture: no active physical microphone endpoint found (requestedId='%s')",
+                                 deviceIdUtf8.c_str());
+                }
+                return false;
+            }
+            const std::string devName = getDeviceFriendlyName(device.Get());
+
+            HRESULT hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                          reinterpret_cast<void**>(client.GetAddressOf()));
+            if (FAILED(hr) || !client)
+            {
+                if (openFailCount++ < 3)
+                {
+                    OSM_LOG_WARN("ClientMicCapture: Activate(IAudioClient) failed on '%s' (hr=0x%08X)",
+                                 devName.c_str(), static_cast<unsigned>(hr));
+                }
                 return false;
             }
 
-            if (audioEvent &&
-                SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, mixFmt, nullptr)) &&
-                SUCCEEDED(client->SetEventHandle(audioEvent)))
+            hr = client->GetMixFormat(&mixFmt);
+            if (FAILED(hr) || !mixFmt)
             {
-                useEventDriven = true;
+                if (openFailCount++ < 3)
+                {
+                    OSM_LOG_WARN("ClientMicCapture: GetMixFormat failed on '%s' (hr=0x%08X)",
+                                 devName.c_str(), static_cast<unsigned>(hr));
+                }
+                return false;
             }
-            else
+
+            auto tryInitAutoConvert48kStereoFloat = [&]() -> bool
             {
-                // Re-activate fresh IAudioClient to avoid AUDCLNT_E_ALREADY_INITIALIZED if SetEventHandle failed
                 client.Reset();
                 if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                            reinterpret_cast<void**>(client.GetAddressOf()))) ||
-                    FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mixFmt, nullptr)))
+                                            reinterpret_cast<void**>(client.GetAddressOf()))) || !client)
                 {
                     return false;
                 }
-            }
+                WAVEFORMATEX reqFmt{};
+                reqFmt.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+                reqFmt.nChannels = 2;
+                reqFmt.nSamplesPerSec = 48000;
+                reqFmt.wBitsPerSample = 32;
+                reqFmt.nBlockAlign = 8;
+                reqFmt.nAvgBytesPerSec = 48000 * 8;
+                reqFmt.cbSize = 0;
 
-            if (FAILED(client->GetService(IID_PPV_ARGS(&capture))))
-            {
-                return false;
-            }
-
-            AVChannelLayout outLayout{}, inLayout{};
-            av_channel_layout_default(&outLayout, 2);
-            bool layoutSet = false;
-            if (mixFmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mixFmt->cbSize >= 22)
-            {
-                const auto* wfex = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(mixFmt);
-                if (wfex->dwChannelMask != 0 &&
-                    av_channel_layout_from_mask(&inLayout, wfex->dwChannelMask) == 0 &&
-                    inLayout.nb_channels == mixFmt->nChannels)
+                const DWORD acFlags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                HRESULT hrAc = client->Initialize(AUDCLNT_SHAREMODE_SHARED, acFlags, 0, 0, &reqFmt, nullptr);
+                if (FAILED(hrAc))
                 {
-                    layoutSet = true;
+                    OSM_LOG_WARN("ClientMicCapture: AUTOCONVERTPCM 48kHz stereo float init failed on '%s' (hr=0x%08X)",
+                                 devName.c_str(), static_cast<unsigned>(hrAc));
+                    return false;
                 }
-            }
-            if (!layoutSet) av_channel_layout_default(&inLayout, mixFmt->nChannels);
+                useEventDriven = false;
+                useAutoConvertFloat48k = true;
+                return true;
+            };
 
+            bool rawFormatSupported = true;
             AVSampleFormat inFmt = AV_SAMPLE_FMT_FLT;
             if (mixFmt->wFormatTag == WAVE_FORMAT_PCM ||
                 (mixFmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
-                    reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mixFmt)->SubFormat == KSDATAFORMAT_SUBTYPE_PCM))
+                 mixFmt->cbSize >= 22 &&
+                 reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mixFmt)->SubFormat == KSDATAFORMAT_SUBTYPE_PCM))
             {
-                inFmt = (mixFmt->wBitsPerSample == 16) ? AV_SAMPLE_FMT_S16 : AV_SAMPLE_FMT_S32;
+                if (mixFmt->wBitsPerSample == 16) inFmt = AV_SAMPLE_FMT_S16;
+                else if (mixFmt->wBitsPerSample == 32) inFmt = AV_SAMPLE_FMT_S32;
+                else rawFormatSupported = false; // e.g. packed 24-bit PCM -> let WASAPI AUTOCONVERTPCM handle it
+            }
+            else if (mixFmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+                     (mixFmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+                      mixFmt->cbSize >= 22 &&
+                      reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mixFmt)->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT))
+            {
+                inFmt = AV_SAMPLE_FMT_FLT;
+            }
+            else
+            {
+                rawFormatSupported = false;
             }
 
-            if (swr_alloc_set_opts2(&swr, &outLayout, AV_SAMPLE_FMT_FLT, 48000,
-                                    &inLayout, inFmt, static_cast<int>(mixFmt->nSamplesPerSec), 0, nullptr) < 0 ||
-                swr_init(swr) < 0)
+            bool initialized = false;
+            if (rawFormatSupported)
             {
+                if (audioEvent &&
+                    SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, mixFmt, nullptr)) &&
+                    SUCCEEDED(client->SetEventHandle(audioEvent)))
+                {
+                    useEventDriven = true;
+                    initialized = true;
+                }
+                else
+                {
+                    // Re-activate fresh IAudioClient to avoid AUDCLNT_E_ALREADY_INITIALIZED if SetEventHandle failed
+                    client.Reset();
+                    if (SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                                                   reinterpret_cast<void**>(client.GetAddressOf()))) &&
+                        client &&
+                        SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 0, 0, mixFmt, nullptr)))
+                    {
+                        initialized = true;
+                    }
+                }
+            }
+
+            if (initialized)
+            {
+                AVChannelLayout outLayout{}, inLayout{};
+                av_channel_layout_default(&outLayout, 2);
+                bool layoutSet = false;
+                if (mixFmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mixFmt->cbSize >= 22)
+                {
+                    const auto* wfex = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(mixFmt);
+                    if (wfex->dwChannelMask != 0 &&
+                        av_channel_layout_from_mask(&inLayout, wfex->dwChannelMask) == 0 &&
+                        inLayout.nb_channels == mixFmt->nChannels)
+                    {
+                        layoutSet = true;
+                    }
+                }
+                if (!layoutSet) av_channel_layout_default(&inLayout, mixFmt->nChannels);
+
+                int swrRc = swr_alloc_set_opts2(&swr, &outLayout, AV_SAMPLE_FMT_FLT, 48000,
+                                                &inLayout, inFmt, static_cast<int>(mixFmt->nSamplesPerSec), 0, nullptr);
+                if (swrRc >= 0) swrRc = swr_init(swr);
+                av_channel_layout_uninit(&outLayout);
+                av_channel_layout_uninit(&inLayout);
+                if (swrRc < 0)
+                {
+                    OSM_LOG_WARN("ClientMicCapture: swr_init failed on '%s' (fmt=0x%X %uHz %uch %ubit, rc=%d); trying AUTOCONVERTPCM fallback",
+                                 devName.c_str(), mixFmt->wFormatTag, mixFmt->nSamplesPerSec,
+                                 mixFmt->nChannels, mixFmt->wBitsPerSample, swrRc);
+                    if (swr) { swr_free(&swr); swr = nullptr; }
+                    initialized = tryInitAutoConvert48kStereoFloat();
+                }
+            }
+            else
+            {
+                OSM_LOG_WARN("ClientMicCapture: raw WASAPI init failed on '%s' (fmt=0x%X %uHz %uch %ubit); trying AUTOCONVERTPCM fallback",
+                             devName.c_str(), mixFmt->wFormatTag, mixFmt->nSamplesPerSec,
+                             mixFmt->nChannels, mixFmt->wBitsPerSample);
+                initialized = tryInitAutoConvert48kStereoFloat();
+            }
+
+            if (!initialized)
+            {
+                openFailCount++;
                 return false;
             }
 
-            if (FAILED(client->Start()))
+            hr = client->GetService(IID_PPV_ARGS(&capture));
+            if (FAILED(hr) || !capture)
             {
+                if (openFailCount++ < 3)
+                {
+                    OSM_LOG_WARN("ClientMicCapture: GetService(IAudioCaptureClient) failed on '%s' (hr=0x%08X)",
+                                 devName.c_str(), static_cast<unsigned>(hr));
+                }
                 return false;
             }
-            OSM_LOG_INFO("Client WASAPI microphone capture started (%u Hz, %u ch -> 48kHz Opus)",
-                         mixFmt->nSamplesPerSec, mixFmt->nChannels);
+
+            hr = client->Start();
+            if (FAILED(hr))
+            {
+                if (openFailCount++ < 3)
+                {
+                    OSM_LOG_WARN("ClientMicCapture: IAudioClient::Start failed on '%s' (hr=0x%08X)",
+                                 devName.c_str(), static_cast<unsigned>(hr));
+                }
+                return false;
+            }
+
+            openFailCount = 0;
+            OSM_LOG_INFO("Client WASAPI microphone capture started: '%s' (%u Hz, %u ch, %ubit, autoConvert=%d, event=%d -> 48kHz stereo Opus)",
+                         devName.c_str(),
+                         useAutoConvertFloat48k ? 48000u : mixFmt->nSamplesPerSec,
+                         useAutoConvertFloat48k ? 2u : mixFmt->nChannels,
+                         useAutoConvertFloat48k ? 32u : mixFmt->wBitsPerSample,
+                         useAutoConvertFloat48k ? 1 : 0,
+                         useEventDriven ? 1 : 0);
             return true;
         };
 
@@ -397,9 +545,29 @@ namespace osmium
                 {
                     if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || m_Muted.load())
                     {
-                        size_t outCount = static_cast<size_t>((uint64_t(numFrames) * 48000ULL) / mixFmt->
-                            nSamplesPerSec);
+                        const uint32_t inRate = useAutoConvertFloat48k ? 48000u : mixFmt->nSamplesPerSec;
+                        size_t outCount = static_cast<size_t>((uint64_t(numFrames) * 48000ULL) / inRate);
                         fifo.insert(fifo.end(), outCount * 2, 0.0f);
+                    }
+                    else if (useAutoConvertFloat48k)
+                    {
+                        const auto* flt = reinterpret_cast<const float*>(pData);
+                        const size_t totalFloats = static_cast<size_t>(numFrames) * 2;
+                        if (!loggedFirstNonSilent)
+                        {
+                            float peak = 0.0f;
+                            for (size_t i = 0; i < totalFloats; ++i)
+                            {
+                                float a = std::fabs(flt[i]);
+                                if (a > peak) peak = a;
+                            }
+                            if (peak > 0.002f)
+                            {
+                                loggedFirstNonSilent = true;
+                                OSM_LOG_INFO("ClientMicCapture captured first non-silent audio frame (peak=%.3f, autoConvert=1)", peak);
+                            }
+                        }
+                        fifo.insert(fifo.end(), flt, flt + totalFloats);
                     }
                     else
                     {
@@ -413,8 +581,22 @@ namespace osmium
                         int converted = swr_convert(swr, outPtr, maxOut, inPtr, static_cast<int>(numFrames));
                         if (converted > 0)
                         {
-                            fifo.insert(fifo.end(), resampled.data(),
-                                        resampled.data() + static_cast<size_t>(converted) * 2);
+                            const size_t totalFloats = static_cast<size_t>(converted) * 2;
+                            if (!loggedFirstNonSilent)
+                            {
+                                float peak = 0.0f;
+                                for (size_t i = 0; i < totalFloats; ++i)
+                                {
+                                    float a = std::fabs(resampled[i]);
+                                    if (a > peak) peak = a;
+                                }
+                                if (peak > 0.002f)
+                                {
+                                    loggedFirstNonSilent = true;
+                                    OSM_LOG_INFO("ClientMicCapture captured first non-silent audio frame (peak=%.3f, autoConvert=0)", peak);
+                                }
+                            }
+                            fifo.insert(fifo.end(), resampled.data(), resampled.data() + totalFloats);
                         }
                     }
                 }

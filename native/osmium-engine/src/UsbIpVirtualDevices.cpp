@@ -359,7 +359,7 @@ namespace osmium
                 }
                 if (m_Count < len)
                 {
-                    size_t toRead = m_Count;
+                    size_t toRead = m_Count & ~size_t(3); // preserve 4-byte stereo 16-bit frame alignment
                     if (toRead > 0)
                     {
                         size_t first = std::min(toRead, m_Buf.size() - m_Tail);
@@ -899,6 +899,8 @@ namespace osmium
             uint32_t sampleRate = 48000;
             bool muted = false;
             int16_t volume = 0;
+            bool loggedFirstIsoIn = false;
+            bool loggedFirstMicNonZero = false;
 
             auto nextIsoDeadline = std::chrono::steady_clock::now();
 
@@ -1177,17 +1179,58 @@ namespace osmium
                             if (!isoPkts.empty())
                             {
                                 for (const auto& p : isoPkts) totalBytes += p.length;
+                                // Defensive guard: if a USB/IP client leaves ISO IN packet lengths at 0,
+                                // derive each packet's length from consecutive Offsets & transfer_buffer_length.
+                                if (totalBytes == 0 && hdr.cmd_submit.transfer_buffer_length > 0)
+                                {
+                                    const uint32_t bufLen = static_cast<uint32_t>(hdr.cmd_submit.transfer_buffer_length);
+                                    for (size_t i = 0; i < isoPkts.size(); ++i)
+                                    {
+                                        uint32_t nextOff = (i + 1 < isoPkts.size()) ? isoPkts[i + 1].offset : bufLen;
+                                        if (nextOff > isoPkts[i].offset)
+                                        {
+                                            isoPkts[i].length = nextOff - isoPkts[i].offset;
+                                            totalBytes += isoPkts[i].length;
+                                        }
+                                    }
+                                }
                             }
                             else if (hdr.cmd_submit.transfer_buffer_length > 0)
                             {
                                 totalBytes = static_cast<uint32_t>(hdr.cmd_submit.transfer_buffer_length);
                             }
+                            if (!loggedFirstIsoIn)
+                            {
+                                loggedFirstIsoIn = true;
+                                const uint32_t p0Off = isoPkts.empty() ? 0 : isoPkts[0].offset;
+                                const uint32_t p0Len = isoPkts.empty() ? 0 : isoPkts[0].length;
+                                OSM_LOG_INFO("Uac1AudioBase(%s): first ISO IN URB (pkts=%zu, totalBytes=%u, pkt0=%u/%u, muted=%d, ringAvail=%zu)",
+                                             m_BusId.c_str(), isoPkts.size(), totalBytes, p0Off, p0Len,
+                                             muted ? 1 : 0, m_Ring.AvailableBytes());
+                            }
                             std::vector<uint8_t> inData(totalBytes, 0);
                             if (!muted && totalBytes > 0)
                             {
-                                // Prime with 28ms jitter cushion (~5376 bytes, ~1.5 Opus frames) before
-                                // starting mic stream so speech starts quickly without hard-zero clicks.
-                                m_Ring.ReadPrimed(inData.data(), inData.size(), 48000 * 4 * 28 / 1000);
+                                // Prime with 20ms jitter cushion (~3840 bytes = 1 Opus frame) so mic speech
+                                // starts immediately without hard-zero clicks or multi-frame startup delay.
+                                size_t got = m_Ring.ReadPrimed(inData.data(), inData.size(), 48000 * 4 * 20 / 1000);
+                                if (!loggedFirstMicNonZero && got >= 4)
+                                {
+                                    int peak = 0;
+                                    const auto* pcm = reinterpret_cast<const int16_t*>(inData.data());
+                                    const size_t nSamples = got / 2;
+                                    for (size_t i = 0; i < nSamples; ++i)
+                                    {
+                                        int v = std::abs(static_cast<int>(pcm[i]));
+                                        if (v > peak) peak = v;
+                                    }
+                                    if (peak > 16)
+                                    {
+                                        loggedFirstMicNonZero = true;
+                                        OSM_LOG_INFO("Uac1AudioBase(%s): delivered first non-silent mic PCM to Windows USB audio stack (peak=%d, bytes=%zu, ringAvail=%zu)",
+                                                     m_BusId.c_str(), peak, got, m_Ring.AvailableBytes());
+                                    }
+                                }
                             }
                             for (auto& p : isoPkts)
                             {

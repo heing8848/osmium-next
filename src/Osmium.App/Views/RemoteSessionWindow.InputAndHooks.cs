@@ -499,6 +499,9 @@ public sealed partial class RemoteSessionWindow : Window
                 FileTransferToolbarButton.VerticalAlignment = VerticalAlignment.Center;
                 FileTransferToolbarButton.Height = 28;
                 FileTransferToolbarButton.CornerRadius = new CornerRadius(6);
+                MicToolbarButton.VerticalAlignment = VerticalAlignment.Center;
+                MicToolbarButton.Height = 28;
+                MicToolbarButton.CornerRadius = new CornerRadius(6);
                 RemoteUsbToolbarButton.VerticalAlignment = VerticalAlignment.Center;
                 RemoteUsbToolbarButton.Height = 28;
                 RemoteUsbToolbarButton.CornerRadius = new CornerRadius(6);
@@ -528,6 +531,9 @@ public sealed partial class RemoteSessionWindow : Window
             FileTransferToolbarButton.VerticalAlignment = VerticalAlignment.Center;
             FileTransferToolbarButton.Height = btnH;
             FileTransferToolbarButton.CornerRadius = new CornerRadius(6);
+            MicToolbarButton.VerticalAlignment = VerticalAlignment.Center;
+            MicToolbarButton.Height = btnH;
+            MicToolbarButton.CornerRadius = new CornerRadius(6);
             RemoteUsbToolbarButton.VerticalAlignment = VerticalAlignment.Center;
             RemoteUsbToolbarButton.Height = btnH;
             RemoteUsbToolbarButton.CornerRadius = new CornerRadius(6);
@@ -597,6 +603,7 @@ public sealed partial class RemoteSessionWindow : Window
             AddElementRect(UnlockWithSavedPasswordBtn);
             AddElementRect(StatsHudToolbarButton);
             AddElementRect(RemoteUsbToolbarButton);
+            AddElementRect(MicToolbarButton);
             AddElementRect(FileTransferToolbarButton);
             AddElementRect(SessionMenuButton);
 

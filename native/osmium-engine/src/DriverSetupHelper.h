@@ -15,6 +15,9 @@ namespace osmium
 
         static bool IsDeviceInstalled(const wchar_t* hardwareId, bool* outIsRunning = nullptr);
 
+        static bool GetDeviceStatus(const wchar_t* hardwareId, bool* outIsRunning = nullptr,
+                                    uint32_t* outStatus = nullptr, uint32_t* outProblem = nullptr);
+
         static bool TrustCatalogSignerCert(const std::wstring& catPath);
 
         static bool InstallRootDriver(const std::wstring& infPath, const wchar_t* hardwareId,

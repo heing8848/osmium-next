@@ -315,8 +315,85 @@ namespace osmium
             return preferredDir;
         }
 
+        std::string EscapeXmlText(const std::string& s)
+        {
+            std::string out;
+            out.reserve(s.size());
+            for (char c : s)
+            {
+                if (c == '&') out += "&amp;";
+                else if (c == '<') out += "&lt;";
+                else if (c == '>') out += "&gt;";
+                else if (c == '"') out += "&quot;";
+                else if (c == '\'') out += "&apos;";
+                else out.push_back(c);
+            }
+            return out;
+        }
+
+        bool IsNonPhysicalRenderAdapter(const std::wstring& name)
+        {
+            return name.empty() ||
+                   IsVirtualDisplayAdapterString(name) ||
+                   ContainsInsensitiveW(name, L"virtual") ||
+                   ContainsInsensitiveW(name, L"basic display") ||
+                   ContainsInsensitiveW(name, L"basic render") ||
+                   ContainsInsensitiveW(name, L"mirror") ||
+                   ContainsInsensitiveW(name, L"parsec") ||
+                   ContainsInsensitiveW(name, L"gameviewer") ||
+                   ContainsInsensitiveW(name, L"spacedesk") ||
+                   ContainsInsensitiveW(name, L"sunshine") ||
+                   ContainsInsensitiveW(name, L"todesk") ||
+                   ContainsInsensitiveW(name, L"oray");
+        }
+
+        std::string SelectPreferredMttVddGpuFriendlyName()
+        {
+            // Prefer the active primary physical display adapter (e.g. Intel(R) Graphics on hybrid laptops,
+            // or the primary NVIDIA/AMD GPU on desktops) so MttVDD.dll explicitly calls IddCxSetRenderAdapter
+            // instead of skipping render-adapter binding on "<friendlyname>default</friendlyname>".
+            std::string primaryPhys;
+            std::string anyAttachedPhys;
+            std::string anyPhys;
+
+            for (DWORD idx = 0;; ++idx)
+            {
+                DISPLAY_DEVICEW dd{};
+                dd.cb = sizeof(dd);
+                if (!EnumDisplayDevicesW(nullptr, idx, &dd, 0)) break;
+                if ((dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER) != 0) continue;
+
+                std::wstring devStr(dd.DeviceString);
+                if (IsNonPhysicalRenderAdapter(devStr)) continue;
+
+                std::string utf8 = WideToUtf8(devStr);
+                if (utf8.empty()) continue;
+
+                if ((dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE) != 0 &&
+                    (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0 &&
+                    primaryPhys.empty())
+                {
+                    primaryPhys = utf8;
+                }
+                else if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0 && anyAttachedPhys.empty())
+                {
+                    anyAttachedPhys = utf8;
+                }
+                else if (anyPhys.empty())
+                {
+                    anyPhys = utf8;
+                }
+            }
+
+            if (!primaryPhys.empty()) return primaryPhys;
+            if (!anyAttachedPhys.empty()) return anyAttachedPhys;
+            if (!anyPhys.empty()) return anyPhys;
+            return "default";
+        }
+
         std::string BuildMttVddSettingsXmlInternal(
-            int monitorCount, int32_t reqW, int32_t reqH, int32_t reqHz, int* outTotalModes)
+            int monitorCount, int32_t reqW, int32_t reqH, int32_t reqHz, int* outTotalModes,
+            const std::string& gpuFriendlyName = "default")
         {
             // Keep total IddCx modes strictly bounded (<= 60 modes; Windows IddCx rejects monitor arrival
             // with -1073741637 once mode count exceeds ~100-128!).
@@ -401,6 +478,7 @@ namespace osmium
                 *outTotalModes = static_cast<int>(modes.size() * (refreshRates.size() + 1));
             }
 
+            const std::string effectiveGpu = gpuFriendlyName.empty() ? "default" : gpuFriendlyName;
             std::ostringstream oss;
             oss << "<?xml version='1.0' encoding='utf-8'?>\n"
                 << "<vdd_settings>\n"
@@ -408,7 +486,7 @@ namespace osmium
                 << "    <count>" << std::clamp(monitorCount, 1, 4) << "</count>\n"
                 << "  </monitors>\n"
                 << "  <gpu>\n"
-                << "    <friendlyname>default</friendlyname>\n"
+                << "    <friendlyname>" << EscapeXmlText(effectiveGpu) << "</friendlyname>\n"
                 << "  </gpu>\n"
                 << "  <global>\n";
             for (int32_t hz : refreshRates)
@@ -441,20 +519,24 @@ namespace osmium
             return oss.str();
         }
 
-        bool WriteMttVddSettingsXml(const std::wstring& configDir, int monitorCount, int32_t reqW, int32_t reqH, int32_t reqHz)
+        bool WriteMttVddSettingsXml(const std::wstring& configDir, int monitorCount, int32_t reqW, int32_t reqH,
+                                    int32_t reqHz, const std::string& gpuFriendlyNameOverride = {})
         {
             CreateDirectoryW(configDir.c_str(), nullptr);
             std::wstring xmlPath = configDir + L"\\vdd_settings.xml";
+            const std::string gpuName = gpuFriendlyNameOverride.empty()
+                                            ? SelectPreferredMttVddGpuFriendlyName()
+                                            : gpuFriendlyNameOverride;
             int totalModes = 0;
-            const std::string body = BuildMttVddSettingsXmlInternal(monitorCount, reqW, reqH, reqHz, &totalModes);
+            const std::string body = BuildMttVddSettingsXmlInternal(monitorCount, reqW, reqH, reqHz, &totalModes, gpuName);
 
             std::ofstream out(xmlPath, std::ios::binary | std::ios::trunc);
             if (!out) return false;
             out.write(body.data(), static_cast<std::streamsize>(body.size()));
             if (out.good())
             {
-                OSM_LOG_INFO("Wrote compact MttVDD settings (%dx%d@%dHz first, totalModes=%d) to %ls",
-                             reqW, reqH, reqHz, totalModes, xmlPath.c_str());
+                OSM_LOG_INFO("Wrote compact MttVDD settings (%dx%d@%dHz first, gpu='%s', totalModes=%d) to %ls",
+                             reqW, reqH, reqHz, gpuName.c_str(), totalModes, xmlPath.c_str());
                 return true;
             }
             return false;
@@ -509,9 +591,31 @@ namespace osmium
         bool EnableMttVddCleanly(bool forceRestart = false)
         {
             const char* svcCmd = forceRestart ? "RESTART_VDD" : "ENABLE_VDD";
-            if (SendVddServiceCommand(svcCmd, 2500))
+            const bool svcOk = SendVddServiceCommand(svcCmd, 3500);
+            if (svcOk)
             {
-                return true;
+                bool running = false;
+                uint32_t devStatus = 0, devProblem = 0;
+                if (DriverSetupHelper::GetDeviceStatus(kMttVddHwId, &running, &devStatus, &devProblem) && running)
+                {
+                    return true;
+                }
+                // Wait briefly for UMDF/PnP start to finish settling after service call
+                for (int i = 0; i < 10; ++i)
+                {
+                    Sleep(80);
+                    if (DriverSetupHelper::GetDeviceStatus(kMttVddHwId, &running, &devStatus, &devProblem) && running)
+                    {
+                        return true;
+                    }
+                }
+                OSM_LOG_WARN("OsmiumSvc %s returned OK but Root\\MttVDD is still not running (status=0x%08X, problem=%u)",
+                             svcCmd, devStatus, devProblem);
+                if (!DriverSetupHelper::IsProcessElevated())
+                {
+                    return false;
+                }
+                // Self-heal when running elevated against an older OsmiumSvc that did not clear CSConfigFlags
             }
 
             if (DriverSetupHelper::IsProcessElevated())
@@ -530,7 +634,16 @@ namespace osmium
                 {
                     return true;
                 }
-                return DriverSetupHelper::SetDeviceEnabled(kMttVddHwId, true);
+                bool enOk = DriverSetupHelper::SetDeviceEnabled(kMttVddHwId, true);
+                bool nowRunning = false;
+                uint32_t devStatus = 0, devProblem = 0;
+                DriverSetupHelper::GetDeviceStatus(kMttVddHwId, &nowRunning, &devStatus, &devProblem);
+                if (!nowRunning)
+                {
+                    OSM_LOG_WARN("Direct elevated SetDeviceEnabled(Root\\MttVDD, true) left device stopped (enOk=%d, status=0x%08X, problem=%u)",
+                                 enOk ? 1 : 0, devStatus, devProblem);
+                }
+                return enOk && nowRunning;
             }
 
             return false;
@@ -1779,6 +1892,10 @@ namespace osmium
                 std::vector<DISPLAYCONFIG_PATH_INFO> vOnlyPaths;
                 vOnlyPaths.push_back(paths[static_cast<size_t>(virtIdx)]);
                 LONG vOnlyRc = runCascadeOnPaths(vOnlyPaths, 0, 0);
+                if (vOnlyRc != ERROR_SUCCESS && vOnlyRc != ERROR_ACCESS_DENIED)
+                {
+                    vOnlyRc = runCascadeOnPaths(vOnlyPaths, 0, SDC_VIRTUAL_MODE_AWARE);
+                }
                 if (vOnlyRc == ERROR_SUCCESS)
                 {
                     OSM_LOG_INFO("CommitVirtualDisplayTopologyCcd: VirtualOnly primary active (%dx%d@%dHz, orient=%d)",
@@ -1792,6 +1909,10 @@ namespace osmium
 
             // Projection mode 2 (ExtendPrimary) or fallback from VirtualOnly
             LONG rc = runCascadeOnPaths(paths, virtIdx, 0);
+            if (rc != ERROR_SUCCESS && rc != ERROR_ACCESS_DENIED)
+            {
+                rc = runCascadeOnPaths(paths, virtIdx, SDC_VIRTUAL_MODE_AWARE);
+            }
             if (rc != ERROR_SUCCESS)
             {
                 OSM_LOG_WARN("CommitVirtualDisplayTopologyCcd SetDisplayConfig failed (rc=%ld, proj=%d, target=%dx%d@%dHz, primary=%d)",
@@ -2468,9 +2589,11 @@ namespace osmium
             {
                 // Normal on-demand hot-plug from clean PnP-disabled standby: write exact target mode XML first,
                 // then single PnP enable via OsmiumSvc (acquires PID lease) — zero double-restart!
-                OSM_LOG_INFO("Hot-plugging Root\\MttVDD on demand (%dx%d@%dHz) via PnP enable", landW, landH, hz);
+                const std::string chosenGpu = SelectPreferredMttVddGpuFriendlyName();
+                OSM_LOG_INFO("Hot-plugging Root\\MttVDD on demand (%dx%d@%dHz, gpu='%s') via PnP enable",
+                             landW, landH, hz, chosenGpu.c_str());
                 std::wstring cfgDir = ResolveMttVddConfigDir(false);
-                WriteMttVddSettingsXml(cfgDir, 1, landW, landH, hz);
+                WriteMttVddSettingsXml(cfgDir, 1, landW, landH, hz, chosenGpu);
                 if (EnableMttVddCleanly(/*forceRestart=*/false))
                 {
                     Sleep(250);
@@ -2482,6 +2605,38 @@ namespace osmium
                         }
                         Sleep(100);
                     }
+                    bool afterRun = false;
+                    uint32_t devSt = 0, devProb = 0;
+                    DriverSetupHelper::GetDeviceStatus(kMttVddHwId, &afterRun, &devSt, &devProb);
+                    OSM_LOG_WARN("Root\\MttVDD enabled but no CCD target appeared within 4.2s (running=%d, status=0x%08X, problem=%u, gpu='%s')",
+                                 afterRun ? 1 : 0, devSt, devProb, chosenGpu.c_str());
+                    if (afterRun && chosenGpu != "default")
+                    {
+                        OSM_LOG_INFO("Retrying Root\\MttVDD with gpu='default' via clean PnP restart");
+                        WriteMttVddSettingsXml(cfgDir, 1, landW, landH, hz, "default");
+                        if (EnableMttVddCleanly(/*forceRestart=*/true))
+                        {
+                            Sleep(300);
+                            for (int attempt = 0; attempt < 35; ++attempt)
+                            {
+                                if (ActivateVirtualDisplayPathCcd(outGdiName) && !outGdiName.empty())
+                                {
+                                    return true;
+                                }
+                                Sleep(100);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    bool afterRun = false;
+                    uint32_t devSt = 0, devProb = 0;
+                    DriverSetupHelper::GetDeviceStatus(kMttVddHwId, &afterRun, &devSt, &devProb);
+                    OSM_LOG_WARN("EnableMttVddCleanly failed (running=%d, status=0x%08X, problem=%u, elevated=%d, svcPipe=%d)",
+                                 afterRun ? 1 : 0, devSt, devProb,
+                                 DriverSetupHelper::IsProcessElevated() ? 1 : 0,
+                                 IsOsmiumSysAgentPipeReachable() ? 1 : 0);
                 }
             }
         }
@@ -2525,6 +2680,7 @@ namespace osmium
             return false;
         }
 
+        bool needWriteRecoveryJournal = false;
         if (!m_HasSavedSnapshot)
         {
             auto initial = CaptureCurrentMonitors();
@@ -2537,15 +2693,7 @@ namespace osmium
             // compact the snapshot now so Windows CCD never rejects the layout for disconnected islands.
             NormalizePhysicalOrigin(m_OriginalPhysicalSnapshot);
             m_HasSavedSnapshot = !m_OriginalPhysicalSnapshot.empty();
-            if (m_HasSavedSnapshot)
-            {
-                std::ofstream jf(GetRecoveryJournalPath(), std::ios::binary | std::ios::trunc);
-                if (jf)
-                {
-                    std::string json = SerializeSnapshotJson(m_OriginalPhysicalSnapshot);
-                    jf.write(json.data(), static_cast<std::streamsize>(json.size()));
-                }
-            }
+            needWriteRecoveryJournal = m_HasSavedSnapshot;
         }
 
         auto rollbackIfFreshFailure = [&]()
@@ -2570,6 +2718,18 @@ namespace osmium
             rollbackIfFreshFailure();
             outErrorCode = "VIRTUAL_DISPLAY_ATTACH_FAILED";
             return false;
+        }
+
+        // Write recovery journal AFTER AttachIddVirtualMonitor has acquired OsmiumSvc's PID lease
+        // so OsmiumSvc's monitorThread can never race and disable Root\MttVDD mid-activation!
+        if (needWriteRecoveryJournal)
+        {
+            std::ofstream jf(GetRecoveryJournalPath(), std::ios::binary | std::ios::trunc);
+            if (jf)
+            {
+                std::string json = SerializeSnapshotJson(m_OriginalPhysicalSnapshot);
+                jf.write(json.data(), static_cast<std::streamsize>(json.size()));
+            }
         }
 
         auto plan = ComputeVirtualPrimaryLayout(m_OriginalPhysicalSnapshot, request, virtGdi);

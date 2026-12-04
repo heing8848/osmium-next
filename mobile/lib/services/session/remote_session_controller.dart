@@ -565,6 +565,7 @@ class RemoteSessionController extends ChangeNotifier {
     _audioMuted = !_settings.enableAudio;
     _virtualSpeaker = _settings.muteHostSpeakers;
     _micEnabled = false;
+    _localImeMicPaused = false;
     _orientationMode = _settings.screenOrientationMode;
     _directTransfers = const [];
     _hostStatus = const HostSessionStatusDto();
@@ -2881,18 +2882,40 @@ class RemoteSessionController extends ChangeNotifier {
         return;
       }
     }
-    _micEnabled = !_micEnabled;
+    final nextEnabled = !_micEnabled;
     _lastVirtualAudioToggleMs = DateTime.now().millisecondsSinceEpoch;
-    engine.setVirtualAudio(
-      _sessionHandle,
-      virtualSpeaker: _virtualSpeaker,
-      virtualMic: _micEnabled,
-    );
-    engine.setMicCaptureEnabled(
-      _sessionHandle,
-      _micEnabled && !_localImeMicPaused,
-    );
-    _emitToast(_micEnabled ? '麦克风已开启（手机 → 电脑）' : '麦克风已关闭');
+    if (nextEnabled) {
+      final captureShouldRun = !_localImeMicPaused;
+      final started = !captureShouldRun ||
+          engine.setMicCaptureEnabled(_sessionHandle, true);
+      if (!started) {
+        _micEnabled = false;
+        engine.setVirtualAudio(
+          _sessionHandle,
+          virtualSpeaker: _virtualSpeaker,
+          virtualMic: false,
+        );
+        _emitToast('本机麦克风启动失败，请检查录音权限或占用麦克风的应用');
+        notifyListeners();
+        return;
+      }
+      _micEnabled = true;
+      engine.setVirtualAudio(
+        _sessionHandle,
+        virtualSpeaker: _virtualSpeaker,
+        virtualMic: true,
+      );
+      _emitToast('麦克风已开启（手机 → 电脑）');
+    } else {
+      _micEnabled = false;
+      engine.setMicCaptureEnabled(_sessionHandle, false);
+      engine.setVirtualAudio(
+        _sessionHandle,
+        virtualSpeaker: _virtualSpeaker,
+        virtualMic: false,
+      );
+      _emitToast('麦克风已关闭');
+    }
     notifyListeners();
   }
 

@@ -1703,20 +1703,19 @@ extern "C"
         ctx->SendMustExecuteAction(osmium::proto::AppPacketType::ControlVirtualAudio, &pkt, sizeof(pkt));
     }
 
-    void OsmiumMobile_SetMicCaptureEnabled(void* session, int32_t enabled)
+    int32_t OsmiumMobile_SetMicCaptureEnabled(void* session, int32_t enabled)
     {
-        if (!session) return;
+        if (!session) return 0;
         auto* ctx = static_cast<MobileSessionContext*>(session);
         if (enabled)
         {
-            ctx->audio.StartMicCapture(
-                [ctx](const uint8_t* opusData, uint16_t payloadBytes,
+            auto loggedFirstMicSend = std::make_shared<std::atomic<bool>>(false);
+            bool started = ctx->audio.StartMicCapture(
+                [ctx, loggedFirstMicSend](const uint8_t* opusData, uint16_t payloadBytes,
                       uint16_t sampleRate, uint8_t channels, uint16_t sampleCount)
                 {
                     if (ctx->stopFlag.load(std::memory_order_acquire)) return;
                     MobileTransport* audioTx = ctx->audioTransport.load(std::memory_order_acquire);
-                    MobileTransport* tx = (audioTx && audioTx->IsConnected()) ? audioTx : ctx->transport;
-                    if (!tx || !tx->IsConnected()) return;
                     std::vector<uint8_t> buf(sizeof(osmium::proto::AudioFrameHeader) + payloadBytes);
                     auto* hdr = reinterpret_cast<osmium::proto::AudioFrameHeader*>(buf.data());
                     std::memset(hdr, 0, sizeof(*hdr));
@@ -1727,13 +1726,33 @@ extern "C"
                     hdr->sampleCount = sampleCount;
                     hdr->payloadBytes = payloadBytes;
                     std::memcpy(buf.data() + sizeof(osmium::proto::AudioFrameHeader), opusData, payloadBytes);
-                    tx->SendEncrypted(
-                        osmium::proto::AppPacketType::ClientMicAudioFrame, buf.data(), buf.size());
+
+                    bool sent = false;
+                    const char* via = "none";
+                    if (audioTx && audioTx->IsConnected())
+                    {
+                        sent = audioTx->SendEncrypted(
+                            osmium::proto::AppPacketType::ClientMicAudioFrame, buf.data(), buf.size());
+                        via = "audio";
+                    }
+                    if (!sent && ctx->transport && ctx->transport->IsConnected())
+                    {
+                        sent = ctx->transport->SendEncrypted(
+                            osmium::proto::AppPacketType::ClientMicAudioFrame, buf.data(), buf.size());
+                        via = "main";
+                    }
+                    if (sent && !loggedFirstMicSend->exchange(true, std::memory_order_relaxed))
+                    {
+                        LOGI("Mobile sent first ClientMicAudioFrame via %s transport (seq=%u, %uHz, %uch, %uB)",
+                             via, hdr->sequence, sampleRate, channels, payloadBytes);
+                    }
                 });
+            return started ? 1 : 0;
         }
         else
         {
             ctx->audio.StopMicCapture();
+            return 1;
         }
     }
 

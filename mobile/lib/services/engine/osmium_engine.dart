@@ -718,9 +718,11 @@ class OsmiumEngine {
     );
   }
 
-  void setMicCaptureEnabled(Pointer<Void>? session, bool enabled) {
-    if (session == null || session == nullptr) return;
-    _bindings?.setMicCaptureEnabled(session, enabled ? 1 : 0);
+  bool setMicCaptureEnabled(Pointer<Void>? session, bool enabled) {
+    if (session == null || session == nullptr) return false;
+    final fn = _bindings?.setMicCaptureEnabled;
+    if (fn == null) return false;
+    return fn(session, enabled ? 1 : 0) != 0;
   }
 
   void setTextFocusTracking(Pointer<Void>? session, bool enabled) {

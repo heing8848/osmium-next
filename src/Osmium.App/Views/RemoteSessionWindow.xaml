@@ -523,6 +523,51 @@
                     </StackPanel>
                 </Button>
 
+                <Button x:Name="MicToolbarButton"
+                        Height="28"
+                        Padding="10,0"
+                        CornerRadius="6"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource OsmiumSubtlePillBrush}"
+                        BorderThickness="0"
+                        IsTabStop="False"
+                        UseSystemFocusVisuals="False"
+                        Click="MicToolbarButton_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="RootBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  Foreground="{TemplateBinding Foreground}"
+                                                  Content="{TemplateBinding Content}"
+                                                  ContentTemplate="{TemplateBinding ContentTemplate}" />
+                            </Border>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <FontIcon x:Name="MicToolbarIcon"
+                                  Glyph="&#xE720;"
+                                  FontSize="13"
+                                  VerticalAlignment="Center" />
+                        <TextBlock x:Name="MicToolbarBtnText"
+                                   Text="麦克风"
+                                   FontSize="12"
+                                   FontWeight="Medium"
+                                   VerticalAlignment="Center" />
+                        <Ellipse x:Name="MicActiveDot"
+                                 Width="7"
+                                 Height="7"
+                                 Fill="#34D399"
+                                 Visibility="Collapsed"
+                                 VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
                 <Button x:Name="FileTransferToolbarButton"
                         Height="28"
                         Padding="10,0"
