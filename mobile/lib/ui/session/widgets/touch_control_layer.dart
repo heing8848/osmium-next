@@ -59,6 +59,7 @@ class TouchControlLayer extends StatefulWidget {
     required this.signals,
     required this.videoReveal,
     required this.controlMode,
+    this.nativeWindowsTouch = false,
     this.autoGameRelative = true,
     this.onExitGameRelative,
     required this.sensitivity,
@@ -76,6 +77,7 @@ class TouchControlLayer extends StatefulWidget {
   /// 0..1: fades and slightly scales the video in when the first frame lands.
   final Animation<double> videoReveal;
   final ControlMode controlMode;
+  final bool nativeWindowsTouch;
   final bool autoGameRelative;
   final VoidCallback? onExitGameRelative;
   final double sensitivity;
@@ -125,15 +127,31 @@ class TouchControlLayerState extends State<TouchControlLayer>
   static const int _leftButton = 1;
   static const int _rightButton = 3;
 
-  static const Duration _holdDelay = Duration(milliseconds: 380);
+  static const Duration _holdDelay = Duration(milliseconds: 320);
+  static const Duration _directHoldPressDelay = Duration(milliseconds: 135);
+  static const Duration _directHoldPressNoPinchDelay = Duration(
+    milliseconds: 70,
+  );
+  static const Duration _precisionTapCommitDelay = Duration(milliseconds: 185);
+  static const Duration _precisionTapDragWindow = Duration(milliseconds: 420);
+  static const Duration _precisionTapDragHoldDelay = Duration(
+    milliseconds: 130,
+  );
+  static const Duration _precisionFollowUpHoldDelay = Duration(
+    milliseconds: 180,
+  );
   static const Duration _twoFingerTapWindow = Duration(milliseconds: 400);
   static const double _touchSlop = 8.0;
+  static const double _directSlideSlop = 6.0;
+  static const double _precisionHoldCancelSlop = 12.0;
+  static const double _precisionTapDragSlop = 44.0;
   // Two-finger jitter allowed before a tap becomes a pinch or a scroll.
   static const double _pinchSlop = 18.0;
   static const double _scrollSlop = 14.0;
-  // Matches the Windows default double-click time.
-  static const Duration _doubleTapWindow = Duration(milliseconds: 500);
-  static const double _doubleTapSlop = 32.0;
+  // Tight enough that rapid taps on adjacent game UI buttons/cards/slots are
+  // never hijacked onto the previous tap's coordinates.
+  static const Duration _doubleTapWindow = Duration(milliseconds: 380);
+  static const double _doubleTapSlop = 14.0;
 
   // The last left tap in direct touch, kept briefly so the next tap can land
   // on the exact same host pixel.
@@ -148,12 +166,27 @@ class TouchControlLayerState extends State<TouchControlLayer>
   static const int _stalePointerTimeoutMs = 1500;
   Offset? _downPos;
   Offset? _lastSinglePos;
+  Offset? _directDownNorm;
+  int _lastDirectAbsMoveMs = 0;
+  bool _directZoomedOnDown = false;
   bool _movedBeyondSlop = false;
   bool _armed = false;
   bool _dragging = false;
   // Set once a second finger joins; the finger left behind does nothing.
   bool _singleConsumed = false;
   Timer? _longPressTimer;
+  Timer? _hoverClickTimer;
+  int? _pendingHoverClickBtn;
+  Duration _pendingHoverClickHold = const Duration(milliseconds: 48);
+  Timer? _precisionTapCommitTimer;
+  Timer? _precisionTapDragHoldTimer;
+  Timer? _doubleClickSecondTimer;
+  bool _precisionTapPending = false;
+  bool _precisionTapDragCandidate = false;
+  bool _precisionTapDragConsumedPendingTap = false;
+  int _lastPrecisionTapUpMs = 0;
+  Offset? _lastPrecisionTapPos;
+  Size _pendingPrecisionTapViewport = Size.zero;
 
   // Native touch: the lone finger forwarded as a touchscreen contact and its
   // position on the host display. Whether the host takes touch (and whether
@@ -337,8 +370,13 @@ class TouchControlLayerState extends State<TouchControlLayer>
       );
     }
     if (widget.pinchZoomEnabled != oldWidget.pinchZoomEnabled ||
-        widget.controlMode != oldWidget.controlMode) {
+        widget.controlMode != oldWidget.controlMode ||
+        widget.nativeWindowsTouch != oldWidget.nativeWindowsTouch) {
       _cancelRemoteContacts();
+    }
+    if (widget.nativeWindowsTouch != oldWidget.nativeWindowsTouch ||
+        widget.controlMode != oldWidget.controlMode) {
+      _clearStuckPointerState();
     }
     if (!widget.pinchZoomEnabled && oldWidget.pinchZoomEnabled) {
       if (_touchPointer != null) _touchLift(TouchPhase.cancel);
@@ -364,6 +402,18 @@ class TouchControlLayerState extends State<TouchControlLayer>
   void _clearStuckPointerState() {
     _cancelRemoteContacts();
     _flushPendingTapUp();
+    _hoverClickTimer?.cancel();
+    _hoverClickTimer = null;
+    _pendingHoverClickBtn = null;
+    _precisionTapCommitTimer?.cancel();
+    _precisionTapCommitTimer = null;
+    _precisionTapPending = false;
+    _precisionTapDragHoldTimer?.cancel();
+    _precisionTapDragHoldTimer = null;
+    _doubleClickSecondTimer?.cancel();
+    _doubleClickSecondTimer = null;
+    _precisionTapDragCandidate = false;
+    _precisionTapDragConsumedPendingTap = false;
     if (_touchPointer != null) _touchLift(TouchPhase.cancel);
     if (_dragging || _precisionDragging) {
       widget.controller.sendMouseButton(_leftButton, false);
@@ -434,6 +484,10 @@ class TouchControlLayerState extends State<TouchControlLayer>
       widget.controller.sendMouseButton(_leftButton, false);
     }
     _longPressTimer?.cancel();
+    _hoverClickTimer?.cancel();
+    _precisionTapCommitTimer?.cancel();
+    _precisionTapDragHoldTimer?.cancel();
+    _doubleClickSecondTimer?.cancel();
     _multiTapTimer?.cancel();
     _doubleTapTimer?.cancel();
     _fineMoveFadeTimer?.cancel();
@@ -813,10 +867,25 @@ class TouchControlLayerState extends State<TouchControlLayer>
     }
   }
 
+  void _flushPendingHoverClick() {
+    if (_hoverClickTimer == null) return;
+    _hoverClickTimer!.cancel();
+    _hoverClickTimer = null;
+    final btn = _pendingHoverClickBtn;
+    _pendingHoverClickBtn = null;
+    if (btn != null && mounted) {
+      widget.controller.sendMouseClick(
+        btn,
+        holdDuration: _pendingHoverClickHold,
+      );
+    }
+  }
+
   void _onPointerDown(PointerDownEvent e, Size viewport) {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     _pruneStalePointers(nowMs);
     _pointerLastSeenMs[e.pointer] = nowMs;
+    _flushPendingHoverClick();
     widget.onUserInteraction();
     if (_isGameRelativeActive) {
       _onGamePointerDown(e, nowMs);
@@ -824,6 +893,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     }
     final nativeTouch =
         widget.controlMode == ControlMode.directTouch &&
+        widget.nativeWindowsTouch &&
         widget.controller.hostStatus.touchInput;
     if (_remoteContacts.isNotEmpty ||
         (_activePointers.isEmpty && nativeTouch && !widget.pinchZoomEnabled)) {
@@ -900,15 +970,146 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
     _downPos = e.localPosition;
     _lastSinglePos = e.localPosition;
+    _directDownNorm = null;
+    _directZoomedOnDown = _zoomed;
     _movedBeyondSlop = false;
     _armed = false;
     _dragging = false;
     _singleConsumed = false;
+    _precisionTapDragCandidate = false;
+    _precisionTapDragConsumedPendingTap = false;
     _longPressTimer?.cancel();
+    _precisionTapDragHoldTimer?.cancel();
+
+    if (widget.controlMode == ControlMode.directTouch) {
+      // Hardware Mouse Direct Touch: move host cursor immediately on press so
+      // hover-sensitive PC game UI receives WM_MOUSEMOVE before any click/drag.
+      if (!_directZoomedOnDown) {
+        final followUp = _followUpNorm(e.localPosition);
+        final norm =
+            followUp ??
+            _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
+        _directDownNorm = norm;
+        _sendPointer(norm);
+        _lastDirectAbsMoveMs = nowMs;
+        _longPressTimer = Timer(
+          widget.pinchZoomEnabled
+              ? _directHoldPressDelay
+              : _directHoldPressNoPinchDelay,
+          () => _beginDirectLeftHold(viewport),
+        );
+      } else {
+        // When zoomed in, quick slide pans the zoomed view; holding 320ms
+        // grabs Left Mouse Button so the user can drag on the host.
+        _longPressTimer = Timer(_holdDelay, () => _beginDirectLeftHold(viewport));
+      }
+      return;
+    }
+
+    // ControlMode.precisionMouse: check for QQ-Remote / laptop-trackpad
+    // "tap once, then press & hold/slide to drag" (Tap-then-Hold-Drag).
+    final tapAgeMs = nowMs - _lastPrecisionTapUpMs;
+    final nearLastTap =
+        _lastPrecisionTapPos != null &&
+        (e.localPosition - _lastPrecisionTapPos!).distance <=
+            _precisionTapDragSlop;
+    if (_precisionTapPending) {
+      if (nearLastTap) {
+        // Intercept the pending click before it fires so dragging window title
+        // bars, files, or game items never triggers an accidental double-click!
+        _precisionTapCommitTimer?.cancel();
+        _precisionTapCommitTimer = null;
+        _precisionTapPending = false;
+        _precisionTapDragCandidate = true;
+        _precisionTapDragConsumedPendingTap = true;
+        _precisionTapDragHoldTimer = Timer(
+          _precisionTapDragHoldDelay,
+          _activatePrecisionTapDrag,
+        );
+        return;
+      } else {
+        _commitPendingPrecisionTap();
+      }
+    } else if (_lastPrecisionTapUpMs > 0 &&
+        tapAgeMs <= _precisionTapDragWindow.inMilliseconds &&
+        nearLastTap &&
+        !_precisionDragging) {
+      // Follow-up press within 185..420ms after Tap #1 (QQ-Remote style: tap
+      // once to select, then hold 180ms to grab & drag; sliding immediately
+      // still moves the cursor normally so you never accidentally drag after clicking).
+      _precisionTapDragCandidate = true;
+      _precisionTapDragConsumedPendingTap = false;
+      _precisionTapDragHoldTimer = Timer(
+        _precisionFollowUpHoldDelay,
+        _activatePrecisionTapDrag,
+      );
+      return;
+    }
+
     _longPressTimer = Timer(_holdDelay, () => _arm(viewport));
   }
 
-  /// The hold registered: moving now drags, lifting right-clicks.
+  /// Hardware Mouse Direct Touch: finger held still long enough -> press and
+  /// hold Left Mouse Button (supports hold-to-charge / press-and-hold in games
+  /// and seamless transition into dragging without waiting for a right-click ring).
+  void _beginDirectLeftHold(Size viewport) {
+    if (!mounted ||
+        _movedBeyondSlop ||
+        _singleConsumed ||
+        _activePointers.length != 1 ||
+        _downPos == null ||
+        _dragging) {
+      return;
+    }
+    if (_directZoomedOnDown) {
+      _hapticMedium();
+      _directDownNorm = _pointAt(_downPos!, viewport);
+      _lastDirectAbsMoveMs = DateTime.now().millisecondsSinceEpoch;
+    } else if (_directDownNorm != null) {
+      _sendPointer(_directDownNorm!);
+    }
+    _dragging = true;
+    widget.controller.sendMouseButton(_leftButton, true);
+    _addRipple(_downPos!);
+  }
+
+  void _commitPendingPrecisionTap() {
+    _precisionTapCommitTimer?.cancel();
+    _precisionTapCommitTimer = null;
+    if (!_precisionTapPending) return;
+    _precisionTapPending = false;
+    if (!mounted) return;
+    final vp = _pendingPrecisionTapViewport.isEmpty
+        ? _lastViewport
+        : _pendingPrecisionTapViewport;
+    if (vp.isEmpty) return;
+    _click(vp, right: false, at: Offset.zero);
+  }
+
+  void _activatePrecisionTapDrag() {
+    _precisionTapDragHoldTimer?.cancel();
+    _precisionTapDragHoldTimer = null;
+    if (!mounted ||
+        _singleConsumed ||
+        _activePointers.length != 1 ||
+        !_precisionTapDragCandidate ||
+        _dragging ||
+        _precisionDragging) {
+      return;
+    }
+    _dragging = true;
+    _precisionTapDragConsumedPendingTap = false;
+    _hapticMedium();
+    widget.controller.sendAbsoluteMouse(
+      _cursorNorm.value.dx,
+      _cursorNorm.value.dy,
+    );
+    widget.controller.sendMouseButton(_leftButton, true);
+    _setLoupe(true);
+    setState(() {});
+  }
+
+  /// The hold registered in precisionMouse: moving now drags, lifting right-clicks.
   void _arm(Size viewport) {
     if (!mounted ||
         _movedBeyondSlop ||
@@ -919,9 +1120,8 @@ class TouchControlLayerState extends State<TouchControlLayer>
     }
     _armed = true;
     _hapticMedium();
-    if (widget.controlMode == ControlMode.directTouch) {
-      _pointAt(_downPos!, viewport);
-    }
+    _setLoupe(true);
+    setState(() {});
   }
 
   void _onPointerMove(PointerMoveEvent e, Size viewport) {
@@ -969,14 +1169,40 @@ class TouchControlLayerState extends State<TouchControlLayer>
     }
 
     if (!_movedBeyondSlop) {
-      if ((e.localPosition - _downPos!).distance <= _touchSlop) return;
+      final slop = widget.controlMode == ControlMode.directTouch
+          ? _directSlideSlop
+          : (_precisionTapDragConsumedPendingTap
+                ? _directSlideSlop
+                : (_armed ? _touchSlop : _precisionHoldCancelSlop));
+      if ((e.localPosition - _downPos!).distance <= slop) return;
       _movedBeyondSlop = true;
       _longPressTimer?.cancel();
+      _precisionTapDragHoldTimer?.cancel();
       _forgetTap();
-      // The dock's drag toggle already holds the button down.
-      if (_armed && !_precisionDragging) {
+
+      if (widget.controlMode == ControlMode.directTouch) {
+        if (!_directZoomedOnDown && !_dragging) {
+          // Instant slide-to-drag in Hardware Mouse Direct Touch (cards, map,
+          // inventory, sliders, drag-camera) with zero 380ms wait!
+          final startNorm =
+              _directDownNorm ??
+              _viewportToNorm(_downPos!, _computeVideoRect(viewport));
+          _sendPointer(startNorm);
+          _dragging = true;
+          widget.controller.sendMouseButton(_leftButton, true);
+        }
+      } else if (_precisionTapDragConsumedPendingTap &&
+          !_dragging &&
+          !_precisionDragging) {
+        _activatePrecisionTapDrag();
+      } else if (_armed && !_precisionDragging && !_dragging) {
         _dragging = true;
+        widget.controller.sendAbsoluteMouse(
+          _cursorNorm.value.dx,
+          _cursorNorm.value.dy,
+        );
         widget.controller.sendMouseButton(_leftButton, true);
+        setState(() {});
       }
     }
 
@@ -986,7 +1212,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
     if (widget.controlMode == ControlMode.precisionMouse) {
       _moveCursorBy(step, viewport);
-    } else if (_dragging || !_zoomed) {
+    } else if (_dragging || !_directZoomedOnDown) {
       _pointAt(e.localPosition, viewport);
     } else {
       setState(() => _pan = _clampPan(_pan + step, _zoom, viewport));
@@ -1091,14 +1317,88 @@ class TouchControlLayerState extends State<TouchControlLayer>
     }
 
     _longPressTimer?.cancel();
+    _precisionTapDragHoldTimer?.cancel();
     if (!_singleConsumed) {
       if (_dragging) {
+        if (widget.controlMode == ControlMode.directTouch && _movedBeyondSlop) {
+          _pointAt(e.localPosition, viewport);
+        }
         widget.controller.sendMouseButton(_leftButton, false);
+        if (widget.controlMode == ControlMode.directTouch &&
+            !_movedBeyondSlop &&
+            _downPos != null &&
+            _directDownNorm != null) {
+          _rememberTap(_downPos!, _directDownNorm!);
+        }
         if (widget.controlMode == ControlMode.precisionMouse) {
+          _dragging = false;
+          _armed = false;
           _setLoupe(_precisionDragging || _isFineMoving);
+          setState(() {});
         }
       } else if (!_movedBeyondSlop) {
-        _click(right: _armed, at: _downPos ?? e.localPosition, viewport);
+        if (widget.controlMode == ControlMode.precisionMouse) {
+          if (_armed) {
+            _armed = false;
+            _setLoupe(_precisionDragging || _isFineMoving);
+            setState(() {});
+            _click(viewport, right: true, at: _downPos ?? e.localPosition);
+          } else if (_precisionTapDragCandidate) {
+            // Quick lift on Tap #2 -> crisp Double-Click!
+            _lastPrecisionTapUpMs = 0;
+            _lastPrecisionTapPos = null;
+            if (_precisionTapDragConsumedPendingTap) {
+              _click(
+                viewport,
+                right: false,
+                at: Offset.zero,
+                holdDuration: const Duration(milliseconds: 30),
+              );
+              _doubleClickSecondTimer?.cancel();
+              _doubleClickSecondTimer = Timer(
+                const Duration(milliseconds: 65),
+                () {
+                  _doubleClickSecondTimer = null;
+                  if (mounted) {
+                    _click(
+                      viewport,
+                      right: false,
+                      at: Offset.zero,
+                      holdDuration: const Duration(milliseconds: 35),
+                    );
+                  }
+                },
+              );
+            } else {
+              _click(viewport, right: false, at: Offset.zero);
+            }
+          } else if (_precisionDragging) {
+            _click(viewport, right: false, at: Offset.zero);
+          } else {
+            // Defer single-click briefly (155ms) so a rapid follow-up press+drag
+            // becomes a clean Tap-then-Hold-Drag without double-clicking.
+            _lastPrecisionTapUpMs = DateTime.now().millisecondsSinceEpoch;
+            _lastPrecisionTapPos = e.localPosition;
+            _pendingPrecisionTapViewport = viewport;
+            _precisionTapPending = true;
+            _precisionTapCommitTimer?.cancel();
+            _precisionTapCommitTimer = Timer(
+              _precisionTapCommitDelay,
+              _commitPendingPrecisionTap,
+            );
+          }
+        } else {
+          _click(
+            viewport,
+            right: false,
+            at: _downPos ?? e.localPosition,
+            ensureHover: true,
+          );
+        }
+      } else if (widget.controlMode == ControlMode.precisionMouse && _armed) {
+        _armed = false;
+        _setLoupe(_precisionDragging || _isFineMoving);
+        setState(() {});
       }
     }
     _resetSingle();
@@ -1347,8 +1647,15 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   /// Left or right click: at the finger in direct touch, at the cursor in
   /// precision mode. The ripple is the feedback; no vibration.
-  void _click(Size viewport, {required bool right, required Offset at}) {
+  void _click(
+    Size viewport, {
+    required bool right,
+    required Offset at,
+    bool ensureHover = false,
+    Duration holdDuration = const Duration(milliseconds: 48),
+  }) {
     Offset ripplePos;
+    var movedJustNow = false;
     if (widget.controlMode != ControlMode.directTouch) {
       widget.controller.sendAbsoluteMouse(
         _cursorNorm.value.dx,
@@ -1358,20 +1665,51 @@ class TouchControlLayerState extends State<TouchControlLayer>
     } else if (right) {
       _forgetTap();
       _pointAt(at, viewport);
+      movedJustNow = true;
       ripplePos = at;
+    } else if (_directDownNorm != null && !_directZoomedOnDown) {
+      // Cursor was already positioned on PointerDown; keep the exact spot.
+      _sendPointer(_directDownNorm!);
+      ripplePos = at;
+      _rememberTap(at, _directDownNorm!);
     } else if (_lastTapPos != null &&
         (at - _lastTapPos!).distance <= _doubleTapSlop) {
-      // Windows pairs clicks into a double click only within a few host
-      // pixels, and one phone pixel spans about five, so a follow-up tap
-      // reuses the first tap's exact spot. Triple clicks chain the same way.
       _sendPointer(_lastTapNorm!);
+      movedJustNow = true;
       ripplePos = _lastTapPos!;
       _rememberTap(ripplePos, _lastTapNorm!);
     } else {
       _rememberTap(at, _pointAt(at, viewport));
+      movedJustNow = true;
       ripplePos = at;
     }
-    widget.controller.sendMouseClick(right ? _rightButton : _leftButton);
+    final btn = right ? _rightButton : _leftButton;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final elapsedSinceMove = movedJustNow ? 0 : (nowMs - _lastDirectAbsMoveMs);
+    if (ensureHover && elapsedSinceMove < 14) {
+      // Guarantee at least ~1 frame of hover before LeftDown so hover-gated
+      // PC game UI buttons register reliably on the very first tap.
+      final waitMs = (14 - elapsedSinceMove).clamp(1, 16);
+      _hoverClickTimer?.cancel();
+      _pendingHoverClickBtn = btn;
+      _pendingHoverClickHold = holdDuration;
+      _hoverClickTimer = Timer(Duration(milliseconds: waitMs), () {
+        _hoverClickTimer = null;
+        final pendingBtn = _pendingHoverClickBtn;
+        _pendingHoverClickBtn = null;
+        if (mounted && pendingBtn != null) {
+          widget.controller.sendMouseClick(
+            pendingBtn,
+            holdDuration: _pendingHoverClickHold,
+          );
+        }
+      });
+    } else {
+      _hoverClickTimer?.cancel();
+      _hoverClickTimer = null;
+      _pendingHoverClickBtn = null;
+      widget.controller.sendMouseClick(btn, holdDuration: holdDuration);
+    }
     _addRipple(ripplePos, rightClick: right);
   }
 
@@ -1396,7 +1734,14 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   void _endTwoFinger(Size viewport) {
     _multiTapTimer?.cancel();
-    if (_multiTapEligible) _click(viewport, right: true, at: _multiTapPos);
+    if (_multiTapEligible) {
+      _click(
+        viewport,
+        right: true,
+        at: _multiTapPos,
+        ensureHover: widget.controlMode == ControlMode.directTouch,
+      );
+    }
     _multiTapEligible = false;
     if (_twoMode == _TwoFingerMode.pinch) _settleZoom(viewport);
     _twoMode = _TwoFingerMode.undecided;
@@ -1414,9 +1759,24 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   void _cancelSingleFingerPending() {
     _longPressTimer?.cancel();
+    _precisionTapDragHoldTimer?.cancel();
+    if (_precisionTapPending) {
+      _precisionTapCommitTimer?.cancel();
+      _precisionTapCommitTimer = null;
+      _precisionTapPending = false;
+    }
     if (_dragging) {
       _dragging = false;
       widget.controller.sendMouseButton(_leftButton, false);
+      if (widget.controlMode == ControlMode.precisionMouse && mounted) {
+        _setLoupe(_precisionDragging || _isFineMoving);
+        setState(() {});
+      }
+    }
+    if (_armed && widget.controlMode == ControlMode.precisionMouse && mounted) {
+      _armed = false;
+      _setLoupe(_precisionDragging || _isFineMoving);
+      setState(() {});
     }
     _singleConsumed = true;
   }
@@ -1424,10 +1784,14 @@ class TouchControlLayerState extends State<TouchControlLayer>
   void _resetSingle() {
     _downPos = null;
     _lastSinglePos = null;
+    _directDownNorm = null;
+    _directZoomedOnDown = false;
     _movedBeyondSlop = false;
     _armed = false;
     _dragging = false;
     _singleConsumed = false;
+    _precisionTapDragCandidate = false;
+    _precisionTapDragConsumedPendingTap = false;
   }
 
   void _resetZoom() {
@@ -1519,7 +1883,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
                     painter: _PrecisionCursorPainter(
                       norm: _cursorNorm,
                       rectOf: () => _computeVideoRect(viewport),
-                      dragging: _precisionDragging,
+                      dragging: _precisionDragging || _dragging || _armed,
                       loupe: _loupe,
                       repaint: _cursorRepaint,
                     ),

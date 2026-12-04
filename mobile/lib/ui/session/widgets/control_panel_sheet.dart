@@ -484,15 +484,27 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             s.copyWith(autoGameRelativeMouse: v),
           ),
         ),
-        if (isDirect)
+        if (isDirect) ...[
           _ToggleRow(
-            label: '允许电脑平板虚拟键盘',
-            subtitle: '关闭可避免与当前输入法键盘重叠',
-            value: s.allowHostTabletKeyboard,
+            label: 'Windows 原生触屏',
+            subtitle: s.nativeWindowsTouch
+                ? '发送系统触屏信号（适合平板手写/白板，部分 PC 游戏不识别）'
+                : '默认硬件鼠标直触 · 按住滑屏直接拖拽，双指点右键，兼容全游戏',
+            value: s.nativeWindowsTouch,
             onChanged: (v) => widget.onSettingsChanged(
-              s.copyWith(allowHostTabletKeyboard: v),
+              s.copyWith(nativeWindowsTouch: v),
             ),
           ),
+          if (s.nativeWindowsTouch)
+            _ToggleRow(
+              label: '允许电脑平板虚拟键盘',
+              subtitle: '关闭可避免与当前输入法键盘重叠',
+              value: s.allowHostTabletKeyboard,
+              onChanged: (v) => widget.onSettingsChanged(
+                s.copyWith(allowHostTabletKeyboard: v),
+              ),
+            ),
+        ],
         if (!isDirect) ...[
           _SliderRow(
             label: isGame ? '视角灵敏度' : '指针速度',
@@ -506,6 +518,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
           if (isPrecision)
             _ToggleRow(
               label: '放大镜',
+              subtitle: '支持「轻点一下再按住拖」与「长按拖动物件」',
               value: s.precisionMagnifierEnabled,
               onChanged: (v) => widget.onSettingsChanged(
                 s.copyWith(precisionMagnifierEnabled: v),

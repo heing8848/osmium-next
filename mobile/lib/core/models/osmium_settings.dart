@@ -57,6 +57,7 @@ class ConnectionHistoryEntry {
 class OsmiumSettings {
   const OsmiumSettings({
     this.controlMode = ControlMode.directTouch,
+    this.nativeWindowsTouch = false,
     this.autoGameRelativeMouse = true,
     this.cursorSensitivity = 1.15,
     this.precisionMagnifierEnabled = true,
@@ -114,6 +115,11 @@ class OsmiumSettings {
   });
 
   final ControlMode controlMode;
+
+  /// When false (default), [ControlMode.directTouch] injects hardware mouse
+  /// absolute positioning + left-button clicks/drags for full PC game
+  /// compatibility. When true, forwards Windows PT_TOUCH multi-touch contacts.
+  final bool nativeWindowsTouch;
   final bool autoGameRelativeMouse;
   final double cursorSensitivity;
   final bool precisionMagnifierEnabled;
@@ -360,6 +366,7 @@ class OsmiumSettings {
 
   OsmiumSettings copyWith({
     ControlMode? controlMode,
+    bool? nativeWindowsTouch,
     bool? autoGameRelativeMouse,
     double? cursorSensitivity,
     bool? precisionMagnifierEnabled,
@@ -419,6 +426,7 @@ class OsmiumSettings {
   }) {
     return OsmiumSettings(
       controlMode: controlMode ?? this.controlMode,
+      nativeWindowsTouch: nativeWindowsTouch ?? this.nativeWindowsTouch,
       autoGameRelativeMouse:
           autoGameRelativeMouse ?? this.autoGameRelativeMouse,
       cursorSensitivity: cursorSensitivity ?? this.cursorSensitivity,
@@ -497,6 +505,7 @@ class OsmiumSettings {
 
   Map<String, dynamic> toJson() => {
     'controlMode': controlMode.index,
+    'nativeWindowsTouch': nativeWindowsTouch,
     'autoGameRelativeMouse': autoGameRelativeMouse,
     'cursorSensitivity': cursorSensitivity,
     'precisionMagnifierEnabled': precisionMagnifierEnabled,
@@ -581,6 +590,7 @@ class OsmiumSettings {
         json['controlMode'],
         ControlMode.directTouch,
       ),
+      nativeWindowsTouch: json['nativeWindowsTouch'] == true,
       autoGameRelativeMouse: json['autoGameRelativeMouse'] != false,
       cursorSensitivity:
           (json['cursorSensitivity'] as num?)?.toDouble() ?? 1.15,

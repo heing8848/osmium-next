@@ -1634,6 +1634,30 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 ),
                                 const OsmiumCardDivider(),
                                 MiuixSwitchPreference(
+                                  title: 'Windows 原生触屏',
+                                  summary: '默认关闭（硬件鼠标直触兼容游戏）；开启后发送系统触摸屏信号',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.pan_tool_alt_outlined,
+                                  ),
+                                  value: s.nativeWindowsTouch,
+                                  onChanged: (v) => _update(
+                                    s.copyWith(nativeWindowsTouch: v),
+                                  ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
+                                  title: '3D 游戏自动切相对视角',
+                                  summary: '检测到电脑游戏隐藏/锁定光标时自动启用 360° 转向',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.sports_esports_outlined,
+                                  ),
+                                  value: s.autoGameRelativeMouse,
+                                  onChanged: (v) => _update(
+                                    s.copyWith(autoGameRelativeMouse: v),
+                                  ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
                                   title: '精细放大镜',
                                   startAction: const OsmiumPrefIcon(
                                     Icons.zoom_in_rounded,

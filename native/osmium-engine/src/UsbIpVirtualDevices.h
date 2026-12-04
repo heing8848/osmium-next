@@ -17,9 +17,12 @@ namespace osmium
 {
     struct VirtualMouseReport
     {
+        uint8_t reportId = 1; // 1 = Relative Mouse (Col01), 2 = Absolute Mouse (Col02)
         uint8_t buttons = 0;
         int16_t dx = 0;
         int16_t dy = 0;
+        uint16_t absX = 0;
+        uint16_t absY = 0;
         int8_t wheel = 0;
         int8_t hwheel = 0;
     };
@@ -56,6 +59,7 @@ namespace osmium
         bool IsVirtualMouseActive() const { return m_MouseActive.load(); }
         bool HasActiveHidConsumer() const;
         void PushMouseDelta(int32_t dx, int32_t dy);
+        void PushMouseAbsolute(uint16_t absX, uint16_t absY);
         void PushMouseButton(uint8_t buttonMaskBit, bool isDown);
         void PushMouseWheel(int8_t wheel, int8_t hwheel);
 

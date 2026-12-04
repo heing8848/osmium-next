@@ -525,6 +525,7 @@ namespace osmium
         virtual uint32_t Speed() const = 0;
         virtual uint16_t Vid() const = 0;
         virtual uint16_t Pid() const = 0;
+        virtual uint16_t BcdDevice() const { return 0x0100; }
         virtual uint8_t NumInterfaces() const = 0;
         virtual UsbipInterfaceWire GetInterfaceSummary(uint8_t idx) const = 0;
         virtual void ServeConnection(SOCKET sock, std::atomic<bool>& serverStop) = 0;
@@ -539,7 +540,7 @@ namespace osmium
             u.speed = Swap32(Speed());
             u.idVendor = Swap16(Vid());
             u.idProduct = Swap16(Pid());
-            u.bcdDevice = Swap16(0x0100);
+            u.bcdDevice = Swap16(BcdDevice());
             u.bDeviceClass = 0;
             u.bDeviceSubClass = 0;
             u.bDeviceProtocol = 0;
@@ -554,46 +555,84 @@ namespace osmium
     public:
         HidMouseDevice()
         {
+            // Dual Top-Level Collection HID Mouse (mirroring UU Remote's Col02 + Col03):
+            //   Report ID 1 (8 bytes): Relative gaming mouse (5 buttons + 16-bit Rel X/Y + Wheel + AC Pan)
+            //   Report ID 2 (6 bytes): Absolute hardware mouse (5 buttons always 0 + 16-bit Abs X/Y 0..32767)
+            // Keeping all button edges on Report ID 1 guarantees zero cross-collection stuck buttons while
+            // letting primary-display taps/drags move the kernel cursor with hDevice != NULL & no LLMHF_INJECTED.
             m_HidReportDesc = {
-                0x05, 0x01,
-                0x09, 0x02,
-                0xA1, 0x01,
-                0x09, 0x01,
-                0xA1, 0x00,
-                0x05, 0x09,
-                0x19, 0x01,
-                0x29, 0x05,
-                0x15, 0x00,
-                0x25, 0x01,
-                0x95, 0x05,
-                0x75, 0x01,
-                0x81, 0x02,
-                0x95, 0x01,
-                0x75, 0x03,
-                0x81, 0x03,
-                0x05, 0x01,
-                0x09, 0x30,
-                0x09, 0x31,
-                0x16, 0x01, 0x80,
-                0x26, 0xFF, 0x7F,
-                0x75, 0x10,
-                0x95, 0x02,
-                0x81, 0x06,
-                0x09, 0x38,
-                0x15, 0x81,
-                0x25, 0x7F,
-                0x75, 0x08,
-                0x95, 0x01,
-                0x81, 0x06,
-                0x05, 0x0C,
-                0x0A, 0x38, 0x02,
-                0x15, 0x81,
-                0x25, 0x7F,
-                0x75, 0x08,
-                0x95, 0x01,
-                0x81, 0x06,
-                0xC0,
-                0xC0
+                // --- Collection 1: Report ID 1 = Relative Mouse (8 bytes) ---
+                0x05, 0x01,       // Usage Page (Generic Desktop)
+                0x09, 0x02,       // Usage (Mouse)
+                0xA1, 0x01,       // Collection (Application)
+                0x85, 0x01,       //   Report ID (1)
+                0x09, 0x01,       //   Usage (Pointer)
+                0xA1, 0x00,       //   Collection (Physical)
+                0x05, 0x09,       //     Usage Page (Button)
+                0x19, 0x01,       //     Usage Minimum (1)
+                0x29, 0x05,       //     Usage Maximum (5)
+                0x15, 0x00,       //     Logical Minimum (0)
+                0x25, 0x01,       //     Logical Maximum (1)
+                0x95, 0x05,       //     Report Count (5)
+                0x75, 0x01,       //     Report Size (1)
+                0x81, 0x02,       //     Input (Data, Var, Abs)
+                0x95, 0x01,       //     Report Count (1)
+                0x75, 0x03,       //     Report Size (3)
+                0x81, 0x03,       //     Input (Const, Var, Abs)
+                0x05, 0x01,       //     Usage Page (Generic Desktop)
+                0x09, 0x30,       //     Usage (X)
+                0x09, 0x31,       //     Usage (Y)
+                0x16, 0x01, 0x80, //     Logical Minimum (-32767)
+                0x26, 0xFF, 0x7F, //     Logical Maximum (32767)
+                0x75, 0x10,       //     Report Size (16)
+                0x95, 0x02,       //     Report Count (2)
+                0x81, 0x06,       //     Input (Data, Var, Rel)
+                0x09, 0x38,       //     Usage (Wheel)
+                0x15, 0x81,       //     Logical Minimum (-127)
+                0x25, 0x7F,       //     Logical Maximum (127)
+                0x75, 0x08,       //     Report Size (8)
+                0x95, 0x01,       //     Report Count (1)
+                0x81, 0x06,       //     Input (Data, Var, Rel)
+                0x05, 0x0C,       //     Usage Page (Consumer)
+                0x0A, 0x38, 0x02, //     Usage (AC Pan)
+                0x15, 0x81,       //     Logical Minimum (-127)
+                0x25, 0x7F,       //     Logical Maximum (127)
+                0x75, 0x08,       //     Report Size (8)
+                0x95, 0x01,       //     Report Count (1)
+                0x81, 0x06,       //     Input (Data, Var, Rel)
+                0xC0,             //   End Collection (Physical)
+                0xC0,             // End Collection (Application)
+
+                // --- Collection 2: Report ID 2 = Absolute Mouse (6 bytes) ---
+                0x05, 0x01,       // Usage Page (Generic Desktop)
+                0x09, 0x02,       // Usage (Mouse)
+                0xA1, 0x01,       // Collection (Application)
+                0x85, 0x02,       //   Report ID (2)
+                0x09, 0x01,       //   Usage (Pointer)
+                0xA1, 0x00,       //   Collection (Physical)
+                0x05, 0x09,       //     Usage Page (Button)
+                0x19, 0x01,       //     Usage Minimum (1)
+                0x29, 0x05,       //     Usage Maximum (5)
+                0x15, 0x00,       //     Logical Minimum (0)
+                0x25, 0x01,       //     Logical Maximum (1)
+                0x95, 0x05,       //     Report Count (5)
+                0x75, 0x01,       //     Report Size (1)
+                0x81, 0x02,       //     Input (Data, Var, Abs)
+                0x95, 0x01,       //     Report Count (1)
+                0x75, 0x03,       //     Report Size (3)
+                0x81, 0x03,       //     Input (Const, Var, Abs)
+                0x05, 0x01,       //     Usage Page (Generic Desktop)
+                0x09, 0x30,       //     Usage (X)
+                0x09, 0x31,       //     Usage (Y)
+                0x15, 0x00,       //     Logical Minimum (0)
+                0x26, 0xFF, 0x7F, //     Logical Maximum (32767)
+                0x35, 0x00,       //     Physical Minimum (0)
+                0x46, 0xFF, 0x7F, //     Physical Maximum (32767)
+                0x75, 0x10,       //     Report Size (16)
+                0x95, 0x02,       //     Report Count (2)
+                0x81, 0x02,       //     Input (Data, Var, Abs)
+                0xC0,             //   End Collection (Physical)
+                0xC0              // End Collection (Application)
             };
 
             const uint16_t hidLen = static_cast<uint16_t>(m_HidReportDesc.size());
@@ -601,12 +640,12 @@ namespace osmium
                 18, 0x01, 0x00, 0x02,
                 0x00, 0x00, 0x00, 64,
                 0xED, 0xFE, 0x01, 0x10,
-                0x00, 0x01, 1, 2, 3, 1
+                0x00, 0x02, 1, 2, 3, 1
             };
 
             m_ConfigDesc = {
                 9, 0x02, 34, 0, 1, 1, 0, 0xA0, 50,
-                9, 0x04, 0, 0, 1, 0x03, 0x01, 0x02, 0,
+                9, 0x04, 0, 0, 1, 0x03, 0x00, 0x00, 0,
                 9, 0x21, 0x11, 0x01, 0x00, 1, 0x22,
                 static_cast<uint8_t>(hidLen & 0xFF), static_cast<uint8_t>((hidLen >> 8) & 0xFF),
                 7, 0x05, 0x81, 0x03, 16, 0, 1
@@ -615,7 +654,7 @@ namespace osmium
             m_Str0 = {4, 0x03, 0x09, 0x04};
             m_Str1 = MakeUsbStringDesc(u"Osmium Virtual Hardware");
             m_Str2 = MakeUsbStringDesc(u"Osmium Virtual HID Mouse");
-            m_Str3 = MakeUsbStringDesc(u"OSMMOUSE001");
+            m_Str3 = MakeUsbStringDesc(u"OSMMOUSE002");
         }
 
         const char* BusId() const override { return "1-1"; }
@@ -623,11 +662,12 @@ namespace osmium
         uint32_t Speed() const override { return kUsbSpeedFull; }
         uint16_t Vid() const override { return 0xFEED; }
         uint16_t Pid() const override { return 0x1001; }
+        uint16_t BcdDevice() const override { return 0x0200; }
         uint8_t NumInterfaces() const override { return 1; }
 
         UsbipInterfaceWire GetInterfaceSummary(uint8_t) const override
         {
-            return {0x03, 0x01, 0x02, 0};
+            return {0x03, 0x00, 0x00, 0};
         }
 
         void EnqueueReport(const VirtualMouseReport& rpt)
@@ -640,19 +680,23 @@ namespace osmium
                 auto it = m_Reports.begin();
                 while (it != m_Reports.end() && m_Reports.size() >= 192)
                 {
-                    if (it->wheel == 0 && it->hwheel == 0 && (it->dx != 0 || it->dy != 0))
+                    auto next = std::next(it);
+                    if (next == m_Reports.end()) break;
+                    if (it->reportId == 1 && next->reportId == 1 &&
+                        it->wheel == 0 && it->hwheel == 0 && (it->dx != 0 || it->dy != 0) &&
+                        next->buttons == it->buttons && next->wheel == 0 && next->hwheel == 0)
                     {
-                        auto next = std::next(it);
-                        if (next != m_Reports.end() && next->buttons == it->buttons &&
-                            next->wheel == 0 && next->hwheel == 0)
-                        {
-                            next->dx = static_cast<int16_t>(std::clamp<int32_t>(
-                                static_cast<int32_t>(next->dx) + static_cast<int32_t>(it->dx), -32767, 32767));
-                            next->dy = static_cast<int16_t>(std::clamp<int32_t>(
-                                static_cast<int32_t>(next->dy) + static_cast<int32_t>(it->dy), -32767, 32767));
-                            it = m_Reports.erase(it);
-                            continue;
-                        }
+                        next->dx = static_cast<int16_t>(std::clamp<int32_t>(
+                            static_cast<int32_t>(next->dx) + static_cast<int32_t>(it->dx), -32767, 32767));
+                        next->dy = static_cast<int16_t>(std::clamp<int32_t>(
+                            static_cast<int32_t>(next->dy) + static_cast<int32_t>(it->dy), -32767, 32767));
+                        it = m_Reports.erase(it);
+                        continue;
+                    }
+                    if (it->reportId == 2 && next->reportId == 2)
+                    {
+                        it = m_Reports.erase(it);
+                        continue;
                     }
                     ++it;
                 }
@@ -757,13 +801,27 @@ namespace osmium
                     }
                     if (haveBoth)
                     {
-                        uint8_t wireRpt[7]{};
-                        wireRpt[0] = rpt.buttons;
-                        memcpy(wireRpt + 1, &rpt.dx, 2);
-                        memcpy(wireRpt + 3, &rpt.dy, 2);
-                        wireRpt[5] = static_cast<uint8_t>(rpt.wheel);
-                        wireRpt[6] = static_cast<uint8_t>(rpt.hwheel);
-                        uint32_t len = std::min<uint32_t>(sizeof(wireRpt),
+                        uint8_t wireRpt[8]{};
+                        uint32_t wireLen = 0;
+                        if (rpt.reportId == 2)
+                        {
+                            wireRpt[0] = 2;
+                            wireRpt[1] = 0; // Keep all button transitions strictly on Collection 1 (Report ID 1)
+                            memcpy(wireRpt + 2, &rpt.absX, 2);
+                            memcpy(wireRpt + 4, &rpt.absY, 2);
+                            wireLen = 6;
+                        }
+                        else
+                        {
+                            wireRpt[0] = 1;
+                            wireRpt[1] = rpt.buttons;
+                            memcpy(wireRpt + 2, &rpt.dx, 2);
+                            memcpy(wireRpt + 4, &rpt.dy, 2);
+                            wireRpt[6] = static_cast<uint8_t>(rpt.wheel);
+                            wireRpt[7] = static_cast<uint8_t>(rpt.hwheel);
+                            wireLen = 8;
+                        }
+                        uint32_t len = std::min<uint32_t>(wireLen,
                                                           static_cast<uint32_t>(std::max(
                                                               0, req.cmd_submit.transfer_buffer_length)));
                         if (!sendReply(req, 0, wireRpt, len))
@@ -855,7 +913,15 @@ namespace osmium
                         }
                         else if (reqType == 0xA1 && req == 0x01)
                         {
-                            resp.assign(7, 0);
+                            const uint8_t reportId = static_cast<uint8_t>(wValue & 0xFF);
+                            if (reportId == 2)
+                            {
+                                resp = {2, 0, 0, 0, 0, 0};
+                            }
+                            else
+                            {
+                                resp = {1, 0, 0, 0, 0, 0, 0, 0};
+                            }
                         }
                         else if (reqType == 0xA1 && req == 0x02)
                         {
@@ -2734,6 +2800,23 @@ namespace osmium
             rpt.dy = static_cast<int16_t>(std::clamp(stepY, -32767, 32767));
             dev->EnqueueReport(rpt);
         }
+    }
+
+    void UsbIpVirtualDevices::PushMouseAbsolute(uint16_t absX, uint16_t absY)
+    {
+        if (!m_MouseActive.load()) return;
+        std::shared_ptr<HidMouseDevice> dev;
+        {
+            std::lock_guard<std::mutex> dl(m_DeviceMutex);
+            dev = m_MouseDev;
+        }
+        if (!dev) return;
+        VirtualMouseReport rpt{};
+        rpt.reportId = 2;
+        rpt.buttons = 0;
+        rpt.absX = std::min<uint16_t>(absX, 32767U);
+        rpt.absY = std::min<uint16_t>(absY, 32767U);
+        dev->EnqueueReport(rpt);
     }
 
     void UsbIpVirtualDevices::PushMouseButton(uint8_t buttonMaskBit, bool isDown)

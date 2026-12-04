@@ -5921,6 +5921,12 @@ OSMIUM_API void Osmium_ClientSetMouseMode(void* clientHandle, int32_t mouseMode,
     if (!clientHandle) return;
     auto* ctx = static_cast<EmbeddedClientContext*>(clientHandle);
     ctx->mouseMode.store(mouseMode);
+    if (mouseMode == 1)
+    {
+        // Forced relative gaming mode: invalidate cached absolute point so virtual fire buttons
+        // never snap the host cursor back to an earlier touch/menu coordinate.
+        ctx->hasLastAbsMouse.store(false, std::memory_order_release);
+    }
     if (!ctx->transport) return;
     proto::ControlMouseModePayload pkt{};
     pkt.mouseMode = mouseMode;
@@ -6128,14 +6134,16 @@ OSMIUM_API void Osmium_ClientSendMouseButton(void* clientHandle, uint8_t button,
             ScheduleInputSyncBurstLocked(ctx);
         }
     }
-    if (ctx->transport->GetTransportRoute() != static_cast<int32_t>(TransportRoute::CloudRelay) &&
-        ctx->hasLastAbsMouse.load(std::memory_order_acquire))
+    if (isDown && ctx->hasLastAbsMouse.load(std::memory_order_acquire))
     {
+        // Ride the reliable KCP control channel (kAppFlagHasActionSeq) in strict FIFO order
+        // right ahead of InputMouseButton on ALL routes (including CloudRelay) so clicks never
+        // fire at stale cursor coordinates under UDP loss or reordering.
         proto::InputMouseMovePayload mv{};
         mv.isAbsolute = 1;
         mv.xOrDeltaX = ctx->lastAbsMouseX.load(std::memory_order_relaxed);
         mv.yOrDeltaY = ctx->lastAbsMouseY.load(std::memory_order_relaxed);
-        ctx->transport->SendEncrypted(proto::AppPacketType::InputMouseMove, &mv, sizeof(mv));
+        SendMustExecuteAction(ctx, proto::AppPacketType::InputMouseMove, &mv, sizeof(mv));
     }
     proto::InputMouseButtonPayload pkt{};
     pkt.button = button;

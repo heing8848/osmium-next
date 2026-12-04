@@ -1656,6 +1656,10 @@ extern "C"
     {
         if (!session) return;
         auto* ctx = static_cast<MobileSessionContext*>(session);
+        if (mouseMode == 1)
+        {
+            ctx->hasLastAbsMouse.store(false, std::memory_order_relaxed);
+        }
         osmium::proto::ControlMouseModePayload pkt{};
         pkt.mouseMode = mouseMode;
         pkt.hideHostCursor = hideHostCursor;

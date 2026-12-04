@@ -1,15 +1,15 @@
 {
-  "version": "next-2.0",
-  "buildNumber": 29,
+  "version": "next-2.1",
+  "buildNumber": 30,
   "releasedAt": "2026-12-05",
-  "notes": "Osmium next-2.0 游戏级键鼠大版本重构（常驻硬件虚拟 HID 鼠标 + 虚拟 HID 键盘 · 透明光标与中心回弹检测 · Windows 300Hz 触控板兼容锁鼠 · Android 360° 游戏相对视角，Windows & Android 双端推荐升级）：\n1. 宿主机常驻 USB/IP 硬件虚拟 HID 鼠标（1-1）+ 虚拟 HID 键盘（1-4）：\n   - 复用已签名 usbip2_ude.sys，会话建立即在后台常驻挂载真硬件 HID 鼠标（1000Hz）与 6KRO HID 键盘（1000Hz），彻底消除游戏中途热插拔卡顿与 SendInput LLMHF_INJECTED/LLKHF_INJECTED 被 3D 游戏/反作弊忽略的问题；\n   - 根治 UsbIpVirtualDevices::HasActiveHidConsumer() 静置超过 600ms 误判卡死退回 SendInput 的致命 Bug，并加入按住期间同后端锁定与甩枪大位移平滑分段拆分（±64/report，Bresenham 零像素误差）及亚像素微动累积；\n   - 键盘注入优先通过 USB/IP HID 硬件通道发送 PS/2 布局无关扫描码，媒体键/Unicode 文本/安全桌面仍无缝走 SYSTEM 代理与 SendInput。\n2. 宿主机 50ms 高精度游戏光标捕获检测（全模式同步）：\n   - 轮询提速至 50ms（20Hz），新增 HCURSOR 逐像素全透明位图检测（命中 Unity/Unreal/DX 换透明光标隐藏指针的游戏）与 SetCursorPos 中心回弹检测（Center-Warp），并移除全屏浏览器/视频误锁，退出锁鼠带 2 帧防抖；\n   - 所有模式下持续同步 smartFullscreenEngaged 与 HID 硬件就绪状态至 Windows 与 Android 客户端。\n3. Windows 主控端游戏鼠标与工具栏重做：\n   - 顶栏新增显眼一键切换按钮（智能鼠标 / 视角已锁 / 锁鼠暂停 / 办公鼠标，带 HID 就绪指示灯与 Ctrl+Alt+Shift+M 快捷锁/解锁）；\n   - 废弃破坏精密触控板（如 Surface Book）的 1×1 ClipCursor 死锁，改用画面中心安全框 + 漂移静默回中，锁鼠态放开至 300Hz+ 高刷回报，并修复绝对 RawInput 误除 40.0 丢微动的问题；OSD 详显实时展示 HID 键鼠硬件状态。\n4. Android 手机端新增真正的「360° 游戏相对视角」与自动联动：\n   - 新增 ControlMode.gameRelative（屏幕触控 / 鼠标指针 / 游戏视角三档自由切换），滑屏直接发送无边界 360° 相对增量（支持主指瞄准+副指点射、微动精准+急转加速、顶部紧凑状态胶囊一键切桌面/恢复）；\n   - 默认开启「3D 游戏自动切相对视角」，检测到电脑进入 3D 游戏锁视角后自动接管 360° 视角，切回游戏菜单后自动恢复桌面操控。",
+  "notes": "Osmium next-2.1 手机触控游戏全兼容 + 硬件绝对鼠标 + 触控板点按拖拽重构（Windows & Android 双端推荐升级）：\n1. 宿主机 USB/IP 虚拟 HID 鼠标升级为「相对 + 绝对双集合硬件 HID」（1-1 Col01 + Col02）：\n   - 对标 UU 远程双集合设计，主屏（含超级虚拟主屏）绝对坐标定位与所有默认桌面点击/滚轮无条件优先走内核真硬件 USB/IP HID 通道，彻底消除 LLMHF_INJECTED 注入标志，解决各类 PC 游戏大厅/战斗/反作弊界面点不动的问题；\n   - 按钮按下前内置 6ms 跨集合防竞态校验，确保绝对移动完全落地再触发按键；点击前补发坐标改走 KCP 有序可靠通道，杜绝丢包点偏。\n2. 宿主机智能锁视角误判修复：\n   - 移除 D3D 独占全屏（QUNS_RUNNING_D3D_FULL_SCREEN）与全窗口 ClipCursor 对可见光标游戏（菜单/MOBA/卡牌/回合制/策略/双屏窗口化）的误锁，避免手机屏幕触控被误劫持进 360° 视角。\n3. Android「屏幕触控」默认升级为「硬件鼠标直触」（原生 Windows 触屏改为可选开关）：\n   - 默认直接发送硬件绝对鼠标 + 14ms 自动悬浮预热 + 零等待左键直接滑屏拖拽 + 原地按住持续按住左键 + 双指点右键，彻底解决 Windows 原生 PT_TOUCH 触屏在 PC 游戏里点不到、拖不动、弹触摸圆环与 80ms 延迟的问题；\n   - 双击吸附半径由 32dp 收紧至 14dp，相邻游戏技能/卡牌/道具格连点不再误吸回上一格；控制面板与设置页保留「Windows 原生触屏」可选开关供白板/手写场景使用。\n4. Android「鼠标指针」模式新增经典「点一下再按住拉动」拖拽（对标 QQ 远程 & 笔记本触控板）：\n   - 支持「轻点一下立刻再按住拖动」（防标题栏/文件误双击）与「轻点后长按 180ms 抓取拖动」，同时优化单指长按拖动容错并实时高亮虚拟光标拖拽状态；\n   - 修复连点延迟抬起定时器与新拖拽按下冲突导致拖拽被提前松开的问题。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.0/Osmium-next-2.0-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.0/Osmium-next-2.0-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.1/Osmium-next-2.1-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.1/Osmium-next-2.1-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 29,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.0/Osmium-next-2.0-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.0/Osmium-next-2.0-Android.apk"
+    "versionCode": 30,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.1/Osmium-next-2.1-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.1/Osmium-next-2.1-Android.apk"
   }
 }

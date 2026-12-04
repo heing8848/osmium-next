@@ -48,6 +48,7 @@ namespace osmium
         bool HasHeldInput() const;
 
     private:
+        bool IsTargetDisplayPrimary() const;
         bool WillUseVirtualMouse(const uint8_t* data, size_t len) const;
         bool ShouldUseVirtualMouseForButtons() const;
         bool ShouldUseVirtualKeyboard(const proto::InputKeyPayload& pkt) const;
@@ -71,11 +72,14 @@ namespace osmium
 
         RECT m_DisplayRect{0, 0, 1920, 1080};
         std::unique_ptr<HostTouchInjector> m_Touch;
-        std::mutex m_RectMutex;
+        mutable std::mutex m_RectMutex;
         std::atomic<bool> m_Enabled{true};
         std::atomic<bool> m_UseVirtualMouse{false};
         std::atomic<bool> m_ConfineRelativeToRect{false};
         std::atomic<uint64_t> m_LastRelativeMoveMs{0};
+        std::atomic<uint64_t> m_LastHidAbsMoveMs{0};
+        std::atomic<int32_t> m_LastHidAbsTargetX{0};
+        std::atomic<int32_t> m_LastHidAbsTargetY{0};
         UsbIpVirtualDevices* m_VirtualDevices = nullptr;
         HDESK m_LastInputDesk = nullptr;
         int32_t m_WheelAccumX = 0;

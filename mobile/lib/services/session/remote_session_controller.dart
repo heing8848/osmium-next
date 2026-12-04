@@ -2496,9 +2496,28 @@ class RemoteSessionController extends ChangeNotifier {
     engine.sendMouseMove(_sessionHandle, absolute: false, x: dx, y: dy);
   }
 
+  final Map<int, Timer> _pendingClickUpTimers = <int, Timer>{};
+
+  void _cancelPendingClickTimers() {
+    for (final t in _pendingClickUpTimers.values) {
+      t.cancel();
+    }
+    _pendingClickUpTimers.clear();
+  }
+
   void sendMouseButton(int button, bool isDown) {
-    if (_viewOnly || _sessionHandle == null) return;
-    engine.sendMouseButton(_sessionHandle, button: button, isDown: isDown);
+    final session = _sessionHandle;
+    if (_viewOnly || session == null) return;
+    final pendingUp = _pendingClickUpTimers.remove(button);
+    if (pendingUp != null) {
+      pendingUp.cancel();
+      if (isDown) {
+        // Flush the previous click's release cleanly before starting a new press/drag
+        // so the stale timer can never fire an early LeftUp mid-drag.
+        engine.sendMouseButton(session, button: button, isDown: false);
+      }
+    }
+    engine.sendMouseButton(session, button: button, isDown: isDown);
   }
 
   bool _mouseClickAwaitingAck = false;
@@ -2506,16 +2525,25 @@ class RemoteSessionController extends ChangeNotifier {
   int _mouseClickAckedBaseline = 0;
   int _mouseClickGeneration = 0;
 
-  void sendMouseClick(int button) {
+  void sendMouseClick(
+    int button, {
+    Duration holdDuration = const Duration(milliseconds: 48),
+  }) {
     final session = _sessionHandle;
     if (_viewOnly || session == null) return;
+    final pendingUp = _pendingClickUpTimers.remove(button);
+    if (pendingUp != null) {
+      pendingUp.cancel();
+      engine.sendMouseButton(session, button: button, isDown: false);
+    }
     final before = engine.getStats(session);
     _mouseClickAwaitingAck = true;
     _mouseClickSubmittedBaseline = before.inputActionsSubmitted;
     _mouseClickAckedBaseline = before.inputActionsAcked;
     final generation = ++_mouseClickGeneration;
     engine.sendMouseButton(session, button: button, isDown: true);
-    Future.delayed(const Duration(milliseconds: 60), () {
+    _pendingClickUpTimers[button] = Timer(holdDuration, () {
+      _pendingClickUpTimers.remove(button);
       if (_disposed || _sessionHandle != session) return;
       engine.sendMouseButton(session, button: button, isDown: false);
     });
@@ -2633,6 +2661,7 @@ class RemoteSessionController extends ChangeNotifier {
     if (_viewOnly || _sessionHandle == null) return;
     final allowed =
         _settings.controlMode == ControlMode.directTouch &&
+        _settings.nativeWindowsTouch &&
         _settings.allowHostTabletKeyboard;
     if (_lastHostTabletKeyboardAllowed == allowed) return;
     _lastHostTabletKeyboardAllowed = allowed;
@@ -3219,6 +3248,7 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   Future<void> _cleanupNative({required bool notifySignaling}) async {
+    _cancelPendingClickTimers();
     final restoreOrientation = platformBridge.setOrientationLock(0);
     _eventPollTimer?.cancel();
     _eventPollTimer = null;

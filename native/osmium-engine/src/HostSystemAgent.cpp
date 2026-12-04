@@ -940,16 +940,6 @@ namespace osmium
             return false;
         }
 
-        // Signal 1: Exclusive D3D Fullscreen
-        QUERY_USER_NOTIFICATION_STATE quns{};
-        if (SUCCEEDED(SHQueryUserNotificationState(&quns)))
-        {
-            if (quns == QUNS_RUNNING_D3D_FULL_SCREEN)
-            {
-                return finalizeLock(true);
-            }
-        }
-
         HWND fg = GetForegroundWindow();
         bool fgIsNonShell = false;
         bool fgIsSelf = false;
@@ -969,7 +959,10 @@ namespace osmium
                 _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") != 0;
         }
 
-        // Signal 2 & 3: Hidden system cursor OR 100% transparent HCURSOR bitmap (Unity/Unreal/DX games)
+        // Note: Do NOT blindly lock to 3D relative camera on QUNS_RUNNING_D3D_FULL_SCREEN alone —
+        // exclusive fullscreen menus, MOBAs, RTS, RPGs, card/turn-based games keep a visible cursor
+        // and require direct clicking/tapping. Rely on actual cursor-capture signals below:
+        //   Signal 1 & 2: Hidden system cursor OR 100% transparent HCURSOR bitmap (Unity/Unreal/DX games)
         CURSORINFO ci{};
         ci.cbSize = sizeof(ci);
         if (GetCursorInfo(&ci))
@@ -1001,25 +994,18 @@ namespace osmium
             }
         }
 
-        // Signal 4: Cursor clipped tightly or to game client/monitor region
+        // Signal 3: Tight ClipCursor pin (<= 16x16 px).
+        // Do NOT treat full-window / single-monitor ClipCursor as a 3D camera lock, because MOBAs,
+        // strategy games, windowed games, and dual-monitor hosts routinely confine a visible cursor
+        // to the game window rectangle while expecting normal absolute clicking.
         RECT clip{};
         if (!fgIsSelf && GetClipCursor(&clip))
         {
-            int dispW = std::max(1L, targetDisplayRect.right - targetDisplayRect.left);
-            int dispH = std::max(1L, targetDisplayRect.bottom - targetDisplayRect.top);
-            int vw = std::max(1, GetSystemMetrics(SM_CXVIRTUALSCREEN));
-            int vh = std::max(1, GetSystemMetrics(SM_CYVIRTUALSCREEN));
             int clipW = clip.right - clip.left;
             int clipH = clip.bottom - clip.top;
-            if (clipW > 0 && clipH > 0)
+            if (clipW > 0 && clipH > 0 && clipW <= 16 && clipH <= 16)
             {
-                bool tightLock = (clipW <= 4 && clipH <= 4);
-                bool smallerThanTarget = fgIsNonShell && (clipW < dispW - 4 || clipH < dispH - 4);
-                bool smallerThanVirtualDesk = fgIsNonShell && (clipW < vw - 4 || clipH < vh - 4);
-                if (tightLock || smallerThanTarget || smallerThanVirtualDesk)
-                {
-                    return finalizeLock(true);
-                }
+                return finalizeLock(true);
             }
         }
 
