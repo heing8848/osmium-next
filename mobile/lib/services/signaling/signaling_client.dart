@@ -17,6 +17,8 @@ class ConnectChallengeEvent {
     required this.hostPublicKeyBase64,
     required this.hostChallengeNonceBase64,
     required this.enableEncryption,
+    this.encryptionRequired = false,
+    this.relayOnly = false,
     this.sameAccountAuthSecret,
     required this.stunHost,
     required this.stunPort,
@@ -28,6 +30,8 @@ class ConnectChallengeEvent {
   final String hostPublicKeyBase64;
   final String hostChallengeNonceBase64;
   final bool enableEncryption;
+  final bool encryptionRequired;
+  final bool relayOnly;
   final String? sameAccountAuthSecret;
   final String stunHost;
   final int stunPort;
@@ -64,6 +68,8 @@ class BridgeReadyEvent {
     this.audioRelayToken = '',
     this.audioRelayPath = '/relay-audio',
     this.kcpEnabled = false,
+    this.samePublicNetwork = false,
+    this.punchDelayMs = 0,
   });
 
   final String sessionId;
@@ -77,24 +83,71 @@ class BridgeReadyEvent {
   final String audioRelayToken;
   final String audioRelayPath;
   final bool kcpEnabled;
+  final bool samePublicNetwork;
+  final int punchDelayMs;
+}
+
+typedef RelayQueueStatus = ({
+  String sessionId,
+  String channel,
+  int position,
+  int total,
+});
+
+class RelayNodeInfo {
+  const RelayNodeInfo({
+    this.label = '',
+    this.location = '',
+    this.isp = '',
+  });
+
+  final String label;
+  final String location;
+  final String isp;
+
+  static RelayNodeInfo? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    String read(String key) =>
+        (raw[key] is String ? raw[key] as String : '').trim();
+    final parts = <String>[];
+    for (final key in const ['region', 'city']) {
+      final v = read(key);
+      if (v.isNotEmpty &&
+          !parts.any((p) => p.toLowerCase() == v.toLowerCase())) {
+        parts.add(v);
+      }
+    }
+    final location = parts.isNotEmpty ? parts.join(' · ') : read('country');
+    return RelayNodeInfo(
+      label: read('label'),
+      location: location,
+      isp: read('isp'),
+    );
+  }
 }
 
 class RelayFallbackEvent {
   const RelayFallbackEvent({
+    this.routeId = '',
+    this.unavailable = false,
     required this.sessionId,
     this.channel = 'video',
     required this.relayToken,
     required this.relayPath,
     this.audioRelayToken = '',
     this.audioRelayPath = '/relay-audio',
+    this.node,
   });
 
+  final String routeId;
+  final bool unavailable;
   final String sessionId;
   final String channel;
   final String relayToken;
   final String relayPath;
   final String audioRelayToken;
   final String audioRelayPath;
+  final RelayNodeInfo? node;
 }
 
 class ConnectRejectEvent {
@@ -173,6 +226,8 @@ class IncomingConnectEvent {
     this.controllerUserId,
     required this.clientPublicKeyBase64,
     required this.enableEncryption,
+    this.encryptionRequired = false,
+    this.relayOnly = false,
     required this.sameAccountVerified,
     this.sameAccountAuthSecret,
     required this.viewOnlyRequested,
@@ -186,6 +241,8 @@ class IncomingConnectEvent {
   final String? controllerUserId;
   final String clientPublicKeyBase64;
   final bool enableEncryption;
+  final bool encryptionRequired;
+  final bool relayOnly;
   final bool sameAccountVerified;
   final String? sameAccountAuthSecret;
   final bool viewOnlyRequested;
@@ -240,9 +297,24 @@ class SignalingClient {
   String _ltoken = '';
   String _registeredLtoken = '';
 
-  String advertisedStunHost = 'osmium.fufu.skin';
+  bool encryptionRequired = false;
+  bool _guestControllerPolicy = false;
+  bool get guestControllerEnabled =>
+      state == SignalingConnectionState.connected && _guestControllerPolicy;
+
+  String advertisedStunHost = 'stun.cloudflare.com';
   int advertisedStunPort = 3478;
   SignalingConnectionState _state = SignalingConnectionState.disconnected;
+
+  final _relayChannels = <String, int>{};
+  final _relayBitrates = <String, (String, int)>{};
+  final _relayQueues = <String, (RelayQueueStatus, DateTime)>{};
+  final _relayRoutes = <String, (RelayFallbackEvent, DateTime)>{};
+  final _relayProofChecks = <(String, String, String), Completer<bool>>{};
+  final _relayQueueCtrl = StreamController<RelayQueueStatus>.broadcast();
+  final _relayBitrateCtrl = StreamController<String>.broadcast();
+  Stream<RelayQueueStatus> get relayQueueStream => _relayQueueCtrl.stream;
+  Stream<String> get relayBitrateStream => _relayBitrateCtrl.stream;
 
   SignalingConnectionState get state => _state;
   String get serverUrl => _serverUrl;
@@ -327,6 +399,10 @@ class SignalingClient {
     }
     while (trimmed.endsWith('/')) {
       trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed != null && parsed.host.toLowerCase() == 'osmium.fufu.skin') {
+      return OsmiumConstants.defaultSignalingUrl;
     }
     return trimmed;
   }
@@ -751,7 +827,14 @@ class SignalingClient {
       case 'pong':
         break;
 
+      case 'service_policy':
+        _guestControllerPolicy = root['guestControllerEnabled'] == true;
+        _stateCtrl.add(_state);
+        break;
+
       case 'registered':
+        _guestControllerPolicy = root['guestControllerEnabled'] == true;
+        encryptionRequired = root['encryptionRequired'] == true;
         final assignedId = DeviceIdentity.normalizeDeviceId(
           (root['deviceId'] ?? '').toString(),
         );
@@ -817,6 +900,8 @@ class SignalingClient {
             hostChallengeNonceBase64: (root['hostChallengeNonce'] ?? '')
                 .toString(),
             enableEncryption: root['enableEncryption'] != false,
+            encryptionRequired: root['encryptionRequired'] == true,
+            relayOnly: root['relayOnly'] == true,
             sameAccountAuthSecret: root['sameAccountAuthSecret'] as String?,
             stunHost: (root['stunHost'] as String?)?.isNotEmpty == true
                 ? root['stunHost'] as String
@@ -868,28 +953,118 @@ class SignalingClient {
                 ? root['audioRelayPath'] as String
                 : '/relay-audio',
             kcpEnabled: root['kcpEnabled'] == true,
+            samePublicNetwork: root['samePublicNetwork'] == true,
+            punchDelayMs: ((root['punchDelayMs'] as num?)?.toInt() ?? 0).clamp(
+              0,
+              300,
+            ),
           ),
         );
         break;
 
-      case 'relay_fallback':
-        _relayFallbackCtrl.add(
-          RelayFallbackEvent(
-            sessionId: (root['sessionId'] ?? '').toString(),
-            channel: (root['channel'] as String?)?.isNotEmpty == true
-                ? root['channel'] as String
-                : 'video',
-            relayToken: (root['relayToken'] ?? '').toString(),
-            relayPath: (root['relayPath'] as String?)?.isNotEmpty == true
-                ? root['relayPath'] as String
-                : '/relay',
-            audioRelayToken: (root['audioRelayToken'] ?? '').toString(),
-            audioRelayPath:
-                (root['audioRelayPath'] as String?)?.isNotEmpty == true
-                ? root['audioRelayPath'] as String
-                : '/relay-audio',
-          ),
+      case 'relay_auth_result':
+        final check = _relayProofChecks[(
+          (root['sessionId'] ?? '').toString().toUpperCase(),
+          (root['channel'] ?? '').toString(),
+          (root['routeId'] ?? '').toString(),
+        )];
+        if (check != null && !check.isCompleted) {
+          check.complete(root['ok'] == true);
+        }
+        break;
+
+      case 'relay_quota':
+        _setRelayBitrate(
+          (root['sessionId'] ?? '').toString(),
+          (root['routeId'] ?? '').toString(),
+          root['bitrateKbps'],
         );
+        break;
+
+      case 'relay_queue':
+        final sid = (root['sessionId'] ?? '').toString().toUpperCase();
+        final channel = root['channel'];
+        final position = root['position'];
+        final total = root['total'];
+        if (sid.length == 32 &&
+            (channel == 'video' || channel == 'audio') &&
+            position is int &&
+            total is int &&
+            position >= 1 &&
+            total >= position &&
+            total <= 1000 &&
+            _holdRelayChannel(sid, channel as String)) {
+          final now = DateTime.now();
+          final status = (
+            sessionId: sid,
+            channel: channel,
+            position: position,
+            total: total,
+          );
+          _relayQueues.removeWhere(
+            (_, entry) => now.difference(entry.$2).inSeconds >= 135,
+          );
+          if (_relayQueues.length < 256) {
+            _relayQueues['$sid:$channel'] = (status, now);
+          }
+          _relayQueueCtrl.add(status);
+        }
+        break;
+
+      case 'relay_fallback':
+        final allocation = RelayFallbackEvent(
+          routeId: (root['routeId'] ?? '').toString(),
+          unavailable: root['unavailable'] == true,
+          sessionId: (root['sessionId'] ?? '').toString(),
+          channel: (root['channel'] as String?)?.isNotEmpty == true
+              ? root['channel'] as String
+              : 'video',
+          relayToken: (root['relayToken'] ?? '').toString(),
+          relayPath: (root['relayPath'] as String?)?.isNotEmpty == true
+              ? root['relayPath'] as String
+              : '/relay',
+          audioRelayToken: (root['audioRelayToken'] ?? '').toString(),
+          audioRelayPath:
+              (root['audioRelayPath'] as String?)?.isNotEmpty == true
+              ? root['audioRelayPath'] as String
+              : '/relay-audio',
+          node: RelayNodeInfo.fromJson(root['relayNode'] ?? root['node']),
+        );
+        if (allocation.routeId.isNotEmpty || allocation.unavailable) {
+          _relayQueues.remove(_routeKey(allocation));
+          if (allocation.unavailable) {
+            _releaseRelayChannel(allocation.sessionId, allocation.channel);
+          } else if (!_holdRelayChannel(
+            allocation.sessionId,
+            allocation.channel,
+          )) {
+            _relayFallbackCtrl.add(
+              RelayFallbackEvent(
+                sessionId: allocation.sessionId,
+                channel: allocation.channel,
+                unavailable: true,
+                relayToken: '',
+                relayPath: '',
+              ),
+            );
+            break;
+          } else if (allocation.channel == 'video') {
+            _setRelayBitrate(
+              allocation.sessionId,
+              allocation.routeId,
+              root['bitrateKbps'],
+              initial: true,
+            );
+          }
+          final now = DateTime.now();
+          _relayRoutes.removeWhere(
+            (_, entry) => now.difference(entry.$2).inSeconds >= 60,
+          );
+          if (_relayRoutes.length < 256) {
+            _relayRoutes[_routeKey(allocation)] = (allocation, now);
+          }
+        }
+        _relayFallbackCtrl.add(allocation);
         break;
 
       case 'connect_reject':
@@ -937,6 +1112,10 @@ class SignalingClient {
         break;
 
       case 'session_end':
+        final endedSid = (root['sessionId'] ?? '').toString().toUpperCase();
+        _relayQueues.remove('$endedSid:video');
+        _relayQueues.remove('$endedSid:audio');
+        _releaseRelayChannel(endedSid);
         _sessionEndedCtrl.add((
           (root['sessionId'] ?? '').toString(),
           root['peerOffline'] == true
@@ -988,6 +1167,8 @@ class SignalingClient {
             controllerUserId: root['controllerUserId'] as String?,
             clientPublicKeyBase64: (root['clientPublicKey'] ?? '').toString(),
             enableEncryption: root['enableEncryption'] != false,
+            encryptionRequired: root['encryptionRequired'] == true,
+            relayOnly: root['relayOnly'] == true,
             sameAccountVerified: root['sameAccountVerified'] == true,
             sameAccountAuthSecret: root['sameAccountAuthSecret'] as String?,
             viewOnlyRequested: root['viewOnlyRequested'] == true,
@@ -1022,6 +1203,14 @@ class SignalingClient {
     }
   }
 
+  static const List<String> localTransportCaps = [
+    'kcp-v1',
+    'audio-sep-v2',
+    'community-relay-v2',
+    'community-relay-queue',
+    'community-relay-recovery',
+  ];
+
   bool sendConnectRequest({
     required String sessionId,
     required String targetDeviceId,
@@ -1030,6 +1219,7 @@ class SignalingClient {
     required String ltoken,
     required bool sameAccountConnect,
     required bool viewOnly,
+    bool relayOnly = false,
   }) {
     return sendJson({
       'type': 'connect_request',
@@ -1041,6 +1231,7 @@ class SignalingClient {
       'ltoken': ltoken.isNotEmpty ? ltoken : _ltoken,
       'sameAccountConnect': sameAccountConnect,
       'viewOnly': viewOnly,
+      'relayOnly': relayOnly,
       'candidates': const <dynamic>[],
     });
   }
@@ -1049,13 +1240,29 @@ class SignalingClient {
     required String sessionId,
     required String targetDeviceId,
     required String authTagBase64,
+    String? candidatesJson,
+    String? audioCandidatesJson,
   }) {
-    return sendJson({
+    final payload = <String, dynamic>{
       'type': 'connect_auth',
       'sessionId': sessionId,
       'targetDeviceId': DeviceIdentity.normalizeDeviceId(targetDeviceId),
       'authTag': authTagBase64,
-    });
+    };
+    if (candidatesJson != null) {
+      dynamic parsed = const <dynamic>[];
+      try {
+        parsed = jsonDecode(candidatesJson);
+      } catch (_) {}
+      dynamic parsedAudio = const <dynamic>[];
+      try {
+        parsedAudio = jsonDecode(audioCandidatesJson ?? '[]');
+      } catch (_) {}
+      payload['candidates'] = parsed;
+      payload['audioCandidates'] = parsedAudio;
+      payload['transportCaps'] = localTransportCaps;
+    }
+    return sendJson(payload);
   }
 
   bool sendVersionReport({required String sessionId}) {
@@ -1070,7 +1277,7 @@ class SignalingClient {
     required String sessionId,
     required String candidatesJson,
     String audioCandidatesJson = '[]',
-    List<String> transportCaps = const ['kcp-v1', 'audio-sep-v2'],
+    List<String> transportCaps = localTransportCaps,
   }) {
     dynamic parsed = const <dynamic>[];
     try {
@@ -1089,10 +1296,182 @@ class SignalingClient {
     });
   }
 
+  int relayBitrateLimitKbps(String sessionId) =>
+      _relayBitrates[sessionId.toUpperCase()]?.$2 ?? 16000;
+
+  void _setRelayBitrate(
+    String sessionId,
+    String route,
+    Object? kbps, {
+    bool initial = false,
+  }) {
+    if (sessionId.length != 32 ||
+        route.isEmpty ||
+        kbps is! int ||
+        kbps < 1 ||
+        kbps > 100000) {
+      return;
+    }
+    final key = sessionId.toUpperCase();
+    final previous = _relayBitrates[key];
+    if ((!initial && previous?.$1 != route) || previous == (route, kbps)) {
+      return;
+    }
+    _relayBitrates[key] = (route, kbps);
+    _relayBitrateCtrl.add(key);
+  }
+
+  bool _holdRelayChannel(String sessionId, String channel) {
+    if (sessionId.length != 32) return false;
+    final key = sessionId.toUpperCase();
+    final previous = _relayChannels[key];
+    if (previous == null && _relayChannels.length >= 10) return false;
+    _relayChannels[key] = (previous ?? 0) | (channel == 'audio' ? 2 : 1);
+    return true;
+  }
+
+  void _releaseRelayChannel(String sessionId, [String? channel]) {
+    final key = sessionId.toUpperCase();
+    final previous = _relayChannels[key] ?? 0;
+    final remaining = channel == 'audio'
+        ? previous & ~2
+        : channel == 'video'
+        ? previous & ~1
+        : 0;
+    if (remaining == 0) {
+      _relayChannels.remove(key);
+    } else {
+      _relayChannels[key] = remaining;
+    }
+    if (channel != 'audio') _relayBitrates.remove(key);
+  }
+
+  Future<RelayFallbackEvent> waitForRelayAllocation(
+    Future<RelayFallbackEvent> offer, {
+    required String sessionId,
+    required String channel,
+    required bool Function() cancelled,
+    void Function(RelayQueueStatus)? showQueue,
+  }) {
+    final sid = sessionId.toUpperCase();
+    final result = Completer<RelayFallbackEvent>();
+    var queued = false;
+
+    void finishWaiting() {
+      if (!result.isCompleted) {
+        result.completeError(
+          TimeoutException('Relay allocation did not complete'),
+        );
+      }
+    }
+
+    var deadline = Timer(const Duration(seconds: 12), finishWaiting);
+    void observe(RelayQueueStatus status) {
+      if (status.sessionId != sid ||
+          status.channel != channel ||
+          result.isCompleted) {
+        return;
+      }
+      if (!queued) {
+        queued = true;
+        deadline.cancel();
+        deadline = Timer(const Duration(seconds: 135), finishWaiting);
+      }
+      showQueue?.call(status);
+    }
+
+    final queue = relayQueueStream.listen(observe);
+    final ended = sessionEndedStream.listen((event) {
+      if (event.$1.toUpperCase() == sid) finishWaiting();
+    });
+    final poll = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (cancelled()) finishWaiting();
+    });
+    final latest = _relayQueues['$sid:$channel'];
+    if (latest != null &&
+        DateTime.now().difference(latest.$2).inSeconds < 135) {
+      observe(latest.$1);
+    }
+    unawaited(
+      offer.then<void>(
+        (route) {
+          if (!result.isCompleted) result.complete(route);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!result.isCompleted) result.completeError(error, stack);
+        },
+      ),
+    );
+    return result.future.whenComplete(() {
+      deadline.cancel();
+      poll.cancel();
+      unawaited(queue.cancel());
+      unawaited(ended.cancel());
+    });
+  }
+
+  String _routeKey(RelayFallbackEvent route) =>
+      '${route.sessionId.toUpperCase()}:${route.channel}';
+
+  RelayFallbackEvent latestRelayRoute(RelayFallbackEvent route) {
+    final current = _relayRoutes[_routeKey(route)];
+    if (current != null &&
+        DateTime.now().difference(current.$2).inSeconds < 60) {
+      return current.$1;
+    }
+    return route;
+  }
+
+  Future<bool> verifyRelayProof(RelayFallbackEvent route, String proof) async {
+    if (Uri.tryParse(_serverUrl)?.scheme != 'wss') return false;
+    final key = (route.sessionId.toUpperCase(), route.channel, route.routeId);
+    if (_relayProofChecks.containsKey(key)) return false;
+    final check = _relayProofChecks[key] = Completer<bool>();
+    try {
+      if (!sendJson({
+        'type': 'relay_auth_verify',
+        'sessionId': route.sessionId,
+        'channel': route.channel,
+        'routeId': route.routeId,
+        'proof': proof,
+      })) {
+        return false;
+      }
+      return await check.future.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () => false,
+      );
+    } finally {
+      _relayProofChecks.remove(key);
+    }
+  }
+
+  void sendRelayRouteStatus(RelayFallbackEvent route, String status) {
+    sendJson({
+      'type': 'relay_route_status',
+      'sessionId': route.sessionId,
+      'channel': route.channel,
+      'routeId': route.routeId,
+      'status': status,
+    });
+  }
+
   void sendRelayFallback({
     required String sessionId,
     String channel = 'video',
   }) {
+    if (!_holdRelayChannel(sessionId, channel)) {
+      _relayFallbackCtrl.add(
+        RelayFallbackEvent(
+          sessionId: sessionId,
+          channel: channel,
+          relayToken: '',
+          relayPath: '',
+          unavailable: true,
+        ),
+      );
+      return;
+    }
     sendJson({
       'type': 'relay_fallback',
       'sessionId': sessionId,
@@ -1112,6 +1491,7 @@ class SignalingClient {
     String role = 'client',
     bool failed = false,
   }) {
+    _releaseRelayChannel(sessionId);
     sendJson({
       'type': 'session_end',
       'sessionId': sessionId,
@@ -1129,6 +1509,7 @@ class SignalingClient {
     required String hostChallengeNonceBase64,
     bool enableEncryption = true,
     bool webrtcSupported = false,
+    bool relayOnly = false,
   }) {
     return sendJson({
       'type': 'connect_challenge',
@@ -1140,21 +1521,39 @@ class SignalingClient {
       'hostChallengeNonce': hostChallengeNonceBase64,
       'enableEncryption': enableEncryption,
       'webrtcSupported': webrtcSupported,
+      'relayOnly': relayOnly,
     });
   }
 
   bool sendConnectAuthVerified({
     required String sessionId,
     required String targetClientDeviceId,
+    String? candidatesJson,
+    String? audioCandidatesJson,
+    List<String> transportCaps = localTransportCaps,
   }) {
-    return sendJson({
+    final payload = <String, dynamic>{
       'type': 'connect_auth_verified',
       'sessionId': sessionId,
       'targetClientDeviceId': DeviceIdentity.normalizeDeviceId(
         targetClientDeviceId,
       ),
       'hostVersion': OsmiumConstants.protocolVersion,
-    });
+    };
+    if (candidatesJson != null) {
+      dynamic parsed = const <dynamic>[];
+      try {
+        parsed = jsonDecode(candidatesJson);
+      } catch (_) {}
+      dynamic parsedAudio = const <dynamic>[];
+      try {
+        parsedAudio = jsonDecode(audioCandidatesJson ?? '[]');
+      } catch (_) {}
+      payload['candidates'] = parsed;
+      payload['audioCandidates'] = parsedAudio;
+      payload['transportCaps'] = transportCaps;
+    }
+    return sendJson(payload);
   }
 
   bool sendConnectReject({
@@ -1269,6 +1668,8 @@ class SignalingClient {
     _versionResultCtrl.close();
     _bridgeReadyCtrl.close();
     _relayFallbackCtrl.close();
+    _relayQueueCtrl.close();
+    _relayBitrateCtrl.close();
     _rejectCtrl.close();
     _sessionEndedCtrl.close();
     _sessionEstablishedCtrl.close();

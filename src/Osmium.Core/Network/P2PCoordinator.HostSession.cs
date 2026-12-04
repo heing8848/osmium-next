@@ -71,8 +71,8 @@ public sealed partial class P2PCoordinator : IDisposable
                 }
             }
 
-            bool relayOnly = _settings.Settings.RelayOnly;
-            bool hostEncrypt = _settings.Settings.EnableEncryption;
+            bool relayOnly = _settings.Settings.RelayOnly || args.RelayOnly;
+            bool hostEncrypt = args.EncryptionRequired || _signaling.EncryptionRequired || _settings.Settings.EnableEncryption;
             if (args.EnableEncryption != hostEncrypt)
             {
                 await _signaling.SendConnectRejectAsync(
@@ -144,9 +144,6 @@ public sealed partial class P2PCoordinator : IDisposable
 
             var authTcs =
                 new TaskCompletionSource<ConnectAuthEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var versionResultTcs =
-                new TaskCompletionSource<VersionCheckResultEventArgs>(
-                    TaskCreationOptions.RunContinuationsAsynchronously);
             var bridgeReadyTcs =
                 new TaskCompletionSource<BridgeReadyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var relayFallbackTcs =
@@ -159,11 +156,6 @@ public sealed partial class P2PCoordinator : IDisposable
             void OnAuth(ConnectAuthEventArgs a)
             {
                 if (a.SessionId == args.SessionId) authTcs.TrySetResult(a);
-            }
-
-            void OnVersionResult(VersionCheckResultEventArgs vr)
-            {
-                if (vr.SessionId == args.SessionId) versionResultTcs.TrySetResult(vr);
             }
 
             void OnBridgeReady(BridgeReadyEventArgs br)
@@ -203,7 +195,6 @@ public sealed partial class P2PCoordinator : IDisposable
             }
 
             _signaling.ConnectAuthReceived += OnAuth;
-            _signaling.VersionCheckResultReceived += OnVersionResult;
             _signaling.BridgeReady += OnBridgeReady;
             _signaling.RelayFallbackReceived += OnRelayFallback;
             _signaling.WebRtcOfferReceived += OnWebRtcOffer;
@@ -223,9 +214,18 @@ public sealed partial class P2PCoordinator : IDisposable
                     args.ClientDeviceId,
                     Convert.ToBase64String(hostPubBytes),
                     Convert.ToBase64String(challengeNonce),
-                    hostEncrypt);
+                    hostEncrypt,
+                    relayOnly: relayOnly);
 
-                var (preStunHost, preStunPort) = relayOnly ? (null, (ushort)0) : GetStunEndpoint();
+                var (stunHost, stunPort) = relayOnly ? (null, (ushort)0) : GetStunEndpoint();
+                if (!relayOnly && _settings.Settings.StunPortOverride <= 0 &&
+                    !string.IsNullOrWhiteSpace(args.StunHost) && args.StunPort > 0)
+                {
+                    (stunHost, stunPort) = (args.StunHost, args.StunPort);
+                }
+
+                var preStunHost = stunHost;
+                var preStunPort = stunPort;
                 preTransportTask = Task.Run(() =>
                 {
                     var sb = new StringBuilder(4096);
@@ -279,34 +279,6 @@ public sealed partial class P2PCoordinator : IDisposable
                     return;
                 }
 
-                await _signaling.SendConnectAuthVerifiedAsync(args.SessionId, args.ClientDeviceId,
-                    AppVersionInfo.Current);
-
-                VersionCheckResultEventArgs versionRes;
-                using (var verTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
-                using (verTimeout.Token.Register(() => versionResultTcs.TrySetCanceled()))
-                {
-                    try
-                    {
-                        versionRes = await versionResultTcs.Task;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        _log.Warn($"Timed out waiting for server version check result for session {args.SessionId}");
-                        return;
-                    }
-                }
-
-                if (!versionRes.Compatible ||
-                    !AppVersionInfo.IsVersionSupported(versionRes.ClientVersion) ||
-                    !AppVersionInfo.IsVersionSupported(versionRes.HostVersion))
-                {
-                    _log.Warn(
-                        $"Blocked incoming session {args.SessionId} due to incompatible versions (client={versionRes.ClientVersion}, host={versionRes.HostVersion}): {versionRes.Reason}");
-                    return;
-                }
-
-                var (stunHost, stunPort) = relayOnly ? (null, (ushort)0) : GetStunEndpoint();
                 string preCandidatesJson = string.Empty;
                 if (preTransportTask != null)
                 {
@@ -351,8 +323,18 @@ public sealed partial class P2PCoordinator : IDisposable
                     return;
                 }
 
+                if (!await _signaling.SendConnectAuthVerifiedAsync(
+                        args.SessionId,
+                        args.ClientDeviceId,
+                        AppVersionInfo.Current,
+                        args.WebRtcRequested ? null : (relayOnly ? "[]" : preCandidatesJson),
+                        args.WebRtcRequested ? null : (relayOnly ? "[]" : preAudioCandidatesJson)))
+                {
+                    return;
+                }
+
                 bool reliableUnderlying = false;
-                if (args.WebRtcRequested || versionRes.WebRtc)
+                if (args.WebRtcRequested)
                 {
                     if (relayOnly)
                     {
@@ -381,10 +363,10 @@ public sealed partial class P2PCoordinator : IDisposable
                         }
                     }
 
-                    string rtcStunHost = !string.IsNullOrWhiteSpace(versionRes.StunHost)
-                        ? versionRes.StunHost
+                    string rtcStunHost = !string.IsNullOrWhiteSpace(args.StunHost)
+                        ? args.StunHost
                         : (stunHost ?? string.Empty);
-                    ushort rtcStunPort = versionRes.StunPort > 0 ? versionRes.StunPort : stunPort;
+                    ushort rtcStunPort = args.StunPort > 0 ? args.StunPort : stunPort;
 
                     var rtc = new WebRtcPeerTransport(transport, audioTransport, _signaling, args.SessionId, _log, hostDiag);
                     if (!rtc.InitializePeerConnection(rtcStunHost, rtcStunPort, sessionToken, audioSessionToken,
@@ -483,8 +465,6 @@ public sealed partial class P2PCoordinator : IDisposable
                     string localAudioCandidatesJson = preAudioCandidatesJson;
                     hostDiag.SetStage(ConnectionStage.IceGathering, relayOnly ? "Relay-only mode" : "Local UDP candidates gathered");
                     hostDiag.AddCandidatesFromJson(localCandidatesJson, isLocal: true);
-                    await _signaling.SendBridgeCandidatesAsync(args.SessionId, localCandidatesJson,
-                        localAudioCandidatesJson);
 
                     BridgeReadyEventArgs bridge;
                     using (var bridgeTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(18)))
@@ -506,8 +486,14 @@ public sealed partial class P2PCoordinator : IDisposable
 
                                 if (!bridgeTimeout.IsCancellationRequested)
                                 {
-                                    await _signaling.SendBridgeCandidatesAsync(args.SessionId, localCandidatesJson,
-                                        localAudioCandidatesJson);
+                                    if (!await _signaling.SendBridgeCandidatesAsync(
+                                            args.SessionId,
+                                            relayOnly ? "[]" : localCandidatesJson,
+                                            relayOnly ? "[]" : localAudioCandidatesJson,
+                                            bridgeTimeout.Token))
+                                    {
+                                        return;
+                                    }
                                 }
                             }
 
@@ -604,17 +590,17 @@ public sealed partial class P2PCoordinator : IDisposable
                                     {
                                     }
 
+                                    RelayFallbackEventArgs? allocation = null;
                                     string arToken = bridge.AudioRelayToken;
                                     string arPath = string.IsNullOrWhiteSpace(bridge.AudioRelayPath)
                                         ? "/relay-audio"
                                         : bridge.AudioRelayPath;
                                     if (string.IsNullOrWhiteSpace(arToken))
                                     {
-                                        using var tokCts = CancellationTokenSource.CreateLinkedTokenSource(audioCt);
-                                        tokCts.CancelAfter(TimeSpan.FromSeconds(4));
                                         try
                                         {
-                                            var rf = await audioFbTcs.Task.WaitAsync(tokCts.Token);
+                                            var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
+                                                audioFbTcs.Task, sidForAudio, "audio", audioCt);
                                             arToken = rf.AudioRelayToken;
                                             if (!string.IsNullOrWhiteSpace(rf.AudioRelayPath)) arPath = rf.AudioRelayPath;
                                         }
@@ -629,10 +615,12 @@ public sealed partial class P2PCoordinator : IDisposable
                                             _settings.Settings.Network.SignalingServerUrl);
                                         var relayUri = CloudRelayTransport.BuildRelayUri(
                                             sigNorm, arPath, sidForAudio, "host", arToken);
-                                        string relayLabel = $"{relayUri.Host} (WSS Audio Relay)";
+                                        string relayLabel = allocation?.RouteId is { Length: > 0 }
+                                            ? "Audio Relay"
+                                            : $"{relayUri.Host} (WSS Audio Relay)";
                                         var aRelay = new CloudRelayTransport(audioTxLocal, relayLabel, _log);
                                         bool relayOk = await aRelay.ConnectAndBindAsync(
-                                            relayUri, audioSessionToken, 2, 12000, audioCt);
+                                            relayUri, audioSessionToken, 2, 12000, audioCt, _signaling, allocation);
                                         if (relayOk && !audioCt.IsCancellationRequested)
                                         {
                                             lock (_hostLock)
@@ -753,10 +741,10 @@ public sealed partial class P2PCoordinator : IDisposable
                     async Task<bool> SwitchHostToWebRtcAsync(WebRtcSdpEventArgs offer)
                     {
                         if (relayOnly || string.IsNullOrWhiteSpace(offer.Sdp)) return false;
-                        string rtcStunHost = !string.IsNullOrWhiteSpace(versionRes.StunHost)
-                            ? versionRes.StunHost
+                        string rtcStunHost = !string.IsNullOrWhiteSpace(args.StunHost)
+                            ? args.StunHost
                             : (stunHost ?? string.Empty);
-                        ushort rtcStunPort = versionRes.StunPort > 0 ? versionRes.StunPort : stunPort;
+                        ushort rtcStunPort = args.StunPort > 0 ? args.StunPort : stunPort;
 
                         // Cancel direct UDP audio setup before WebRTC attaches the audioTransport handle.
                         try { hostAudioCts?.Cancel(); } catch { }
@@ -826,14 +814,15 @@ public sealed partial class P2PCoordinator : IDisposable
                         {
                         }
 
+                        RelayFallbackEventArgs? allocation = null;
                         string rToken = bridge.RelayToken;
                         string rPath = string.IsNullOrWhiteSpace(bridge.RelayPath) ? "/relay" : bridge.RelayPath;
                         if (string.IsNullOrWhiteSpace(rToken))
                         {
-                            using var tokCts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
                             try
                             {
-                                var rf = await relayFallbackTcs.Task.WaitAsync(tokCts.Token);
+                                var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
+                                    relayFallbackTcs.Task, args.SessionId, "video", CancellationToken.None);
                                 rToken = rf.RelayToken;
                                 if (!string.IsNullOrWhiteSpace(rf.RelayPath)) rPath = rf.RelayPath;
                             }
@@ -852,10 +841,12 @@ public sealed partial class P2PCoordinator : IDisposable
                         string sigNorm = SignalingClient.NormalizeServerUrl(_settings.Settings.Network.SignalingServerUrl);
                         var relayUri =
                             CloudRelayTransport.BuildRelayUri(sigNorm, rPath, args.SessionId, "host", rToken);
-                        string relayLabel = $"{relayUri.Host} (WSS Relay)";
+                        string relayLabel = allocation?.RouteId is { Length: > 0 }
+                            ? "Relay"
+                            : $"{relayUri.Host} (WSS Relay)";
                         hostRelay = new CloudRelayTransport(transport, relayLabel, _log);
                         bool relayOk = await hostRelay.ConnectAndBindAsync(relayUri, sessionToken, 2, 12000,
-                            CancellationToken.None);
+                            CancellationToken.None, _signaling, allocation);
                         if (!relayOk)
                         {
                             hostRelay.Dispose();
@@ -866,8 +857,8 @@ public sealed partial class P2PCoordinator : IDisposable
 
                         transportRoute = 4;
                         epSb.Clear();
-                        epSb.Append(relayLabel);
-                        hostDiag.MarkCloudRelay(relayLabel);
+                        epSb.Append(hostRelay.EndpointLabel);
+                        hostDiag.MarkCloudRelay(hostRelay.EndpointLabel);
                         return true;
                     }
 
@@ -976,8 +967,9 @@ public sealed partial class P2PCoordinator : IDisposable
                 _ = Task.Run(() => WindowsClipboardHelper.CleanupOldStagingDirs(TimeSpan.FromHours(6)));
 
                 int maxBitrateKbps = s.HostLimitVideoRates ? s.HostMaxBitrateKbps : 0;
-                if (transportRoute == 4 && (maxBitrateKbps <= 0 || maxBitrateKbps > 16000))
-                    maxBitrateKbps = 16000;
+                int relayMaxBitrateKbps = _signaling.RelayBitrateLimitKbps(args.SessionId);
+                if (transportRoute == 4 && (maxBitrateKbps <= 0 || maxBitrateKbps > relayMaxBitrateKbps))
+                    maxBitrateKbps = relayMaxBitrateKbps;
 
                 var hostCfg = new OsmiumHostConfig
                 {
@@ -1378,7 +1370,6 @@ public sealed partial class P2PCoordinator : IDisposable
             finally
             {
                 _signaling.ConnectAuthReceived -= OnAuth;
-                _signaling.VersionCheckResultReceived -= OnVersionResult;
                 _signaling.BridgeReady -= OnBridgeReady;
                 _signaling.RelayFallbackReceived -= OnRelayFallback;
                 _signaling.WebRtcOfferReceived -= OnWebRtcOffer;

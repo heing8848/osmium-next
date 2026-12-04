@@ -241,6 +241,10 @@ class OsmiumSettings {
     while (trimmed.endsWith('/')) {
       trimmed = trimmed.substring(0, trimmed.length - 1);
     }
+    final parsed = Uri.tryParse(trimmed);
+    if (parsed != null && parsed.host.toLowerCase() == 'osmium.fufu.skin') {
+      return OsmiumConstants.defaultSignalingUrl;
+    }
     return trimmed;
   }
 

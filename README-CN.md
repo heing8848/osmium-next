@@ -12,7 +12,7 @@
 
 **如果这个项目对你有帮助，欢迎点一个Star支持持续开发**
 
-- [Web网页端](https://web.osmium.fufu.skin) - [OsmiumWeb开源仓库](https://github.com/OsmiumRemote/OsmiumWeb)
+- [Web网页端](https://web.osmiumremote.org) - [OsmiumWeb开源仓库](https://github.com/OsmiumRemote/OsmiumWeb)
 
 - [English](./README.md)
 
@@ -40,7 +40,7 @@
 
 ## 怎么用
 
-- 前往[Releases](https://github.com/OsmiumRemote/Osmium/releases)下载最新版本并安装到被控与主控设备，也可直接使用[Web网页端](https://web.osmium.fufu.skin)
+- 前往[Releases](https://github.com/OsmiumRemote/Osmium/releases)下载最新版本并安装到被控与主控设备，也可直接使用[Web网页端](https://web.osmiumremote.org)
 - 在账号页面通过邮箱、第三方账号、扫码或登录密钥登录以同步设备列表，或在被控端开启允许远程控制
 - 在设备列表选择在线主机，或直接输入目标设备ID发起连接
 - 连接后可在会话顶部控制栏随时调整分辨率、帧率、编码格式、鼠标模式、音频与隐私屏

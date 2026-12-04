@@ -12,7 +12,7 @@
 
 **If you find this project helpful, please consider giving it a Star to support ongoing development.**
 
-- [Web Client](https://web.osmium.fufu.skin) - [OsmiumWeb Repository](https://github.com/OsmiumRemote/OsmiumWeb)
+- [Web Client](https://web.osmiumremote.org) - [OsmiumWeb Repository](https://github.com/OsmiumRemote/OsmiumWeb)
 
 - [简体中文](./README-CN.md)
 
@@ -40,7 +40,7 @@
 
 ## How to Use
 
-- Download and install the latest release from [Releases](https://github.com/OsmiumRemote/Osmium/releases) on your host and client devices, or open the [Web Client](https://web.osmium.fufu.skin) directly
+- Download and install the latest release from [Releases](https://github.com/OsmiumRemote/Osmium/releases) on your host and client devices, or open the [Web Client](https://web.osmiumremote.org) directly
 - Sign in on the **Account** page with email, OAuth, QR code, or a login key to sync your device list, or enable remote access on the host
 - Select an online host from your device list or enter its Device ID to connect
 - Adjust resolution, frame rate, codec, mouse mode, audio, or privacy screen from the in-session control bar

@@ -56,8 +56,11 @@ internal static class Program
 
     private static void VerifyNetworkConfigurationAndDpapi()
     {
-        // Signaling URL validation
-        Assert(NetworkSettings.IsValidSignalingUrl("wss://osmium.fufu.skin"), "Default wss URL must be valid");
+        // Signaling URL validation & legacy migration
+        Assert(NetworkSettings.IsValidSignalingUrl("wss://api.osmiumremote.org"), "Default wss URL must be valid");
+        Assert(NetworkSettings.MigrateLegacySignalingUrl("wss://osmium.fufu.skin") == "wss://api.osmiumremote.org", "Legacy osmium.fufu.skin must auto-migrate");
+        Assert(NetworkSettings.MigrateLegacySignalingUrl("https://osmium.fufu.skin") == "wss://api.osmiumremote.org", "Legacy https osmium.fufu.skin must auto-migrate");
+        Assert(NetworkSettings.MigrateLegacySignalingUrl("wss://sig.example.cn:8787") == "wss://sig.example.cn:8787", "Custom server must not be rewritten");
         Assert(NetworkSettings.IsValidSignalingUrl("wss://sig.example.cn:8787"), "Custom wss URL with port must be valid");
         Assert(NetworkSettings.IsValidSignalingUrl("ws://100.101.20.30:8787"), "Tailscale ws URL must be valid");
         Assert(!NetworkSettings.IsValidSignalingUrl("http://sig.example.cn:8787"), "HTTP scheme must be rejected for signaling");

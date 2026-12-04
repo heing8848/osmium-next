@@ -7,8 +7,23 @@ namespace Osmium.Core.Models;
 
 public sealed class NetworkSettings
 {
-    public const string DefaultSignalingServerUrl = "wss://osmium.fufu.skin";
+    public const string DefaultSignalingServerUrl = "wss://api.osmiumremote.org";
+    private const string LegacyOfficialSignalingHost = "osmium.fufu.skin";
     private static readonly byte[] TurnEntropy = Encoding.UTF8.GetBytes("Osmium.Network.TurnCredential.v1");
+
+    public static string MigrateLegacySignalingUrl(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return DefaultSignalingServerUrl;
+        string trimmed = raw.Trim();
+        string probe = trimmed.Contains("://", StringComparison.Ordinal) ? trimmed : "wss://" + trimmed;
+        if (Uri.TryCreate(probe, UriKind.Absolute, out var uri) &&
+            string.Equals(uri.Host, LegacyOfficialSignalingHost, StringComparison.OrdinalIgnoreCase))
+        {
+            return DefaultSignalingServerUrl;
+        }
+
+        return trimmed;
+    }
 
     public string SignalingServerUrl { get; set; } = DefaultSignalingServerUrl;
 

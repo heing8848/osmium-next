@@ -469,12 +469,18 @@ export function createOsmiumSignalingServer(options = {}) {
         case 'connect_auth': {
           const session = sessions.get(String(msg.sessionId || ''));
           if (!session || session.clientDeviceId !== boundDeviceId) return;
+          if (Array.isArray(msg.candidates)) {
+            session.clientCandidates = msg.candidates;
+            session.clientAudioCandidates = Array.isArray(msg.audioCandidates) ? msg.audioCandidates : [];
+            session.clientCaps = Array.isArray(msg.transportCaps) ? msg.transportCaps.map(String) : [];
+          }
           devices.get(session.hostDeviceId)?.conn.sendJson({
             type: 'connect_auth',
             sessionId: session.sessionId,
             clientDeviceId: boundDeviceId,
             authTag: String(msg.authTag || ''),
           });
+          maybeDispatchBridgeReady(session);
           break;
         }
 
@@ -482,12 +488,18 @@ export function createOsmiumSignalingServer(options = {}) {
           const session = sessions.get(String(msg.sessionId || ''));
           if (!session || session.hostDeviceId !== boundDeviceId) return;
           if (msg.hostVersion) session.hostVersion = String(msg.hostVersion);
+          if (Array.isArray(msg.candidates)) {
+            session.hostCandidates = msg.candidates;
+            session.hostAudioCandidates = Array.isArray(msg.audioCandidates) ? msg.audioCandidates : [];
+            session.hostCaps = Array.isArray(msg.transportCaps) ? msg.transportCaps.map(String) : [];
+          }
           devices.get(session.clientDeviceId)?.conn.sendJson({
             type: 'connect_auth_verified',
             sessionId: session.sessionId,
             hostDeviceId: boundDeviceId,
           });
           maybeDispatchVersionCheck(session);
+          maybeDispatchBridgeReady(session);
           break;
         }
 

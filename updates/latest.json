@@ -1,15 +1,15 @@
 {
-  "version": "next-1.13",
-  "buildNumber": 23,
+  "version": "next-1.14",
+  "buildNumber": 24,
   "releasedAt": "2026-12-04",
-  "notes": "Osmium next-1.13 更新内容：\n1. 全新 P0+P1 级 NAT 穿透打洞引擎（Windows & Android 双端升级，100% 协议向后兼容）：\n   - 首轮立即并发邻居端口预测 (+1/+2/+3/-1)，不再苦等第二轮重连，大幅缩短 CGNAT / 对称 NAT 建连耗时；\n   - 新增渐进低 TTL 预打洞 (TTL = 2→3→4→6→9)，先安全打开本地 NAT 映射再穿透对端严格防火墙；\n   - 新增 NAT4 ↔ NAT4 32-Socket 生日攻击 + 步进/加密随机端口喷射与获胜 Socket 自动晋升；\n   - 原生识别 ZeroTier / EasyTier / WireGuard / Nebula / NetBird 虚拟组网直连通道，同时保持过滤代理 TUN 与 Fake-IP。\n2. 零配置自动网络与远程就绪服务（Windows）：\n   - 自动持久化固定直连 UDP 端口 (51200–59999) + 后台纯原生 UPnP IGD 路由器自动映射与定时续租；\n   - 设置页「网络」与主页新增「网络打洞与远程就绪体检」卡片，实时展示防火墙、UPnP 映射、多网卡组网通道与有线网卡 WoL 状态，并支持「一键自动配好」（单次授权同时放行防火墙、无断网配置有线网卡魔术包唤醒与关闭快速启动）。\n3. 全新多机电视墙 & 卡片拖拽秒传文件：\n   - 主页新增「我的设备墙（多机实时总览）」，支持 自动 / 2列 / 3列 切换、低帧实时画面预览、直连通道徽章以及控屏/传文件/AI Agent 快捷入口；\n   - 支持直接将资源管理器中的单个或多个文件/文件夹拖到主页设备墙卡片或设备详情大卡片上松手秒传至对方默认接收目录。",
+  "notes": "Osmium next-1.14 紧急连通性热修复（Windows & Android 双端必升）：\n1. 修复「无法连接服务器 / 信令暂未就绪」故障：\n   - 官方旧信令域名 osmium.fufu.skin 及 1.3.0.0 之前的协议版本已停止服务，双端现已完整迁移至新官方服务地址 api.osmiumremote.org（直连无需代理）；\n   - 已保存旧地址 osmium.fufu.skin 的客户端会在启动时自动无感迁移到新服务器，无需手动改设置（自建私有信令服务器地址保持不变）。\n2. 全面适配 1.3.0.0 新版握手协议与社区中继 v2：\n   - 协议版本升级至 1.3.0.0，采用精简建连握手（候选地址直接随 connect_auth / connect_auth_verified 交换直达 bridge_ready），连接更快更稳；\n   - 新增社区中继 v2（支持上海/深圳节点动态分配、Bearer 鉴权与节点证明校验、排队提示及静默断流自动切换恢复），同时坚持保留 Osmium Next 的直连 / Tailscale / NAT 打洞优先策略。\n3. 提示：因官方服务端迁移，如旧预览版账号登录态失效，请在新版客户端重新登录或注册即可恢复设备同步。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.13/Osmium-next-1.13-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.13/Osmium-next-1.13-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.14/Osmium-next-1.14-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.14/Osmium-next-1.14-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 23,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.13/Osmium-next-1.13-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.13/Osmium-next-1.13-Android.apk"
+    "versionCode": 24,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.14/Osmium-next-1.14-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.14/Osmium-next-1.14-Android.apk"
   }
 }

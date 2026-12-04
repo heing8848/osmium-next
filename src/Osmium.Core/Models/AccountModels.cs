@@ -52,6 +52,7 @@ public static class OsmiumErrorCode
     public const int InvalidEmailHeader = 1012;
     public const int NotFound = 1013;
     public const int OAuthProviderInvalid = 1014;
+    public const int PasswordMatchesAccount = 1015;
 
     public const int Forbidden = 2001;
     public const int InvalidCredentials = 2002;

@@ -1,25 +1,29 @@
 class OsmiumConstants {
   OsmiumConstants._();
 
-  static const String defaultSignalingUrl = 'wss://osmium.fufu.skin';
-  static const String defaultApiBaseUrl = 'https://osmium.fufu.skin';
-  static const String protocolVersion = '1.1.2';
-  static const String displayVersion = 'next-1.13';
+  static const String defaultSignalingUrl = 'wss://api.osmiumremote.org';
+  static const String defaultApiBaseUrl = 'https://api.osmiumremote.org';
+  static const String protocolVersion = '1.3.0.0';
+  static const String displayVersion = 'next-1.14';
   static const String defaultGitHubUpdateRepo = 'heing8848/osmium-next';
-  static const String minimumSupportedVersion = '1.1.1';
-  static const String userAgent = 'Osmium-Mobile/1.1.2';
+  static const String minimumSupportedVersion = '1.3.0.0';
+  static const String userAgent = 'Osmium-Mobile/1.3.0.0';
 
   static bool isVersionSupported(String? raw) {
     if (raw == null) return false;
     final clean = raw.trim().replaceFirst(RegExp(r'^[vV]'), '');
-    final m = RegExp(r'^(\d+)\.(\d+)(?:\.(\d+))?').firstMatch(clean);
+    final m = RegExp(
+      r'^(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?',
+    ).firstMatch(clean);
     if (m == null) return false;
     final maj = int.parse(m.group(1)!);
     final min = int.parse(m.group(2)!);
     final pat = int.parse(m.group(3) ?? '0');
+    final rev = int.parse(m.group(4) ?? '0');
     if (maj != 1) return maj > 1;
-    if (min != 1) return min > 1;
-    return pat >= 1;
+    if (min != 3) return min > 3;
+    if (pat != 0) return pat > 0;
+    return rev >= 0;
   }
 
   /// Frame-rate choices supported by the Windows host.
@@ -44,6 +48,7 @@ class OsmiumErrorCode {
   static const int invalidUsername = 1007;
   static const int invalidAvatar = 1008;
   static const int oauthProviderInvalid = 1014;
+  static const int passwordMatchesAccount = 1015;
   static const int forbidden = 2001;
   static const int invalidCredentials = 2002;
   static const int emailAlreadyRegistered = 2003;

@@ -13,6 +13,7 @@ import '../../main.dart' show OsmiumHttpOverrides;
 import '../engine/osmium_engine.dart';
 import '../engine/platform_bridge.dart';
 import '../signaling/signaling_client.dart';
+import 'community_relay_connection.dart';
 
 class AndroidHostController extends ChangeNotifier {
   AndroidHostController({
@@ -48,9 +49,12 @@ class AndroidHostController extends ChangeNotifier {
   Pointer<Void>? _hostSession;
   NativeKeyPair? _keyPair;
   WebSocket? _relayWs;
+  CommunityRelayConnection? _communityRelay;
   Timer? _relayPumpTimer;
   Timer? _relayAckTimer;
+  Timer? _relaySilenceTimer;
   Timer? _pollTimer;
+  bool _relayBound = false;
 
   bool get isActive => _isActive;
   bool get isStreaming => _isStreaming;
@@ -209,7 +213,6 @@ class AndroidHostController extends ChangeNotifier {
     }
 
     final authComp = Completer<IncomingConnectAuthEvent>();
-    final versionComp = Completer<VersionCheckResultEvent>();
     final bridgeComp = Completer<BridgeReadyEvent>();
     final relayFallbackComp = Completer<RelayFallbackEvent>();
 
@@ -217,11 +220,6 @@ class AndroidHostController extends ChangeNotifier {
       signaling.incomingConnectAuthStream.listen((a) {
         if (a.sessionId == ev.sessionId && !authComp.isCompleted) {
           authComp.complete(a);
-        }
-      }),
-      signaling.versionResultStream.listen((v) {
-        if (v.sessionId == ev.sessionId && !versionComp.isCompleted) {
-          versionComp.complete(v);
         }
       }),
       signaling.bridgeReadyStream.listen((b) {
@@ -240,14 +238,35 @@ class AndroidHostController extends ChangeNotifier {
 
     Timer? candRetryTimer;
     try {
+      final relayOnly = settings.relayOnly || ev.relayOnly;
+      final hostEncrypt =
+          ev.encryptionRequired || signaling.encryptionRequired || ev.enableEncryption;
+
       signaling.sendConnectChallenge(
         sessionId: ev.sessionId,
         targetClientDeviceId: ev.clientDeviceId,
         hostPublicKeyBase64: kp.publicKeyBase64,
         hostChallengeNonceBase64: base64Encode(challengeNonce),
-        enableEncryption: ev.enableEncryption,
+        enableEncryption: hostEncrypt,
         webrtcSupported: false,
+        relayOnly: relayOnly,
       );
+
+      final (stunHost, stunPort) = settings.resolvePrimaryStunEndpoint(
+        signaling.advertisedStunHost,
+        signaling.advertisedStunPort,
+      );
+      final preferTs = settings.preferTailscale;
+      final preTxFuture = Isolate.run<(int, String)?>(() {
+        final isoEngine = OsmiumEngine();
+        final res = isoEngine.createTransport(
+          stunHost: relayOnly ? null : stunHost,
+          stunPort: relayOnly ? 0 : stunPort,
+          preferTailscale: preferTs,
+        );
+        if (res == null) return null;
+        return (res.handle.address, res.candidatesJson);
+      });
 
       final authMsg = await authComp.future.timeout(
         const Duration(seconds: 15),
@@ -280,48 +299,7 @@ class AndroidHostController extends ChangeNotifier {
         return;
       }
 
-      signaling.sendConnectAuthVerified(
-        sessionId: ev.sessionId,
-        targetClientDeviceId: ev.clientDeviceId,
-      );
-
-      final verRes = await versionComp.future.timeout(
-        const Duration(seconds: 15),
-        onTimeout: () => const VersionCheckResultEvent(
-          sessionId: '',
-          compatible: false,
-          code: 'TIMEOUT',
-          clientVersion: '',
-          hostVersion: '',
-          reason: 'Version check timed out',
-        ),
-      );
-      if (stale()) return;
-      if (!verRes.compatible) {
-        await stopActiveSession(
-          notifyPeer: false,
-          statusMessage: '协议版本不兼容: ${verRes.reason}',
-        );
-        return;
-      }
-
-      final relayOnly = settings.relayOnly;
-      final (stunHost, stunPort) = settings.resolvePrimaryStunEndpoint(
-        signaling.advertisedStunHost,
-        signaling.advertisedStunPort,
-      );
-      final preferTs = settings.preferTailscale;
-
-      final txTuple = await Isolate.run<(int, String)?>(() {
-        final isoEngine = OsmiumEngine();
-        final res = isoEngine.createTransport(
-          stunHost: relayOnly ? null : stunHost,
-          stunPort: relayOnly ? 0 : stunPort,
-          preferTailscale: preferTs,
-        );
-        if (res == null) return null;
-        return (res.handle.address, res.candidatesJson);
-      });
+      final txTuple = await preTxFuture;
       if (stale()) {
         if (txTuple != null) {
           engine.destroyTransport(Pointer<Void>.fromAddress(txTuple.$1));
@@ -341,23 +319,31 @@ class AndroidHostController extends ChangeNotifier {
 
       final transport = Pointer<Void>.fromAddress(txTuple.$1);
       _transport = transport;
+      _relayBound = false;
       final localCandidatesJson = txTuple.$2;
       // Set native transport role to Host (2).
       engine.setTransportRole(transport, 2);
 
-      signaling.sendBridgeCandidates(
+      const hostTransportCaps = [
+        'kcp-v1',
+        'community-relay-v2',
+        'community-relay-queue',
+        'community-relay-recovery',
+      ];
+      signaling.sendConnectAuthVerified(
         sessionId: ev.sessionId,
-        candidatesJson: localCandidatesJson,
+        targetClientDeviceId: ev.clientDeviceId,
+        candidatesJson: relayOnly ? '[]' : localCandidatesJson,
         audioCandidatesJson: '[]',
-        transportCaps: const ['kcp-v1'],
+        transportCaps: hostTransportCaps,
       );
       candRetryTimer = Timer.periodic(const Duration(seconds: 4), (_) {
         if (!stale() && !bridgeComp.isCompleted) {
           signaling.sendBridgeCandidates(
             sessionId: ev.sessionId,
-            candidatesJson: localCandidatesJson,
+            candidatesJson: relayOnly ? '[]' : localCandidatesJson,
             audioCandidatesJson: '[]',
-            transportCaps: const ['kcp-v1'],
+            transportCaps: hostTransportCaps,
           );
         }
       });
@@ -385,7 +371,7 @@ class AndroidHostController extends ChangeNotifier {
       engine.configureTransportCrypto(
         transport: transport,
         aesKey32: derived.aesKey32,
-        enabled: ev.enableEncryption,
+        enabled: hostEncrypt,
       );
       engine.setTransportKcpEnabled(
         transport: transport,
@@ -431,25 +417,32 @@ class AndroidHostController extends ChangeNotifier {
 
       if (!connected && !stale()) {
         _setStatus('直连未通，正在切换云端中继…');
+        RelayFallbackEvent? allocation;
         var relayToken = bridge.relayToken;
         var relayPath = bridge.relayPath;
-        if (!relayFallbackComp.isCompleted) {
+        if (!relayFallbackComp.isCompleted && relayToken.isEmpty) {
           signaling.sendRelayFallback(sessionId: ev.sessionId, channel: 'video');
         }
         if (relayToken.isEmpty) {
-          final rf = await relayFallbackComp.future.timeout(
-            const Duration(seconds: 5),
-            onTimeout: () => const RelayFallbackEvent(
-              sessionId: '',
-              relayToken: '',
-              relayPath: '/relay',
-            ),
-          );
+          try {
+            final rf = await signaling.waitForRelayAllocation(
+              relayFallbackComp.future,
+              sessionId: ev.sessionId,
+              channel: 'video',
+              cancelled: stale,
+              showQueue: (queue) {
+                if (!stale()) {
+                  _setStatus('中继排队第 ${queue.position}/${queue.total} 位…');
+                }
+              },
+            );
+            allocation = rf;
+            if (rf.relayToken.isNotEmpty) {
+              relayToken = rf.relayToken;
+              if (rf.relayPath.isNotEmpty) relayPath = rf.relayPath;
+            }
+          } catch (_) {}
           if (stale()) return;
-          if (rf.relayToken.isNotEmpty) {
-            relayToken = rf.relayToken;
-            if (rf.relayPath.isNotEmpty) relayPath = rf.relayPath;
-          }
         }
 
         if (relayToken.isEmpty) {
@@ -461,17 +454,42 @@ class AndroidHostController extends ChangeNotifier {
           return;
         }
 
-        connected = await _connectHostRelay(
-          sessionId: ev.sessionId,
-          relayPath: relayPath,
-          relayToken: relayToken,
-          sessionToken: sessionToken,
-          transport: transport,
-          stale: stale,
-        );
+        final route = allocation;
+        if (route != null && route.routeId.isNotEmpty) {
+          _communityRelay?.close();
+          final conn = _communityRelay = CommunityRelayConnection(
+            signaling,
+            (offer, cancelled, lost) => _connectHostRelay(
+              sessionId: ev.sessionId,
+              relayPath: offer.relayPath,
+              relayToken: offer.relayToken,
+              sessionToken: sessionToken,
+              transport: transport,
+              stale: () => stale() || cancelled(),
+              connectionLost: lost,
+              allocation: offer,
+            ),
+            () {
+              _relayPumpTimer?.cancel();
+              _relaySilenceTimer?.cancel();
+              unawaited(_relayWs?.close());
+            },
+          );
+          connected = await conn.start(route);
+        } else {
+          connected = await _connectHostRelay(
+            sessionId: ev.sessionId,
+            relayPath: relayPath,
+            relayToken: relayToken,
+            sessionToken: sessionToken,
+            transport: transport,
+            stale: stale,
+          );
+        }
         if (stale()) return;
         if (connected) {
-          _activeRouteLabel = '云端中继';
+          final loc = allocation?.node?.location ?? '';
+          _activeRouteLabel = loc.isNotEmpty ? '云端中继 ($loc)' : '云端中继';
         }
       }
 
@@ -576,12 +594,13 @@ class AndroidHostController extends ChangeNotifier {
     required String relayPath,
     required String sessionId,
     required String relayToken,
+    String? routeId,
   }) {
     final trimmed = relayPath.trim();
     final query = {
       'sessionId': sessionId,
       'role': 'host',
-      'token': relayToken,
+      if (routeId == null) 'token': relayToken else 'routeId': routeId,
       'flow': '1',
     };
     if (trimmed.startsWith('wss://') ||
@@ -617,44 +636,77 @@ class AndroidHostController extends ChangeNotifier {
     required Uint8List sessionToken,
     required Pointer<Void> transport,
     required bool Function() stale,
+    void Function()? connectionLost,
+    RelayFallbackEvent? allocation,
   }) async {
+    WebSocket? opened;
     try {
       final uri = _buildHostRelayUri(
         relayPath: relayPath,
         sessionId: sessionId,
         relayToken: relayToken,
+        routeId: allocation?.routeId,
       );
       final httpClient = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 6)
+        ..connectionTimeout = const Duration(seconds: 7)
         ..findProxy = (u) => OsmiumHttpOverrides.bypassLocalProxy
             ? 'DIRECT'
             : HttpClient.findProxyFromEnvironment(u);
-      final ws = await WebSocket.connect(
-        uri.toString(),
-        customClient: httpClient,
-      ).timeout(const Duration(seconds: 7));
+      final ws = await openRelaySocket(
+        WebSocket.connect(
+          uri.toString(),
+          headers: relayAdmissionHeaders(allocation, relayToken),
+          customClient: httpClient,
+        ),
+      );
       if (stale() || _transport != transport) {
         await ws.close();
         return false;
       }
+      opened = ws;
       _relayWs = ws;
 
-      if (!engine.enableRelay(
-        transport: transport,
-        sessionToken16: sessionToken,
-        label: 'wss-host-relay',
-      )) {
+      final inbound = await authenticateRelayNode(signaling, ws, allocation);
+      if (stale() || !identical(_relayWs, ws)) {
+        await ws.close();
+        return false;
+      }
+
+      bool bindNative() {
+        if (!_relayBound &&
+            !engine.enableRelay(
+              transport: transport,
+              sessionToken16: sessionToken,
+              label: 'wss-host-relay',
+            )) {
+          return false;
+        }
+        _relayBound = true;
+        return true;
+      }
+
+      if (allocation == null && !bindNative()) {
         _relayWs = null;
         await ws.close();
         return false;
       }
 
       final peerReady = Completer<bool>();
+      var mediaAllowed = allocation == null;
       var flowControl = false;
       var receivedBytes = 0;
       var lastAckBytes = 0;
       var lastAckMs = 0;
       final ackClock = Stopwatch()..start();
+      var lastRxMs = ackClock.elapsedMilliseconds;
+
+      void ended() {
+        if (!peerReady.isCompleted) {
+          peerReady.complete(false);
+        } else {
+          connectionLost?.call();
+        }
+      }
 
       void flushAck() {
         _relayAckTimer?.cancel();
@@ -673,21 +725,25 @@ class AndroidHostController extends ChangeNotifier {
         } catch (_) {}
       }
 
-      ws.listen(
+      inbound.listen(
         (dynamic data) {
+          if (stale() || !identical(_relayWs, ws)) return;
+          lastRxMs = ackClock.elapsedMilliseconds;
           if (data is String) {
             try {
               final map = jsonDecode(data) as Map<String, dynamic>;
-              if (map['type'] == 'relay_peer_ready') {
+              if (map['type'] == 'relay_peer_ready' &&
+                  (allocation == null || map['routeId'] == allocation.routeId)) {
+                mediaAllowed = true;
                 flowControl = map['flowControl'] == true;
-                if (!peerReady.isCompleted) peerReady.complete(true);
+                if (!peerReady.isCompleted) peerReady.complete(bindNative());
               }
             } catch (_) {}
-          } else if (data is List<int>) {
+          } else if (mediaAllowed && data is List<int>) {
             if (!peerReady.isCompleted && data.length >= 10) {
-              peerReady.complete(true);
+              peerReady.complete(bindNative());
             }
-            if (!stale() && _transport == transport) {
+            if (_relayBound && !stale() && _transport == transport) {
               final bytes = data is Uint8List ? data : Uint8List.fromList(data);
               engine.pushRelayBatch(transport, bytes);
               receivedBytes += bytes.length;
@@ -707,18 +763,14 @@ class AndroidHostController extends ChangeNotifier {
             }
           }
         },
-        onError: (_) {
-          if (!peerReady.isCompleted) peerReady.complete(false);
-        },
-        onDone: () {
-          if (!peerReady.isCompleted) peerReady.complete(false);
-        },
+        onError: (_) => ended(),
+        onDone: ended,
         cancelOnError: true,
       );
 
       _relayPumpTimer?.cancel();
       _relayPumpTimer = Timer.periodic(const Duration(milliseconds: 2), (_) {
-        if (stale() || !identical(_relayWs, ws) || _transport != transport) {
+        if (!mediaAllowed || stale() || !identical(_relayWs, ws) || _transport != transport) {
           return;
         }
         _flushRelayOutgoing(ws, transport);
@@ -732,13 +784,39 @@ class AndroidHostController extends ChangeNotifier {
         if (identical(_relayWs, ws)) {
           _relayPumpTimer?.cancel();
           _relayPumpTimer = null;
+          _relaySilenceTimer?.cancel();
+          _relaySilenceTimer = null;
           _relayWs = null;
         }
         await ws.close();
         return false;
       }
+      if (allocation != null) {
+        _relaySilenceTimer?.cancel();
+        _relaySilenceTimer = Timer.periodic(
+          const Duration(milliseconds: 500),
+          (timer) {
+            if (stale() || !identical(_relayWs, ws)) {
+              timer.cancel();
+              return;
+            }
+            if (mediaAllowed &&
+                ackClock.elapsedMilliseconds - lastRxMs >= 4000) {
+              timer.cancel();
+              unawaited(ws.close());
+              ended();
+            }
+          },
+        );
+      }
       return true;
     } catch (_) {
+      if (opened != null && identical(_relayWs, opened)) {
+        _relayPumpTimer?.cancel();
+        _relaySilenceTimer?.cancel();
+        _relayWs = null;
+        unawaited(opened.close());
+      }
       return false;
     }
   }
@@ -771,10 +849,15 @@ class AndroidHostController extends ChangeNotifier {
     _epoch++;
     _pollTimer?.cancel();
     _pollTimer = null;
+    _communityRelay?.close();
+    _communityRelay = null;
     _relayPumpTimer?.cancel();
     _relayPumpTimer = null;
     _relayAckTimer?.cancel();
     _relayAckTimer = null;
+    _relaySilenceTimer?.cancel();
+    _relaySilenceTimer = null;
+    _relayBound = false;
 
     final sid = _activeSessionId;
     final cid = _activeClientId;

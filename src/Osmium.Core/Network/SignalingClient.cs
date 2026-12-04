@@ -19,6 +19,18 @@ public enum SignalingConnectionState
 
 public sealed class IncomingConnectEventArgs : EventArgs
 {
+    public bool EncryptionRequired
+    {
+        get;
+        init;
+    }
+
+    public bool RelayOnly
+    {
+        get;
+        init;
+    }
+
     public required string SessionId
     {
         get;
@@ -108,6 +120,18 @@ public sealed class IncomingConnectEventArgs : EventArgs
         get;
         init;
     } = string.Empty;
+
+    public string StunHost
+    {
+        get;
+        init;
+    } = string.Empty;
+
+    public ushort StunPort
+    {
+        get;
+        init;
+    }
 }
 
 public sealed class ConnectAcceptEventArgs : EventArgs
@@ -169,6 +193,18 @@ public sealed class ConnectAcceptEventArgs : EventArgs
 
 public sealed class ConnectChallengeEventArgs : EventArgs
 {
+    public bool EncryptionRequired
+    {
+        get;
+        init;
+    }
+
+    public bool RelayOnly
+    {
+        get;
+        init;
+    }
+
     public required string SessionId
     {
         get;
@@ -444,10 +480,38 @@ public sealed class BridgeReadyEventArgs : EventArgs
         get;
         init;
     }
+
+    public bool SamePublicNetwork
+    {
+        get;
+        init;
+    }
+
+    public int PunchDelayMs
+    {
+        get;
+        init;
+    }
 }
+
+internal sealed record RelayQueueStatus(string SessionId, string Channel, int Position, int Total);
+
+internal sealed record RelayNodeInfo(string Label, string Location, string Isp);
 
 public sealed class RelayFallbackEventArgs : EventArgs
 {
+    public string RouteId
+    {
+        get;
+        init;
+    } = string.Empty;
+
+    public bool Unavailable
+    {
+        get;
+        init;
+    }
+
     public required string SessionId
     {
         get;
@@ -459,6 +523,8 @@ public sealed class RelayFallbackEventArgs : EventArgs
         get;
         init;
     } = "video";
+
+    internal RelayNodeInfo? Node { get; init; }
 
     public string RelayToken
     {
@@ -790,7 +856,7 @@ public sealed partial class SignalingClient : IDisposable
     private TaskCompletionSource<bool>? _pendingRegister;
     private TaskCompletionSource<bool>? _pendingPong;
 
-    private string _serverUrl = "wss://osmium.fufu.skin";
+    private string _serverUrl = NetworkSettings.DefaultSignalingServerUrl;
     private string _deviceId = string.Empty;
     private string _deviceSecret = string.Empty;
     private string _pendingFallbackDeviceSecret = string.Empty;
@@ -825,6 +891,23 @@ public sealed partial class SignalingClient : IDisposable
         get;
         private set;
     } = SignalingConnectionState.Disconnected;
+
+    public bool EncryptionRequired
+    {
+        get;
+        private set;
+    }
+
+    private bool _guestControllerPolicy;
+    public bool GuestControllerEnabled => _isTransportRegistered && _guestControllerPolicy;
+    public event Action? ServicePolicyChanged;
+
+    private void SetGuestControllerPolicy(bool enabled)
+    {
+        if (_guestControllerPolicy == enabled) return;
+        _guestControllerPolicy = enabled;
+        ServicePolicyChanged?.Invoke();
+    }
 
     public string AdvertisedStunHost
     {
@@ -867,6 +950,30 @@ public sealed partial class SignalingClient : IDisposable
     public event Action<VersionCheckResultEventArgs>? VersionCheckResultReceived;
     public event Action<BridgeReadyEventArgs>? BridgeReady;
     public event Action<RelayFallbackEventArgs>? RelayFallbackReceived;
+    public event Action<string>? RelayBitrateChanged;
+
+    private readonly object _relaySessionLock = new();
+    private readonly Dictionary<string, int> _relaySessions = new(StringComparer.OrdinalIgnoreCase);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Route, int Kbps)>
+        _relayBitrates = new(StringComparer.OrdinalIgnoreCase);
+
+    private event Action<RelayQueueStatus>? RelayQueueUpdated;
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string),
+        (RelayQueueStatus Status, long Received)> _relayQueues = new();
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string),
+        (RelayFallbackEventArgs Route, long Received)> _recentRelayRoutes = new();
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string, string),
+        TaskCompletionSource<bool>> _relayProofChecks = new();
+
+    internal RelayFallbackEventArgs LatestRelayRoute(RelayFallbackEventArgs route) =>
+        _recentRelayRoutes.TryGetValue((route.SessionId.ToUpperInvariant(), route.Channel), out var entry) &&
+        Environment.TickCount64 - entry.Received < 60_000
+            ? entry.Route
+            : route;
     public event Action<SessionEstablishedEventArgs>? SessionEstablishedReceived;
     public event Action<ConnectAcceptEventArgs>? ConnectAccepted;
     public event Action<ConnectRejectEventArgs>? ConnectRejected;
@@ -903,12 +1010,13 @@ public sealed partial class SignalingClient : IDisposable
 
     public static string NormalizeServerUrl(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw))
+        string migrated = NetworkSettings.MigrateLegacySignalingUrl(raw);
+        if (string.IsNullOrWhiteSpace(migrated))
         {
             return NetworkSettings.DefaultSignalingServerUrl;
         }
 
-        string trimmed = raw.Trim();
+        string trimmed = migrated.Trim();
         if (trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
             trimmed = "wss://" + trimmed["https://".Length..];
@@ -1151,7 +1259,8 @@ public sealed partial class SignalingClient : IDisposable
         bool enableEncryption = true,
         string? ltoken = null,
         bool sameAccountConnect = false,
-        bool viewOnly = false)
+        bool viewOnly = false,
+        bool relayOnly = false)
     {
         using var candDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson);
         await SendJsonAsync(new
@@ -1165,6 +1274,7 @@ public sealed partial class SignalingClient : IDisposable
             ltoken = string.IsNullOrWhiteSpace(ltoken) ? _ltoken : ltoken,
             sameAccountConnect,
             viewOnly,
+            relayOnly,
             candidates = candDoc.RootElement
         });
     }
@@ -1175,7 +1285,8 @@ public sealed partial class SignalingClient : IDisposable
         string hostPublicKeyBase64,
         string hostChallengeNonceBase64,
         bool enableEncryption = true,
-        bool webrtcSupported = true)
+        bool webrtcSupported = true,
+        bool relayOnly = false)
     {
         await SendJsonAsync(new
         {
@@ -1185,7 +1296,8 @@ public sealed partial class SignalingClient : IDisposable
             hostPublicKey = hostPublicKeyBase64,
             hostChallengeNonce = hostChallengeNonceBase64,
             enableEncryption,
-            webrtcSupported
+            webrtcSupported,
+            relayOnly
         });
     }
 
@@ -1228,32 +1340,75 @@ public sealed partial class SignalingClient : IDisposable
         });
     }
 
-    public async Task SendConnectAuthAsync(
+    private static readonly string[] LocalTransportCaps =
+        ["kcp-v1", "audio-sep-v2", "community-relay-v2", "community-relay-queue", "community-relay-recovery"];
+
+    public async Task<bool> SendConnectAuthAsync(
         string sessionId,
         string targetDeviceId,
-        string authTagBase64)
+        string authTagBase64,
+        string? candidatesJson = null,
+        string? audioCandidatesJson = null,
+        CancellationToken ct = default)
     {
-        await SendJsonAsync(new
+        if (candidatesJson == null)
+        {
+            return await SendJsonAsync(new
+            {
+                type = "connect_auth",
+                sessionId,
+                targetDeviceId,
+                authTag = authTagBase64
+            }, ct);
+        }
+
+        using var candDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson);
+        using var audioCandDoc =
+            JsonDocument.Parse(string.IsNullOrWhiteSpace(audioCandidatesJson) ? "[]" : audioCandidatesJson);
+        return await SendJsonAsync(new
         {
             type = "connect_auth",
             sessionId,
             targetDeviceId,
-            authTag = authTagBase64
-        });
+            authTag = authTagBase64,
+            candidates = candDoc.RootElement,
+            audioCandidates = audioCandDoc.RootElement,
+            transportCaps = LocalTransportCaps
+        }, ct);
     }
 
-    public async Task SendConnectAuthVerifiedAsync(
+    public async Task<bool> SendConnectAuthVerifiedAsync(
         string sessionId,
         string targetClientDeviceId,
-        string hostVersion)
+        string hostVersion,
+        string? candidatesJson = null,
+        string? audioCandidatesJson = null,
+        CancellationToken ct = default)
     {
-        await SendJsonAsync(new
+        if (candidatesJson == null)
+        {
+            return await SendJsonAsync(new
+            {
+                type = "connect_auth_verified",
+                sessionId,
+                targetClientDeviceId,
+                hostVersion
+            }, ct);
+        }
+
+        using var candDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson);
+        using var audioCandDoc =
+            JsonDocument.Parse(string.IsNullOrWhiteSpace(audioCandidatesJson) ? "[]" : audioCandidatesJson);
+        return await SendJsonAsync(new
         {
             type = "connect_auth_verified",
             sessionId,
             targetClientDeviceId,
-            hostVersion
-        });
+            hostVersion,
+            candidates = candDoc.RootElement,
+            audioCandidates = audioCandDoc.RootElement,
+            transportCaps = LocalTransportCaps
+        }, ct);
     }
 
     public async Task SendVersionReportAsync(string sessionId, string version)
@@ -1266,28 +1421,154 @@ public sealed partial class SignalingClient : IDisposable
         });
     }
 
-    public async Task SendBridgeCandidatesAsync(string sessionId, string candidatesJson, string? audioCandidatesJson = null)
+    public async Task<bool> SendBridgeCandidatesAsync(string sessionId, string candidatesJson,
+        string? audioCandidatesJson = null, CancellationToken ct = default)
     {
         using var candDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson);
-        using var audioCandDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(audioCandidatesJson) ? "[]" : audioCandidatesJson);
-        await SendJsonAsync(new
+        using var audioCandDoc =
+            JsonDocument.Parse(string.IsNullOrWhiteSpace(audioCandidatesJson) ? "[]" : audioCandidatesJson);
+        return await SendJsonAsync(new
         {
             type = "bridge_candidates",
             sessionId,
             candidates = candDoc.RootElement,
             audioCandidates = audioCandDoc.RootElement,
-            transportCaps = new[] { "kcp-v1", "audio-sep-v2" }
-        });
+            transportCaps = LocalTransportCaps
+        }, ct);
     }
 
-    public async Task SendRelayFallbackAsync(string sessionId, string channel = "video")
+    public async Task SendRelayFallbackAsync(string sessionId, string channel = "video",
+        CancellationToken ct = default)
     {
-        await SendJsonAsync(new
+        channel = string.Equals(channel, "audio", StringComparison.OrdinalIgnoreCase) ? "audio" : "video";
+        if (!HoldRelayChannel(sessionId, channel))
         {
-            type = "relay_fallback",
-            sessionId,
-            channel = string.IsNullOrWhiteSpace(channel) ? "video" : channel
-        });
+            RelayFallbackReceived?.Invoke(new RelayFallbackEventArgs
+                { SessionId = sessionId, Channel = channel, Unavailable = true });
+            return;
+        }
+
+        if (!await SendJsonAsync(new
+            {
+                type = "relay_fallback",
+                sessionId,
+                channel
+            }, ct))
+        {
+            ReleaseRelayChannel(sessionId, channel);
+        }
+    }
+
+    public int RelayBitrateLimitKbps(string sessionId) =>
+        _relayBitrates.TryGetValue(sessionId, out var current) ? current.Kbps : 16000;
+
+    private void SetRelayBitrate(string sessionId, string routeId, int kbps, bool initial)
+    {
+        if (kbps is < 1 or > 100_000 || string.IsNullOrEmpty(routeId)) return;
+        if (_relayBitrates.TryGetValue(sessionId, out var current))
+        {
+            if ((!initial && current.Route != routeId) || current == (routeId, kbps)) return;
+        }
+        else if (!initial) return;
+
+        _relayBitrates[sessionId] = (routeId, kbps);
+        RelayBitrateChanged?.Invoke(sessionId);
+    }
+
+    private bool HoldRelayChannel(string sid, string channel)
+    {
+        if (sid.Length != 32) return false;
+        lock (_relaySessionLock)
+        {
+            if (!_relaySessions.TryGetValue(sid, out int current) && _relaySessions.Count >= 10) return false;
+            _relaySessions[sid] = current | (channel == "audio" ? 2 : 1);
+            return true;
+        }
+    }
+
+    private void ReleaseRelayChannel(string sid, string? channel = null)
+    {
+        lock (_relaySessionLock)
+        {
+            if (!_relaySessions.TryGetValue(sid, out int current)) return;
+            int remaining = channel == "audio" ? current & ~2 : channel == "video" ? current & ~1 : 0;
+            if (remaining == 0) _relaySessions.Remove(sid);
+            else _relaySessions[sid] = remaining;
+        }
+
+        if (channel != "audio") _relayBitrates.TryRemove(sid, out _);
+    }
+
+    internal async Task<T> WaitForRelayAllocationAsync<T>(Task<T> offer, string sessionId, string channel,
+        CancellationToken ct, Action<RelayQueueStatus>? showQueue = null)
+    {
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var queued = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string sid = sessionId.ToUpperInvariant();
+        var key = (sid, channel);
+
+        void OnQueue(RelayQueueStatus status)
+        {
+            if (status.SessionId != sid || status.Channel != channel || offer.IsCompleted) return;
+            queued.TrySetResult();
+            showQueue?.Invoke(status);
+        }
+
+        void OnEnd(string ended, string _, string __)
+        {
+            if (ended.Equals(sid, StringComparison.OrdinalIgnoreCase)) lifetime.Cancel();
+        }
+
+        RelayQueueUpdated += OnQueue;
+        SessionEnded += OnEnd;
+        try
+        {
+            if (_relayQueues.TryGetValue(key, out var current) && Environment.TickCount64 - current.Received < 135_000)
+                OnQueue(current.Status);
+            var next = await Task.WhenAny(offer, queued.Task)
+                .WaitAsync(TimeSpan.FromSeconds(12), lifetime.Token);
+            if (next == offer) return await offer;
+            return await offer.WaitAsync(TimeSpan.FromSeconds(135), lifetime.Token);
+        }
+        finally
+        {
+            SessionEnded -= OnEnd;
+            RelayQueueUpdated -= OnQueue;
+        }
+    }
+
+    internal Task SendRelayRouteStatusAsync(RelayFallbackEventArgs route, string status, CancellationToken ct = default) =>
+        SendJsonAsync(new
+        {
+            type = "relay_route_status",
+            sessionId = route.SessionId,
+            channel = route.Channel,
+            routeId = route.RouteId,
+            status
+        }, ct);
+
+    internal async Task<bool> VerifyRelayProofAsync(RelayFallbackEventArgs route, string proof, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(_serverUrl, UriKind.Absolute, out var server) || server.Scheme != "wss") return false;
+        var key = (route.SessionId.ToUpperInvariant(), route.Channel, route.RouteId);
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_relayProofChecks.TryAdd(key, completion)) return false;
+        try
+        {
+            return await SendJsonAsync(new
+                   {
+                       type = "relay_auth_verify",
+                       sessionId = route.SessionId,
+                       channel = route.Channel,
+                       routeId = route.RouteId,
+                       proof
+                   }, ct) &&
+                   await completion.Task.WaitAsync(ct);
+        }
+        finally
+        {
+            _relayProofChecks.TryRemove(key, out _);
+        }
     }
 
     public async Task SendSessionConfirmAsync(string sessionId)
@@ -1337,6 +1618,7 @@ public sealed partial class SignalingClient : IDisposable
     public async Task SendSessionEndAsync(string sessionId, string targetDeviceId, string reason, string? role = null,
         bool failed = false)
     {
+        ReleaseRelayChannel(sessionId);
         if (!_isTransportRegistered) return;
         await SendJsonAsync(new
         {

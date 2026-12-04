@@ -829,7 +829,7 @@ public sealed partial class P2PCoordinator : IDisposable
             configuredSigNorm,
             NetworkSettings.DefaultSignalingServerUrl,
             StringComparison.OrdinalIgnoreCase);
-        bool requireCloudAccount = isDefaultSignalingServer || sameAccountConnect;
+        bool requireCloudAccount = (isDefaultSignalingServer && !_signaling.GuestControllerEnabled) || sameAccountConnect;
 
         if (requireCloudAccount)
         {
@@ -1067,12 +1067,6 @@ public sealed partial class P2PCoordinator : IDisposable
 
             var challengeTcs =
                 new TaskCompletionSource<ConnectChallengeEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var authVerifiedTcs =
-                new TaskCompletionSource<ConnectAuthVerifiedEventArgs>(TaskCreationOptions
-                    .RunContinuationsAsynchronously);
-            var versionResultTcs =
-                new TaskCompletionSource<VersionCheckResultEventArgs>(
-                    TaskCreationOptions.RunContinuationsAsynchronously);
             var bridgeReadyTcs =
                 new TaskCompletionSource<BridgeReadyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var relayFallbackTcs =
@@ -1083,16 +1077,6 @@ public sealed partial class P2PCoordinator : IDisposable
             void OnChallenge(ConnectChallengeEventArgs c)
             {
                 if (c.SessionId == sessionId) challengeTcs.TrySetResult(c);
-            }
-
-            void OnAuthVerified(ConnectAuthVerifiedEventArgs av)
-            {
-                if (av.SessionId == sessionId) authVerifiedTcs.TrySetResult(av);
-            }
-
-            void OnVersionResult(VersionCheckResultEventArgs vr)
-            {
-                if (vr.SessionId == sessionId) versionResultTcs.TrySetResult(vr);
             }
 
             void OnBridgeReady(BridgeReadyEventArgs br)
@@ -1114,8 +1098,6 @@ public sealed partial class P2PCoordinator : IDisposable
             }
 
             _signaling.ConnectChallengeReceived += OnChallenge;
-            _signaling.ConnectAuthVerified += OnAuthVerified;
-            _signaling.VersionCheckResultReceived += OnVersionResult;
             _signaling.BridgeReady += OnBridgeReady;
             _signaling.RelayFallbackReceived += OnRelayFallback;
             _signaling.ConnectRejected += OnReject;
@@ -1124,7 +1106,7 @@ public sealed partial class P2PCoordinator : IDisposable
             byte[]? authTag = null;
             try
             {
-                bool clientEncrypt = _settings.Settings.EnableEncryption;
+                bool clientEncrypt = _signaling.EncryptionRequired || _settings.Settings.EnableEncryption;
                 ClientStageUpdated?.Invoke(Tr("Conn_Requesting", "Connecting to {0}...",
                     DeviceIdentity.FormatDeviceId(normalizedTarget)));
 
@@ -1149,7 +1131,8 @@ public sealed partial class P2PCoordinator : IDisposable
                     clientEncrypt,
                     _account.CurrentLtoken,
                     sameAccountConnect,
-                    viewOnly);
+                    viewOnly,
+                    relayOnly);
 
                 (bool rejected, string rejectMsg) FormatReject(ConnectRejectEventArgs rej)
                 {
@@ -1332,7 +1315,8 @@ public sealed partial class P2PCoordinator : IDisposable
                     challenge = await challengeTcs.Task;
                 }
 
-                if (challenge.EnableEncryption != clientEncrypt)
+                if (challenge.EnableEncryption != clientEncrypt ||
+                    (challenge.EncryptionRequired && !challenge.EnableEncryption))
                 {
                     return FailTerminal(
                         Tr("Conn_EncryptionMismatch",
@@ -1353,120 +1337,7 @@ public sealed partial class P2PCoordinator : IDisposable
                 authTag = ComputeAccessAuthTag(effectiveCode, sessionToken, challengeNonce, clientPubBytes,
                     hostPubBytes);
 
-                ClientStageUpdated?.Invoke(Tr("Conn_VerifyingAuth", "Verifying access code..."));
-                await _signaling.SendConnectAuthAsync(sessionId, normalizedTarget, Convert.ToBase64String(authTag));
-
-                using (var authTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
-                {
-                    authTimeout.CancelAfter(TimeSpan.FromSeconds(15));
-                    using var reg = authTimeout.Token.Register(() => authVerifiedTcs.TrySetCanceled(authTimeout.Token));
-                    var finished = await Task.WhenAny(authVerifiedTcs.Task, rejectTcs.Task);
-                    if (finished == rejectTcs.Task)
-                    {
-                        var rej = await rejectTcs.Task;
-                        string rejCodeUpper = (rej.Code ?? string.Empty).Trim().ToUpperInvariant();
-                        if (sameAccountConnect &&
-                            (rejCodeUpper == "HOST_BUSY" || rejCodeUpper == "SESSION_BUSY" || rejCodeUpper == "BUSY"))
-                        {
-                            var peerDev = _account.FindPeerDevice(normalizedTarget);
-                            bool controlledByDifferentAccount =
-                                peerDev is { IsBeingControlled: true } &&
-                                !string.IsNullOrWhiteSpace(peerDev.ControllerUserId) &&
-                                !string.IsNullOrWhiteSpace(_account.CurrentUserId) &&
-                                !string.Equals(peerDev.ControllerUserId, _account.CurrentUserId,
-                                    StringComparison.OrdinalIgnoreCase);
-                            if (!controlledByDifferentAccount)
-                            {
-                                _log.Info(
-                                    $"Same-account connect to {normalizedTarget} got {rejCodeUpper}; requesting seamless takeover via account_force_disconnect");
-                                ClientStageUpdated?.Invoke("检测到同账号其他设备正在连接，正在自动接管控制权...");
-                                try
-                                {
-                                    await _signaling.SendAccountForceDisconnectAsync(normalizedTarget);
-                                }
-                                catch
-                                {
-                                }
-                                ReleasePreTransportsForRetry();
-                                return FailRetry("正在接管控制权", 950);
-                            }
-                        }
-
-                        var (_, msg) = FormatReject(rej);
-                        return IsRetryableRejectCode(rej, RemainingConnectCooldownMs, out int rejDelay)
-                            ? FailRetry(msg, rejDelay)
-                            : FailTerminal(msg);
-                    }
-
-                    await authVerifiedTcs.Task;
-                }
-
-                ClientStageUpdated?.Invoke(Tr("Conn_CheckingVersion", "Checking version compatibility with server..."));
-                await _signaling.SendVersionReportAsync(sessionId, AppVersionInfo.Current);
-
-                VersionCheckResultEventArgs versionRes;
-                using (var verTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
-                {
-                    verTimeout.CancelAfter(TimeSpan.FromSeconds(15));
-                    using var reg = verTimeout.Token.Register(() => versionResultTcs.TrySetCanceled(verTimeout.Token));
-                    var finished = await Task.WhenAny(versionResultTcs.Task, rejectTcs.Task);
-                    if (finished == rejectTcs.Task)
-                    {
-                        var rej = await rejectTcs.Task;
-                        string rejCodeUpper = (rej.Code ?? string.Empty).Trim().ToUpperInvariant();
-                        if (sameAccountConnect &&
-                            (rejCodeUpper == "HOST_BUSY" || rejCodeUpper == "SESSION_BUSY" || rejCodeUpper == "BUSY"))
-                        {
-                            var peerDev = _account.FindPeerDevice(normalizedTarget);
-                            bool controlledByDifferentAccount =
-                                peerDev is { IsBeingControlled: true } &&
-                                !string.IsNullOrWhiteSpace(peerDev.ControllerUserId) &&
-                                !string.IsNullOrWhiteSpace(_account.CurrentUserId) &&
-                                !string.Equals(peerDev.ControllerUserId, _account.CurrentUserId,
-                                    StringComparison.OrdinalIgnoreCase);
-                            if (!controlledByDifferentAccount)
-                            {
-                                _log.Info(
-                                    $"Same-account connect to {normalizedTarget} got {rejCodeUpper}; requesting seamless takeover via account_force_disconnect");
-                                ClientStageUpdated?.Invoke("检测到同账号其他设备正在连接，正在自动接管控制权...");
-                                try
-                                {
-                                    await _signaling.SendAccountForceDisconnectAsync(normalizedTarget);
-                                }
-                                catch
-                                {
-                                }
-                                ReleasePreTransportsForRetry();
-                                return FailRetry("正在接管控制权", 950);
-                            }
-                        }
-
-                        var (_, msg) = FormatReject(rej);
-                        return IsRetryableRejectCode(rej, RemainingConnectCooldownMs, out int rejDelay)
-                            ? FailRetry(msg, rejDelay)
-                            : FailTerminal(msg);
-                    }
-
-                    try
-                    {
-                        versionRes = await versionResultTcs.Task;
-                    }
-                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-                    {
-                        return FailRetry(Tr("Conn_VersionTimeout", "Version compatibility check timed out"));
-                    }
-                }
-
-                if (!versionRes.Compatible ||
-                    !AppVersionInfo.IsVersionSupported(versionRes.ClientVersion) ||
-                    !AppVersionInfo.IsVersionSupported(versionRes.HostVersion))
-                {
-                    string reasonText = string.IsNullOrWhiteSpace(versionRes.Reason)
-                        ? $"{versionRes.ClientVersion} vs {versionRes.HostVersion}"
-                        : versionRes.Reason;
-                    return FailTerminal(Tr("Conn_VersionIncompatible", "Incompatible versions: {0}", reasonText));
-                }
-
+                relayOnly |= challenge.RelayOnly;
                 if (!relayOnly) ClientStageUpdated?.Invoke(Tr("Conn_Probing", "Detecting network endpoints..."));
                 string localCandidatesJson;
                 if (preTransportTask != null)
@@ -1544,10 +1415,20 @@ public sealed partial class P2PCoordinator : IDisposable
                     }
                 }
 
-                await _signaling.SendBridgeCandidatesAsync(sessionId, localCandidatesJson, localAudioCandidatesJson);
+                ClientStageUpdated?.Invoke(Tr("Conn_VerifyingAuth", "Verifying access code..."));
+                if (!await _signaling.SendConnectAuthAsync(
+                        sessionId,
+                        normalizedTarget,
+                        Convert.ToBase64String(authTag),
+                        relayOnly ? "[]" : localCandidatesJson,
+                        relayOnly ? "[]" : localAudioCandidatesJson,
+                        ct))
+                {
+                    return FailRetry(Tr("Conn_Offline", "Device is offline; please check network connection or server URL"));
+                }
 
                 BridgeReadyEventArgs bridge;
-                for (int bWait = 0; bWait < 4 && !bridgeReadyTcs.Task.IsCompleted; bWait++)
+                for (int bWait = 0; bWait < 5 && !bridgeReadyTcs.Task.IsCompleted; bWait++)
                 {
                     ct.ThrowIfCancellationRequested();
                     var bridgeWait = Task.WhenAny(bridgeReadyTcs.Task, rejectTcs.Task,
@@ -1591,8 +1472,11 @@ public sealed partial class P2PCoordinator : IDisposable
                             : FailTerminal(msg);
                     }
 
-                    await _signaling.SendBridgeCandidatesAsync(sessionId, localCandidatesJson,
-                        localAudioCandidatesJson);
+                    await _signaling.SendBridgeCandidatesAsync(
+                        sessionId,
+                        relayOnly ? "[]" : localCandidatesJson,
+                        relayOnly ? "[]" : localAudioCandidatesJson,
+                        ct);
                 }
 
                 if (!bridgeReadyTcs.Task.IsCompleted)
@@ -1685,17 +1569,17 @@ public sealed partial class P2PCoordinator : IDisposable
                                 {
                                 }
 
+                                RelayFallbackEventArgs? allocation = null;
                                 string arToken = bridge.AudioRelayToken;
                                 string arPath = string.IsNullOrWhiteSpace(bridge.AudioRelayPath)
                                     ? "/relay-audio"
                                     : bridge.AudioRelayPath;
                                 if (string.IsNullOrWhiteSpace(arToken))
                                 {
-                                    using var waitTokCts = CancellationTokenSource.CreateLinkedTokenSource(audioCt);
-                                    waitTokCts.CancelAfter(TimeSpan.FromSeconds(4));
                                     try
                                     {
-                                        var rf = await audioFbTcs.Task.WaitAsync(waitTokCts.Token);
+                                        var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
+                                            audioFbTcs.Task, sessionId, "audio", audioCt);
                                         arToken = rf.AudioRelayToken;
                                         if (!string.IsNullOrWhiteSpace(rf.AudioRelayPath)) arPath = rf.AudioRelayPath;
                                     }
@@ -1709,10 +1593,12 @@ public sealed partial class P2PCoordinator : IDisposable
                                     string sigNorm = SignalingClient.NormalizeServerUrl(_settings.Settings.Network.SignalingServerUrl);
                                     var relayUri = CloudRelayTransport.BuildRelayUri(
                                         sigNorm, arPath, sessionId, "client", arToken);
-                                    string relayLabel = $"{relayUri.Host} (WSS Audio Relay)";
+                                    string relayLabel = allocation?.RouteId is { Length: > 0 }
+                                        ? "Audio Relay"
+                                        : $"{relayUri.Host} (WSS Audio Relay)";
                                     var audioRelay = new CloudRelayTransport(audioTransport, relayLabel, _log);
                                     bool relayOk = await audioRelay.ConnectAndBindAsync(
-                                        relayUri, audioSessionToken, 1, 12000, audioCt);
+                                        relayUri, audioSessionToken, 1, 12000, audioCt, _signaling, allocation);
                                     if (relayOk && !audioCt.IsCancellationRequested)
                                     {
                                         clientAudioRelay = audioRelay;
@@ -1960,15 +1846,18 @@ public sealed partial class P2PCoordinator : IDisposable
                     {
                     }
 
+                    RelayFallbackEventArgs? allocation = null;
                     string rToken = bridge.RelayToken;
                     string rPath = string.IsNullOrWhiteSpace(bridge.RelayPath) ? "/relay" : bridge.RelayPath;
                     if (string.IsNullOrWhiteSpace(rToken))
                     {
-                        using var waitTokCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        waitTokCts.CancelAfter(TimeSpan.FromSeconds(4));
                         try
                         {
-                            var rf = await relayFallbackTcs.Task.WaitAsync(waitTokCts.Token);
+                            var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
+                                relayFallbackTcs.Task, sessionId, "video", ct, queue =>
+                                {
+                                    ClientStageUpdated?.Invoke($"中继节点排队中（第 {queue.Position}/{queue.Total} 位）...");
+                                });
                             rToken = rf.RelayToken;
                             if (!string.IsNullOrWhiteSpace(rf.RelayPath)) rPath = rf.RelayPath;
                         }
@@ -1984,12 +1873,15 @@ public sealed partial class P2PCoordinator : IDisposable
                     }
 
                     clientWebRtc?.Dispose();
-            clientRelay?.Dispose();
+                    clientRelay?.Dispose();
                     string sigNorm = SignalingClient.NormalizeServerUrl(_settings.Settings.Network.SignalingServerUrl);
                     var relayUri = CloudRelayTransport.BuildRelayUri(sigNorm, rPath, sessionId, "client", rToken);
-                    string relayLabel = $"{relayUri.Host} (WSS Relay)";
+                    string relayLabel = allocation?.RouteId is { Length: > 0 }
+                        ? "Relay"
+                        : $"{relayUri.Host} (WSS Relay)";
                     clientRelay = new CloudRelayTransport(transport, relayLabel, _log);
-                    bool relayOk = await clientRelay.ConnectAndBindAsync(relayUri, sessionToken, 1, 12000, ct);
+                    bool relayOk = await clientRelay.ConnectAndBindAsync(
+                        relayUri, sessionToken, 1, 12000, ct, _signaling, allocation);
                     if (!relayOk)
                     {
                         clientRelay.Dispose();
@@ -2000,8 +1892,8 @@ public sealed partial class P2PCoordinator : IDisposable
 
                     transportRoute = 4;
                     epSb.Clear();
-                    epSb.Append(relayLabel);
-                    sessionDiag.MarkCloudRelay(relayLabel);
+                    epSb.Append(clientRelay.EndpointLabel);
+                    sessionDiag.MarkCloudRelay(clientRelay.EndpointLabel);
                     return true;
                 }
 
@@ -2041,7 +1933,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     TargetWidth = fileTransferOnly ? 320 : s.TargetWidth,
                     TargetHeight = fileTransferOnly ? 180 : s.TargetHeight,
                     Fps = fileTransferOnly ? 2 : Math.Clamp(s.Fps > 0 ? s.Fps : 60, OsmiumSettings.MinStreamFps, OsmiumSettings.MaxStreamFps),
-                    BitrateKbps = fileTransferOnly ? 64 : (transportRoute == 4 ? Math.Min(s.BitrateKbps, 16000) : s.BitrateKbps),
+                    BitrateKbps = fileTransferOnly ? 64 : (transportRoute == 4 ? Math.Min(s.BitrateKbps, _signaling.RelayBitrateLimitKbps(sessionId)) : s.BitrateKbps),
                     WindowMode = (int)s.WindowMode,
                     CodecPreference = (int)s.VideoCodec,
                     DecoderPreference = (int)s.VideoDecoderMode,
@@ -2323,8 +2215,6 @@ public sealed partial class P2PCoordinator : IDisposable
                 if (aesKey != null) CryptographicOperations.ZeroMemory(aesKey);
                 if (authTag != null) CryptographicOperations.ZeroMemory(authTag);
                 _signaling.ConnectChallengeReceived -= OnChallenge;
-                _signaling.ConnectAuthVerified -= OnAuthVerified;
-                _signaling.VersionCheckResultReceived -= OnVersionResult;
                 _signaling.BridgeReady -= OnBridgeReady;
                 _signaling.RelayFallbackReceived -= OnRelayFallback;
                 _signaling.ConnectRejected -= OnReject;

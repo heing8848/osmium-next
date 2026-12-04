@@ -8,29 +8,37 @@ using System.Net.WebSockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using Osmium.Core.Interop;
 using Osmium.Core.Services;
 
 namespace Osmium.Core.Network;
 
+public sealed record RelayConnectionInfo(string Endpoint, string Location, string NodeLabel, string Isp);
+
 public sealed class CloudRelayTransport : IDisposable
 {
+    public const int RecoveryTimeoutSeconds = 30;
+
     private const int MaxPacketBytes = 32768;
     private const int MaxBatchPayloadBytes = 65536;
-    private const int MaxQueuedVideoBytes = 256 * 1024;
+    private const int MaxQueuedVideoBytes = 512 * 1024;
     private const int MaxQueuedAudioPackets = 8;
     private const int MaxQueuedAuxPackets = 512;
     private const int MaxIncomingFrameBytes = 131072;
     private const int SocketBufferBytes = 2 * 1024 * 1024;
+    private const int SilenceTimeoutMs = 4000;
 
     private static readonly ConcurrentDictionary<string, (IPAddress[] Addrs, long ExpiresTickMs)> RelayDnsCache =
         new(StringComparer.OrdinalIgnoreCase);
 
     private readonly IntPtr _nativeTransport;
     private readonly LoggingService _log;
+    private readonly string _relayLabel;
     private ClientWebSocket _ws;
     private readonly CancellationTokenSource _cts = new();
-    private readonly TaskCompletionSource<bool> _peerReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource<bool> _peerReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private string? _authenticatedRouteId;
 
     private readonly ConcurrentQueue<(byte[] Buf, int Len)> _ctrlQueue = new();
     private readonly ConcurrentQueue<(byte[] Buf, int Len)> _auxQueue = new();
@@ -40,12 +48,13 @@ public sealed class CloudRelayTransport : IDisposable
     private int _queuedAudioCount;
     private readonly object _videoQueueLock = new();
     private readonly Queue<(byte[] Buf, int Len, int GroupId, long QueuedAt)> _videoQueue = new();
-    private readonly RelaySendWindow _sendWindow = new();
+    private RelaySendWindow _sendWindow = new();
     private bool _flowControl;
     private bool _isHost;
     private long _lastAckBytes;
     private long _lastAckMs;
     private long _pendingAckBytes;
+    private long _receivedAtRouteStart;
     private readonly Timer _ackFlushTimer;
     private int _ackTimerScheduled;
     private readonly SemaphoreSlim _sendSignal = new(0, 1);
@@ -63,15 +72,22 @@ public sealed class CloudRelayTransport : IDisposable
     private long _diagPushFails;
     private long _diagMaxSendMs;
     private long _diagLastLogMs;
+    private long _lastRelayReceiveMs;
 
     private OsmiumRelaySendDelegate? _sendDelegate;
     private Task? _sendTask;
     private Task? _recvTask;
+    private Task? _routeTask;
 
-    public string EndpointLabel
-    {
-        get;
-    }
+    private RelayConnectionInfo? _connectionInfo;
+
+    public RelayConnectionInfo? ConnectionInfo => Volatile.Read(ref _disposed) == 0
+        ? Volatile.Read(ref _connectionInfo)
+        : null;
+
+    public string EndpointLabel => ConnectionInfo is { Location.Length: > 0 } info
+        ? $"{info.Location} ({_relayLabel})"
+        : _relayLabel;
 
     private static ClientWebSocket CreateWebSocket()
     {
@@ -80,24 +96,28 @@ public sealed class CloudRelayTransport : IDisposable
         ws.Options.HttpVersion = HttpVersion.Version11;
         ws.Options.HttpVersionPolicy = HttpVersionPolicy.RequestVersionExact;
         ws.Options.DangerousDeflateOptions = null;
+        ws.Options.CollectHttpResponseDetails = true;
         return ws;
     }
 
     public CloudRelayTransport(IntPtr nativeTransport, string endpointLabel, LoggingService log)
     {
         _nativeTransport = nativeTransport;
-        EndpointLabel = string.IsNullOrWhiteSpace(endpointLabel) ? "Cloud Relay (WSS)" : endpointLabel;
+        _relayLabel = string.IsNullOrWhiteSpace(endpointLabel) ? "Cloud Relay (WSS)" : endpointLabel;
         _log = log;
         _ws = CreateWebSocket();
         _ackFlushTimer = new Timer(_ => FlushDeferredAck(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
     public static Uri BuildRelayUri(string signalingServerUrl, string relayPath, string sessionId, string role,
-        string relayToken)
+        string relayToken, string? routeId = null)
     {
         string rawPath = string.IsNullOrWhiteSpace(relayPath) ? "/relay" : relayPath.Trim();
+        string admission = routeId == null
+            ? $"token={Uri.EscapeDataString(relayToken)}"
+            : $"routeId={Uri.EscapeDataString(routeId)}";
         string query =
-            $"sessionId={Uri.EscapeDataString(sessionId)}&role={Uri.EscapeDataString(role)}&token={Uri.EscapeDataString(relayToken)}&flow=1";
+            $"sessionId={Uri.EscapeDataString(sessionId)}&role={Uri.EscapeDataString(role)}&{admission}&flow=1";
 
         if (Uri.TryCreate(rawPath, UriKind.Absolute, out var absUri) &&
             (string.Equals(absUri.Scheme, "ws", StringComparison.OrdinalIgnoreCase) ||
@@ -138,7 +158,219 @@ public sealed class CloudRelayTransport : IDisposable
         byte[] sessionToken16,
         int localRole,
         int peerReadyTimeoutMs,
+        CancellationToken ct,
+        SignalingClient? signaling = null,
+        RelayFallbackEventArgs? allocation = null)
+    {
+        if (signaling == null || allocation == null || string.IsNullOrEmpty(allocation.RouteId))
+        {
+            return await ConnectPathAsync(relayUri, sessionToken16, localRole, peerReadyTimeoutMs, ct, _cts.Token);
+        }
+
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _routeTask = FollowAllocationsAsync(signaling, allocation, sessionToken16, localRole, peerReadyTimeoutMs,
+            ready, ct);
+        return await ready.Task;
+    }
+
+    private async Task FollowAllocationsAsync(SignalingClient signaling, RelayFallbackEventArgs first,
+        byte[] sessionToken, int localRole, int timeoutMs, TaskCompletionSource<bool> ready, CancellationToken startup)
+    {
+        var updates = Channel.CreateBounded<RelayFallbackEventArgs>(new BoundedChannelOptions(8)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true
+        });
+
+        void OnRoute(RelayFallbackEventArgs update)
+        {
+            if (update.SessionId.Equals(first.SessionId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(update.Channel, first.Channel, StringComparison.OrdinalIgnoreCase))
+            {
+                updates.Writer.TryWrite(update);
+            }
+        }
+
+        signaling.RelayFallbackReceived += OnRoute;
+        using var sessionLifetime = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+
+        void OnSessionEnded(string sessionId, string _, string __)
+        {
+            if (!sessionId.Equals(first.SessionId, StringComparison.OrdinalIgnoreCase)) return;
+            try { sessionLifetime.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
+        signaling.SessionEnded += OnSessionEnded;
+        try
+        {
+            using var initialCancellation = startup.Register(() => ready.TrySetResult(false));
+            var seen = new HashSet<string>();
+            var route = signaling.LatestRelayRoute(first);
+            bool wasConnected = false;
+            while (!sessionLifetime.IsCancellationRequested && !route.Unavailable && seen.Add(route.RouteId))
+            {
+                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(sessionLifetime.Token);
+                string path = route.Channel == "audio" ? route.AudioRelayPath : route.RelayPath;
+                string ticket = route.Channel == "audio" ? route.AudioRelayToken : route.RelayToken;
+                var next = NextRouteAsync(updates.Reader, seen, lifetime.Token);
+                if (Uri.TryCreate(path, UriKind.Absolute, out var endpoint) &&
+                    string.Equals(endpoint.Scheme, "wss", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrEmpty(ticket))
+                {
+                    var uri = BuildRelayUri(string.Empty, path, route.SessionId, localRole == 2 ? "host" : "client",
+                        ticket, route.RouteId);
+                    var opening = ConnectPathAsync(uri, sessionToken, localRole, timeoutMs, lifetime.Token,
+                        lifetime.Token, signaling, route, ticket);
+                    if (await Task.WhenAny(opening, next) == opening && await opening)
+                    {
+                        wasConnected = true;
+                        ready.TrySetResult(true);
+                        await ReportRouteAsync(signaling, route, "ready");
+                        Task watchdog = WaitForRelaySilenceAsync(lifetime.Token);
+                        await Task.WhenAny(_recvTask!, _sendTask!, next, watchdog);
+                    }
+
+                    lifetime.Cancel();
+                    try { _ws.Abort(); } catch { }
+                    try { await opening; } catch { }
+                    Volatile.Write(ref _connectionInfo, null);
+                    if (_recvTask != null && _sendTask != null)
+                    {
+                        try { await Task.WhenAll(_recvTask, _sendTask); } catch { }
+                    }
+                }
+
+                lifetime.Cancel();
+                RelayFallbackEventArgs? queued = await next;
+                if (wasConnected && (queued == null || queued.Unavailable) && !sessionLifetime.IsCancellationRequested)
+                {
+                    queued = await RecoverRelayAsync(signaling, route, updates.Reader, seen, sessionLifetime.Token);
+                }
+                else if (queued == null && !sessionLifetime.IsCancellationRequested)
+                {
+                    await ReportRouteAsync(signaling, route, "failed");
+                    using var wait = CancellationTokenSource.CreateLinkedTokenSource(sessionLifetime.Token);
+                    try
+                    {
+                        queued = await signaling.WaitForRelayAllocationAsync(
+                            NextRouteAsync(updates.Reader, seen, wait.Token), route.SessionId, route.Channel,
+                            wait.Token);
+                    }
+                    catch (TimeoutException)
+                    {
+                    }
+                    finally
+                    {
+                        wait.Cancel();
+                    }
+                }
+
+                if (queued == null) break;
+
+                try { _ws.Dispose(); } catch { }
+                _ws = CreateWebSocket();
+                _recvTask = _sendTask = null;
+                _authenticatedRouteId = null;
+                _peerReadyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                Volatile.Write(ref _flowControl, false);
+                _sendWindow = new();
+                _lastAckMs = _lastAckBytes = 0;
+                _receivedAtRouteStart = Interlocked.Read(ref _diagRxBytes);
+                Interlocked.Exchange(ref _pendingAckBytes, 0);
+                DrainAndReturnPooledQueues();
+                route = queued;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            Volatile.Write(ref _connectionInfo, null);
+            signaling.SessionEnded -= OnSessionEnded;
+            signaling.RelayFallbackReceived -= OnRoute;
+            ready.TrySetResult(false);
+        }
+    }
+
+    private async Task WaitForRelaySilenceAsync(CancellationToken ct)
+    {
+        while (Environment.TickCount64 - Interlocked.Read(ref _lastRelayReceiveMs) < SilenceTimeoutMs)
+        {
+            await Task.Delay(500, ct);
+        }
+
+        _log.Warn($"Cloud relay is no longer receiving data ({_relayLabel}); requesting a replacement.");
+    }
+
+    private static async Task<RelayFallbackEventArgs?> RecoverRelayAsync(SignalingClient signaling,
+        RelayFallbackEventArgs failed, ChannelReader<RelayFallbackEventArgs> updates, HashSet<string> seen,
         CancellationToken ct)
+    {
+        using var recovery = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        recovery.CancelAfter(TimeSpan.FromSeconds(RecoveryTimeoutSeconds));
+        var next = NextRouteAsync(updates, seen, recovery.Token, ignoreUnavailable: true);
+        while (!next.IsCompleted && !recovery.IsCancellationRequested)
+        {
+            if (signaling.State == SignalingConnectionState.Connected)
+            {
+                await signaling.SendRelayRouteStatusAsync(failed, "failed", recovery.Token);
+                if (!next.IsCompleted)
+                {
+                    await signaling.SendRelayFallbackAsync(failed.SessionId, failed.Channel, recovery.Token);
+                }
+            }
+
+            await Task.WhenAny(next, Task.Delay(2500, recovery.Token));
+        }
+
+        return await next;
+    }
+
+    private static async Task<RelayFallbackEventArgs?> NextRouteAsync(ChannelReader<RelayFallbackEventArgs> updates,
+        HashSet<string> seen, CancellationToken ct, bool ignoreUnavailable = false)
+    {
+        try
+        {
+            while (await updates.WaitToReadAsync(ct))
+            {
+                if (updates.TryRead(out var route) &&
+                    (route.Unavailable
+                        ? !ignoreUnavailable
+                        : (!string.IsNullOrEmpty(route.RouteId) && !seen.Contains(route.RouteId))))
+                {
+                    return route;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+
+        return null;
+    }
+
+    private static async Task ReportRouteAsync(SignalingClient signaling, RelayFallbackEventArgs route, string status)
+    {
+        try
+        {
+            await signaling.SendRelayRouteStatusAsync(route, status).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task<bool> ConnectPathAsync(
+        Uri relayUri,
+        byte[] sessionToken16,
+        int localRole,
+        int peerReadyTimeoutMs,
+        CancellationToken ct,
+        CancellationToken connectionLifetime,
+        SignalingClient? signaling = null,
+        RelayFallbackEventArgs? allocation = null,
+        string? ticket = null)
     {
         try
         {
@@ -182,10 +414,15 @@ public sealed class CloudRelayTransport : IDisposable
                 if (linked.IsCancellationRequested) break;
 
                 var attemptWs = CreateWebSocket();
+                if (allocation != null && !string.IsNullOrEmpty(ticket))
+                {
+                    attemptWs.Options.SetRequestHeader("Authorization", $"Bearer {ticket}");
+                }
+
                 string attemptedIp = string.Empty;
                 try
                 {
-                    using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                    using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
                     using var connectLinked =
                         CancellationTokenSource.CreateLinkedTokenSource(linked.Token, connectTimeout.Token);
 
@@ -193,6 +430,7 @@ public sealed class CloudRelayTransport : IDisposable
                     {
                         UseProxy = useProxy,
                         Proxy = useProxy ? HttpClient.DefaultProxy : null,
+                        AllowAutoRedirect = allocation == null,
                         ConnectCallback = async (context, token) =>
                         {
                             string host = context.DnsEndPoint.Host;
@@ -281,7 +519,6 @@ public sealed class CloudRelayTransport : IDisposable
                 catch (Exception ex) when (!linked.IsCancellationRequested)
                 {
                     lastEx = ex;
-                    try { attemptWs.Dispose(); } catch { }
                     if (!useProxy)
                     {
                         RelayDnsCache.TryRemove(relayUri.Host, out _);
@@ -291,8 +528,9 @@ public sealed class CloudRelayTransport : IDisposable
                         }
                     }
 
-                    _log.Warn(
-                        $"CloudRelayTransport attempt failed ({label}, ip={(string.IsNullOrEmpty(attemptedIp) ? "n/a" : attemptedIp)}, host={relayUri.Host}): {ex.Message}");
+                    _log.Warn(RelayDiagnostics.FormatFailure(relayUri, localRole, $"connect/{label}",
+                        attemptWs.HttpStatusCode, attemptWs.HttpResponseHeaders, ex));
+                    try { attemptWs.Dispose(); } catch { }
                 }
             }
 
@@ -302,22 +540,58 @@ public sealed class CloudRelayTransport : IDisposable
                 return false;
             }
 
-            _log.Info($"CloudRelayTransport connected ({(localRole == 2 ? "host" : "client")}, via={connectedVia}): {EndpointLabel}");
-
-            _sendDelegate = OnNativeSendRelay;
-            if (NativeMethods.Osmium_EnableTransportRelay(
-                    _nativeTransport,
-                    sessionToken16,
-                    localRole,
-                    _sendDelegate,
-                    EndpointLabel) == 0)
+            if (allocation != null)
             {
-                _log.Warn("Osmium_EnableTransportRelay returned 0");
+                using var verification = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
+                verification.CancelAfter(TimeSpan.FromSeconds(15));
+                if (!await AuthenticateNodeAsync(signaling!, allocation, verification.Token))
+                {
+                    _log.Warn(RelayDiagnostics.FormatFailure(relayUri, localRole, "auth_proof",
+                        _ws.HttpStatusCode, _ws.HttpResponseHeaders, null));
+                    return false;
+                }
+                _authenticatedRouteId = allocation.RouteId;
+            }
+
+            bool BindNative()
+            {
+                if (_sendDelegate != null) return true;
+                _sendDelegate = OnNativeSendRelay;
+                if (NativeMethods.Osmium_EnableTransportRelay(
+                        _nativeTransport,
+                        sessionToken16,
+                        localRole,
+                        _sendDelegate,
+                        _relayLabel) == 0)
+                {
+                    _sendDelegate = null;
+                    _log.Warn("Osmium_EnableTransportRelay returned 0");
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (allocation == null && !BindNative())
+            {
                 return false;
             }
 
-            _recvTask = Task.Run(() => ReceiveLoopAsync(_cts.Token));
-            _sendTask = Task.Run(() => SendLoopAsync(_cts.Token));
+            _recvTask = Task.Run(() => ReceiveLoopAsync(BindNative, connectionLifetime));
+            _sendTask = Task.Run(async () =>
+            {
+                try
+                {
+                    if (allocation == null || await _peerReadyTcs.Task.WaitAsync(connectionLifetime))
+                    {
+                        await SendLoopAsync(connectionLifetime);
+                    }
+                }
+                catch (OperationCanceledException) when (connectionLifetime.IsCancellationRequested)
+                {
+                }
+            });
+            SignalSendLoop();
 
             using var peerTimeout =
                 new CancellationTokenSource(TimeSpan.FromMilliseconds(Math.Max(2000, peerReadyTimeoutMs)));
@@ -327,16 +601,51 @@ public sealed class CloudRelayTransport : IDisposable
             bool ready = await _peerReadyTcs.Task;
             if (!ready)
             {
-                _log.Warn($"CloudRelayTransport timed out waiting for peer ({(localRole == 2 ? "host" : "client")})");
+                _log.Warn(RelayDiagnostics.FormatFailure(relayUri, localRole, "peer_ready_timeout",
+                    _ws.HttpStatusCode, _ws.HttpResponseHeaders, null));
+                return false;
             }
 
-            return ready;
+            var node = allocation?.Node;
+            var info = new RelayConnectionInfo($"{relayUri.Scheme}://{relayUri.Host}:{relayUri.Port}",
+                node?.Location ?? string.Empty, node?.Label ?? string.Empty, node?.Isp ?? string.Empty);
+            Volatile.Write(ref _connectionInfo, info);
+            _log.Info(
+                $"CloudRelayTransport connected ({(localRole == 2 ? "host" : "client")}, via={connectedVia}): {EndpointLabel}, endpoint={info.Endpoint}, node={info.NodeLabel}, isp={info.Isp}");
+            return true;
         }
         catch (Exception ex)
         {
-            _log.Warn($"CloudRelayTransport connect failed: {ex.Message}");
+            _log.Warn(RelayDiagnostics.FormatFailure(relayUri, localRole, "connect",
+                _ws.HttpStatusCode, _ws.HttpResponseHeaders, ex));
             return false;
         }
+    }
+
+    private async Task<bool> AuthenticateNodeAsync(SignalingClient signaling, RelayFallbackEventArgs route,
+        CancellationToken ct)
+    {
+        var challenge = new byte[512];
+        int length = 0;
+        while (length < challenge.Length)
+        {
+            var result = await _ws.ReceiveAsync(challenge.AsMemory(length), ct);
+            if (result.MessageType != WebSocketMessageType.Text) return false;
+            length += result.Count;
+            if (!result.EndOfMessage) continue;
+            using var json = JsonDocument.Parse(challenge.AsMemory(0, length));
+            var root = json.RootElement;
+            if (root.GetProperty("type").GetString() != "relay_auth_challenge" ||
+                root.GetProperty("routeId").GetString() != route.RouteId)
+            {
+                return false;
+            }
+
+            string? proof = root.GetProperty("proof").GetString();
+            return proof?.Length == 64 && await signaling.VerifyRelayProofAsync(route, proof, ct);
+        }
+
+        return false;
     }
 
     private int OnNativeSendRelay(IntPtr dataPtr, int length, int dropGroupId)
@@ -413,7 +722,6 @@ public sealed class CloudRelayTransport : IDisposable
                     int targetGroup = _videoQueue.Peek().GroupId;
                     bool targetIsKeyframe = targetGroup <= -2;
 
-                    // Protect an in-flight keyframe from being evicted by a P-frame or by itself.
                     if (targetIsKeyframe && (!isKeyframe || targetGroup == dropGroupId))
                     {
                         if (!isKeyframe)
@@ -537,13 +845,15 @@ public sealed class CloudRelayTransport : IDisposable
     private async Task SendLoopAsync(CancellationToken ct)
     {
         byte[] batchBuf = new byte[MaxBatchPayloadBytes + MaxPacketBytes + 16];
+
         async Task SendBatchAsync(int length)
         {
             _sendWindow.Sent(length);
             long start = Environment.TickCount64;
             await _ws.SendAsync(new ArraySegment<byte>(batchBuf, 0, length), WebSocketMessageType.Binary, true, ct);
             Interlocked.Add(ref _diagTxBytes, length);
-            Volatile.Write(ref _diagMaxSendMs, Math.Max(Volatile.Read(ref _diagMaxSendMs), Environment.TickCount64 - start));
+            Volatile.Write(ref _diagMaxSendMs,
+                Math.Max(Volatile.Read(ref _diagMaxSendMs), Environment.TickCount64 - start));
             MaybeLogRelayDiag(start);
         }
 
@@ -559,13 +869,13 @@ public sealed class CloudRelayTransport : IDisposable
                     long ack = Interlocked.Exchange(ref _pendingAckBytes, 0);
                     if (ack != 0)
                     {
-                        byte[] text = Encoding.UTF8.GetBytes(FormattableString.Invariant($"{{\"type\":\"relay_ack\",\"bytes\":{ack}}}"));
+                        byte[] text = Encoding.UTF8.GetBytes(
+                            FormattableString.Invariant($"{{\"type\":\"relay_ack\",\"bytes\":{ack}}}"));
                         await _ws.SendAsync(new ArraySegment<byte>(text), WebSocketMessageType.Text, true, ct);
                     }
 
                     int offset = 0;
 
-                    // 1. Always pack critical control packets first (Ping/Pong/Input/Auth/IDR).
                     while (_ctrlQueue.TryDequeue(out var ctrl))
                     {
                         try
@@ -586,14 +896,9 @@ public sealed class CloudRelayTransport : IDisposable
                             ArrayPool<byte>.Shared.Return(ctrl.Buf);
                         }
 
-                        if (offset >= MaxBatchPayloadBytes)
-                        {
-                            break;
-                        }
+                        if (offset >= MaxBatchPayloadBytes) break;
                     }
 
-                    // 2. Coalesce real-time audio packets into the SAME WebSocket binary batch
-                    // instead of flushing a separate tiny WS/TLS frame per audio packet.
                     while (offset < MaxBatchPayloadBytes && TryDequeueAudioPacket(out var aud))
                     {
                         try
@@ -615,7 +920,6 @@ public sealed class CloudRelayTransport : IDisposable
                         }
                     }
 
-                    // 3. Fill remaining batch space with video chunks while control & audio stay clear.
                     while (offset < MaxBatchPayloadBytes &&
                            _ctrlQueue.IsEmpty &&
                            Volatile.Read(ref _queuedAudioCount) == 0 &&
@@ -641,14 +945,9 @@ public sealed class CloudRelayTransport : IDisposable
                             ArrayPool<byte>.Shared.Return(vid.Buf);
                         }
 
-                        if (!_ctrlQueue.IsEmpty || Volatile.Read(ref _queuedAudioCount) > 0)
-                        {
-                            break;
-                        }
+                        if (!_ctrlQueue.IsEmpty || Volatile.Read(ref _queuedAudioCount) > 0) break;
                     }
 
-                    // 4. Pack bulk AuxData after control/audio/video so file transfers saturate idle relay bandwidth
-                    // without starving interactive control or audio.
                     while (offset < MaxBatchPayloadBytes &&
                            _ctrlQueue.IsEmpty &&
                            Volatile.Read(ref _queuedAudioCount) == 0 &&
@@ -673,16 +972,10 @@ public sealed class CloudRelayTransport : IDisposable
                             ArrayPool<byte>.Shared.Return(aux.Buf);
                         }
 
-                        if (!_ctrlQueue.IsEmpty || Volatile.Read(ref _queuedAudioCount) > 0)
-                        {
-                            break;
-                        }
+                        if (!_ctrlQueue.IsEmpty || Volatile.Read(ref _queuedAudioCount) > 0) break;
                     }
 
-                    if (offset == 0)
-                    {
-                        break;
-                    }
+                    if (offset == 0) break;
 
                     await SendBatchAsync(offset);
                 }
@@ -700,15 +993,17 @@ public sealed class CloudRelayTransport : IDisposable
         }
     }
 
-    private async Task ReceiveLoopAsync(CancellationToken ct)
+    private async Task ReceiveLoopAsync(Func<bool> bindNative, CancellationToken ct)
     {
         byte[] recvBuf = new byte[65536];
         using var frameMs = new MemoryStream(65536);
+        Interlocked.Exchange(ref _lastRelayReceiveMs, Environment.TickCount64);
         try
         {
             while (!ct.IsCancellationRequested && _ws.State == WebSocketState.Open)
             {
                 WebSocketReceiveResult result = await _ws.ReceiveAsync(new ArraySegment<byte>(recvBuf), ct);
+                Interlocked.Exchange(ref _lastRelayReceiveMs, Environment.TickCount64);
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
                     _peerReadyTcs.TrySetResult(false);
@@ -719,7 +1014,9 @@ public sealed class CloudRelayTransport : IDisposable
                 {
                     if (result.MessageType == WebSocketMessageType.Binary && result.Count >= 10)
                     {
-                        _peerReadyTcs.TrySetResult(true);
+                        if (_authenticatedRouteId != null &&
+                            (!_peerReadyTcs.Task.IsCompletedSuccessfully || !_peerReadyTcs.Task.Result)) return;
+                        if (!CompletePeerReady(bindNative)) return;
                         Interlocked.Increment(ref _diagRxBatches);
                         RecordReceivedBatch(result.Count);
                         if (Volatile.Read(ref _disposed) == 0)
@@ -729,12 +1026,13 @@ public sealed class CloudRelayTransport : IDisposable
                                 Interlocked.Increment(ref _diagPushFails);
                             }
                         }
+
                         MaybeLogRelayDiag(Environment.TickCount64);
                     }
                     else if (result.MessageType == WebSocketMessageType.Text && result.Count > 0)
                     {
                         string text = Encoding.UTF8.GetString(recvBuf, 0, result.Count);
-                        HandleControlText(text);
+                        HandleControlText(text, bindNative);
                     }
 
                     continue;
@@ -750,6 +1048,7 @@ public sealed class CloudRelayTransport : IDisposable
                 while (!result.EndOfMessage)
                 {
                     result = await _ws.ReceiveAsync(new ArraySegment<byte>(recvBuf), ct);
+                    Interlocked.Exchange(ref _lastRelayReceiveMs, Environment.TickCount64);
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
                         _peerReadyTcs.TrySetResult(false);
@@ -785,7 +1084,7 @@ public sealed class CloudRelayTransport : IDisposable
                     if (frameMs.Length > 0)
                     {
                         string text = Encoding.UTF8.GetString(frameMs.GetBuffer(), 0, (int)frameMs.Length);
-                        HandleControlText(text);
+                        HandleControlText(text, bindNative);
                     }
 
                     continue;
@@ -793,7 +1092,9 @@ public sealed class CloudRelayTransport : IDisposable
 
                 if (result.MessageType == WebSocketMessageType.Binary && frameMs.Length >= 10)
                 {
-                    _peerReadyTcs.TrySetResult(true);
+                    if (_authenticatedRouteId != null &&
+                        (!_peerReadyTcs.Task.IsCompletedSuccessfully || !_peerReadyTcs.Task.Result)) return;
+                    if (!CompletePeerReady(bindNative)) return;
                     Interlocked.Increment(ref _diagRxBatches);
                     RecordReceivedBatch((int)frameMs.Length);
                     if (Volatile.Read(ref _disposed) == 0)
@@ -804,6 +1105,7 @@ public sealed class CloudRelayTransport : IDisposable
                             Interlocked.Increment(ref _diagPushFails);
                         }
                     }
+
                     MaybeLogRelayDiag(Environment.TickCount64);
                 }
             }
@@ -826,7 +1128,7 @@ public sealed class CloudRelayTransport : IDisposable
 
     private void RecordReceivedBatch(int bytes)
     {
-        long received = Interlocked.Add(ref _diagRxBytes, bytes);
+        long received = Interlocked.Add(ref _diagRxBytes, bytes) - _receivedAtRouteStart;
         if (_isHost || !Volatile.Read(ref _flowControl)) return;
         long now = Environment.TickCount64;
         if (now - _lastAckMs < 40 && received - _lastAckBytes < 24 * 1024)
@@ -856,7 +1158,7 @@ public sealed class CloudRelayTransport : IDisposable
     {
         Interlocked.Exchange(ref _ackTimerScheduled, 0);
         if (Volatile.Read(ref _disposed) != 0 || _isHost || !Volatile.Read(ref _flowControl)) return;
-        long received = Interlocked.Read(ref _diagRxBytes);
+        long received = Interlocked.Read(ref _diagRxBytes) - _receivedAtRouteStart;
         if (received <= _lastAckBytes) return;
         _lastAckMs = Environment.TickCount64;
         _lastAckBytes = received;
@@ -883,7 +1185,14 @@ public sealed class CloudRelayTransport : IDisposable
             $"CloudRelay diag ({EndpointLabel}): txBytes={txBytes}, rxBytes={rxBytes} (batches={rxBatches}), qVidB={qBytes}, flow={Volatile.Read(ref _flowControl)}, inFlight={(_isHost && Volatile.Read(ref _flowControl) ? _sendWindow.InFlight : 0)}, maxSendMs={maxSendMs}, dropP={dropP}, evictKey={evictK}, rxOverflow={ov}, pushFail={pushFails}");
     }
 
-    private void HandleControlText(string text)
+    private bool CompletePeerReady(Func<bool> bindNative)
+    {
+        if (_peerReadyTcs.Task.IsCompletedSuccessfully) return _peerReadyTcs.Task.Result;
+        _peerReadyTcs.TrySetResult(Volatile.Read(ref _disposed) == 0 && bindNative());
+        return _peerReadyTcs.Task.Result;
+    }
+
+    private void HandleControlText(string text, Func<bool> bindNative)
     {
         try
         {
@@ -892,8 +1201,16 @@ public sealed class CloudRelayTransport : IDisposable
             if (!root.TryGetProperty("type", out var type)) return;
             if (type.GetString() == "relay_peer_ready")
             {
-                Volatile.Write(ref _flowControl, root.TryGetProperty("flowControl", out var flow) && flow.ValueKind == JsonValueKind.True);
-                _peerReadyTcs.TrySetResult(true);
+                if (_authenticatedRouteId != null &&
+                    (!root.TryGetProperty("routeId", out var readyRoute) ||
+                     readyRoute.GetString() != _authenticatedRouteId))
+                {
+                    return;
+                }
+
+                Volatile.Write(ref _flowControl,
+                    root.TryGetProperty("flowControl", out var flow) && flow.ValueKind == JsonValueKind.True);
+                CompletePeerReady(bindNative);
             }
             else if (_isHost && Volatile.Read(ref _flowControl) && type.GetString() == "relay_ack" &&
                      root.TryGetProperty("bytes", out var bytes) && bytes.TryGetInt64(out long received) &&
@@ -947,24 +1264,11 @@ public sealed class CloudRelayTransport : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Volatile.Write(ref _connectionInfo, null);
         _peerReadyTcs.TrySetResult(false);
 
-        try
-        {
-            _ackFlushTimer.Dispose();
-        }
-        catch
-        {
-        }
-
-        try
-        {
-            _cts.Cancel();
-        }
-        catch
-        {
-        }
-
+        try { _ackFlushTimer.Dispose(); } catch { }
+        try { _cts.Cancel(); } catch { }
         try
         {
             if (_ws.State == WebSocketState.Open || _ws.State == WebSocketState.CloseReceived)
@@ -972,25 +1276,11 @@ public sealed class CloudRelayTransport : IDisposable
                 _ws.Abort();
             }
         }
-        catch
-        {
-        }
+        catch { }
 
-        try
-        {
-            _recvTask?.Wait(300);
-        }
-        catch
-        {
-        }
-
-        try
-        {
-            _sendTask?.Wait(300);
-        }
-        catch
-        {
-        }
+        try { _routeTask?.Wait(3500); } catch { }
+        try { _recvTask?.Wait(300); } catch { }
+        try { _sendTask?.Wait(300); } catch { }
 
         DrainAndReturnPooledQueues();
         _ws.Dispose();

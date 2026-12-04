@@ -67,8 +67,18 @@ public sealed partial class SignalingClient : IDisposable
                     MarkHeartbeatAlive();
                     break;
                 }
+                case "service_policy":
+                {
+                    SetGuestControllerPolicy(root.TryGetProperty("guestControllerEnabled", out var guestEnabled) &&
+                                             guestEnabled.ValueKind == JsonValueKind.True);
+                    break;
+                }
                 case "registered":
                 {
+                    EncryptionRequired = root.TryGetProperty("encryptionRequired", out var encryptionPolicy) &&
+                                         encryptionPolicy.ValueKind == JsonValueKind.True;
+                    SetGuestControllerPolicy(root.TryGetProperty("guestControllerEnabled", out var guestSetting) &&
+                                             guestSetting.ValueKind == JsonValueKind.True);
                     string assignedId = root.TryGetProperty("deviceId", out var did) &&
                                         did.ValueKind == JsonValueKind.String
                         ? DeviceIdentity.NormalizeDeviceId(did.GetString())
@@ -509,6 +519,10 @@ public sealed partial class SignalingClient : IDisposable
                                 ? hdn.GetString()
                                 : null,
                         ClientPublicKeyBase64 = root.GetProperty("clientPublicKey").GetString() ?? string.Empty,
+                        EncryptionRequired = root.TryGetProperty("encryptionRequired", out var er) &&
+                                             er.ValueKind == JsonValueKind.True,
+                        RelayOnly = root.TryGetProperty("relayOnly", out var relayOnly) &&
+                                    relayOnly.ValueKind == JsonValueKind.True,
                         EnableEncryption = !root.TryGetProperty("enableEncryption", out var ce) ||
                                            ce.ValueKind != JsonValueKind.False,
                         SameAccountVerified = root.TryGetProperty("sameAccountVerified", out var sav) &&
@@ -525,7 +539,13 @@ public sealed partial class SignalingClient : IDisposable
                         CandidatesJson = root.TryGetProperty("candidates", out var cands) ? cands.GetRawText() : "[]",
                         ObservedClientIp = root.TryGetProperty("observedClientIp", out var oip)
                             ? oip.GetString() ?? string.Empty
-                            : string.Empty
+                            : string.Empty,
+                        StunHost = root.TryGetProperty("stunHost", out var sh) && sh.ValueKind == JsonValueKind.String
+                            ? sh.GetString() ?? string.Empty
+                            : AdvertisedStunHost,
+                        StunPort = root.TryGetProperty("stunPort", out var sp) && sp.ValueKind == JsonValueKind.Number
+                            ? (ushort)sp.GetInt32()
+                            : AdvertisedStunPort
                     };
                     IncomingConnect?.Invoke(args);
                     break;
@@ -546,6 +566,10 @@ public sealed partial class SignalingClient : IDisposable
                                 : null,
                         HostPublicKeyBase64 = root.GetProperty("hostPublicKey").GetString() ?? string.Empty,
                         HostChallengeNonceBase64 = root.GetProperty("hostChallengeNonce").GetString() ?? string.Empty,
+                        EncryptionRequired = root.TryGetProperty("encryptionRequired", out var er) &&
+                                             er.ValueKind == JsonValueKind.True,
+                        RelayOnly = root.TryGetProperty("relayOnly", out var relayOnly) &&
+                                    relayOnly.ValueKind == JsonValueKind.True,
                         EnableEncryption = !root.TryGetProperty("enableEncryption", out var he) ||
                                            he.ValueKind != JsonValueKind.False,
                         SameAccountAuthSecret =
@@ -708,15 +732,72 @@ public sealed partial class SignalingClient : IDisposable
                                          arp.ValueKind == JsonValueKind.String
                             ? arp.GetString() ?? "/relay-audio"
                             : "/relay-audio",
-                        KcpEnabled = root.TryGetProperty("kcpEnabled", out var ke) && ke.ValueKind == JsonValueKind.True
+                        KcpEnabled = root.TryGetProperty("kcpEnabled", out var ke) && ke.ValueKind == JsonValueKind.True,
+                        SamePublicNetwork = root.TryGetProperty("samePublicNetwork", out var spn) &&
+                                            spn.ValueKind == JsonValueKind.True,
+                        PunchDelayMs = root.TryGetProperty("punchDelayMs", out var pd) &&
+                                       pd.ValueKind == JsonValueKind.Number
+                            ? Math.Clamp(pd.GetInt32(), 0, 300)
+                            : 0
                     };
                     BridgeReady?.Invoke(args);
                     break;
                 }
+                case "relay_auth_result":
+                {
+                    var key = (root.GetProperty("sessionId").GetString()?.ToUpperInvariant() ?? string.Empty,
+                        root.GetProperty("channel").GetString() ?? string.Empty,
+                        root.GetProperty("routeId").GetString() ?? string.Empty);
+                    if (_relayProofChecks.TryGetValue(key, out var check))
+                    {
+                        check.TrySetResult(root.TryGetProperty("ok", out var accepted) &&
+                                           accepted.ValueKind == JsonValueKind.True);
+                    }
+                    break;
+                }
+                case "relay_quota":
+                {
+                    SetRelayBitrate(
+                        root.GetProperty("sessionId").GetString() ?? string.Empty,
+                        root.GetProperty("routeId").GetString() ?? string.Empty,
+                        root.GetProperty("bitrateKbps").GetInt32(),
+                        false);
+                    break;
+                }
+                case "relay_queue":
+                {
+                    string sid = root.GetProperty("sessionId").GetString()?.ToUpperInvariant() ?? string.Empty;
+                    string channel = root.GetProperty("channel").GetString() ?? string.Empty;
+                    int position = root.GetProperty("position").GetInt32();
+                    int total = root.GetProperty("total").GetInt32();
+                    if (sid.Length != 32 || channel is not ("video" or "audio") ||
+                        position < 1 || total < position || total > 1000) break;
+                    if (!HoldRelayChannel(sid, channel)) break;
+                    long now = Environment.TickCount64;
+                    foreach (var entry in _relayQueues)
+                    {
+                        if (now - entry.Value.Received >= 135_000)
+                            _relayQueues.TryRemove(entry.Key, out _);
+                    }
+                    var status = new RelayQueueStatus(sid, channel, position, total);
+                    if (_relayQueues.Count < 512) _relayQueues[(sid, channel)] = (status, now);
+                    RelayQueueUpdated?.Invoke(status);
+                    break;
+                }
                 case "relay_fallback":
                 {
+                    RelayNodeInfo? nodeInfo = null;
+                    if (root.TryGetProperty("relayNode", out var rn)) nodeInfo = ParseRelayNode(rn);
+                    else if (root.TryGetProperty("node", out var n)) nodeInfo = ParseRelayNode(n);
+
                     var args = new RelayFallbackEventArgs
                     {
+                        RouteId = root.TryGetProperty("routeId", out var route) &&
+                                  route.ValueKind == JsonValueKind.String
+                            ? route.GetString() ?? string.Empty
+                            : string.Empty,
+                        Unavailable = root.TryGetProperty("unavailable", out var unavailable) &&
+                                      unavailable.ValueKind == JsonValueKind.True,
                         SessionId = root.TryGetProperty("sessionId", out var rsid) &&
                                     rsid.ValueKind == JsonValueKind.String
                             ? rsid.GetString() ?? string.Empty
@@ -725,6 +806,7 @@ public sealed partial class SignalingClient : IDisposable
                                   rch.ValueKind == JsonValueKind.String
                             ? rch.GetString() ?? "video"
                             : "video",
+                        Node = nodeInfo,
                         RelayToken = root.TryGetProperty("relayToken", out var rtok) &&
                                      rtok.ValueKind == JsonValueKind.String
                             ? rtok.GetString() ?? string.Empty
@@ -746,6 +828,32 @@ public sealed partial class SignalingClient : IDisposable
                             ? rfid.GetString() ?? string.Empty
                             : string.Empty
                     };
+                    if (!string.IsNullOrEmpty(args.RouteId) || args.Unavailable)
+                    {
+                        if (args.Unavailable) ReleaseRelayChannel(args.SessionId, args.Channel);
+                        else if (!HoldRelayChannel(args.SessionId, args.Channel))
+                        {
+                            RelayFallbackReceived?.Invoke(new RelayFallbackEventArgs
+                                { SessionId = args.SessionId, Channel = args.Channel, Unavailable = true });
+                            break;
+                        }
+                        else if (args.Channel == "video" && root.TryGetProperty("bitrateKbps", out var bitrate) &&
+                                 bitrate.TryGetInt32(out int kbps))
+                        {
+                            SetRelayBitrate(args.SessionId, args.RouteId, kbps, true);
+                        }
+
+                        _relayQueues.TryRemove((args.SessionId.ToUpperInvariant(), args.Channel), out _);
+                        long received = Environment.TickCount64;
+                        foreach (var entry in _recentRelayRoutes)
+                        {
+                            if (received - entry.Value.Received >= 60_000)
+                                _recentRelayRoutes.TryRemove(entry.Key, out _);
+                        }
+                        if (_recentRelayRoutes.Count < 512)
+                            _recentRelayRoutes[(args.SessionId.ToUpperInvariant(), args.Channel)] = (args, received);
+                    }
+
                     RelayFallbackReceived?.Invoke(args);
                     break;
                 }
@@ -856,6 +964,9 @@ public sealed partial class SignalingClient : IDisposable
                         ConnectCooldownUpdated?.Invoke(cooldownMs, "SESSION_ENDED");
                     }
 
+                    _relayQueues.TryRemove((sid.ToUpperInvariant(), "video"), out _);
+                    _relayQueues.TryRemove((sid.ToUpperInvariant(), "audio"), out _);
+                    ReleaseRelayChannel(sid);
                     SessionEnded?.Invoke(sid, fromId, reason);
                     break;
                 }
@@ -883,6 +994,21 @@ public sealed partial class SignalingClient : IDisposable
         {
             _log.Warn($"Failed to parse signaling message: {ex.Message}");
         }
+    }
+
+    private static RelayNodeInfo? ParseRelayNode(JsonElement node)
+    {
+        if (node.ValueKind != JsonValueKind.Object) return null;
+
+        string Read(string key) => node.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()?.Trim() ?? string.Empty
+            : string.Empty;
+
+        string location = string.Join(" · ", new[] { Read("region"), Read("city") }
+            .Where(part => part.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase));
+        if (location.Length == 0) location = Read("country");
+
+        return new RelayNodeInfo(Read("label"), location, Read("isp"));
     }
 
     private TaskCompletionSource<bool> BeginPendingRegister()

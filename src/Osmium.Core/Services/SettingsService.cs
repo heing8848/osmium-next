@@ -154,6 +154,11 @@ public sealed class SettingsService
                 Settings.SettingsSchemaVersion = 6;
             }
 
+            // Always auto-migrate retired official preview server (osmium.fufu.skin -> api.osmiumremote.org)
+            // while preserving custom self-hosted signaling servers.
+            Settings.Network.SignalingServerUrl =
+                NetworkSettings.MigrateLegacySignalingUrl(Settings.Network.SignalingServerUrl);
+
             DeviceIdentity? loadedIdentity = TryLoadEncryptedIdentity(_identityPath, _isServiceHostMode);
             if (loadedIdentity == null && File.Exists(_legacyIdentityPath))
             {

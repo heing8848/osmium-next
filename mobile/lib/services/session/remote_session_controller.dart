@@ -22,6 +22,7 @@ import '../engine/osmium_engine.dart';
 import '../engine/platform_bridge.dart';
 import '../signaling/signaling_client.dart';
 import 'aux_channel.dart';
+import 'community_relay_connection.dart';
 
 enum SessionPhase {
   idle,
@@ -314,8 +315,13 @@ class RemoteSessionController extends ChangeNotifier {
   WebSocket? _relayWs;
   Timer? _relayPumpTimer;
   Timer? _relayAckFlushTimer;
+  Timer? _relaySilenceTimer;
   WebSocket? _audioRelayWs;
   Timer? _audioRelayPumpTimer;
+  CommunityRelayConnection? _videoCommunityRelay;
+  CommunityRelayConnection? _audioCommunityRelay;
+  final Set<int> _relayBound = <int>{};
+  String _videoRelayLocation = '';
   bool _audioTransportConnected = false;
   bool _audioTransportAttached = false;
   Timer? _eventPollTimer;
@@ -467,6 +473,15 @@ class RemoteSessionController extends ChangeNotifier {
       );
     }
 
+    _videoCommunityRelay?.close();
+    _videoCommunityRelay = null;
+    _audioCommunityRelay?.close();
+    _audioCommunityRelay = null;
+    _relaySilenceTimer?.cancel();
+    _relaySilenceTimer = null;
+    _relayBound.clear();
+    _videoRelayLocation = '';
+
     try {
       await _relayWs?.close();
     } catch (_) {}
@@ -588,7 +603,9 @@ class RemoteSessionController extends ChangeNotifier {
       }
 
       final allowUnauthenticated =
-          _settings.isCustomSignalingServer && !req.sameAccount;
+          (_settings.isCustomSignalingServer ||
+              signaling.guestControllerEnabled) &&
+          !req.sameAccount;
       if (!allowUnauthenticated && curLtoken.trim().isEmpty) {
         if (!curAuthRetried && refreshAuthToken != null) {
           _setPhase(SessionPhase.requesting, '正在刷新登录状态');
@@ -713,8 +730,6 @@ class RemoteSessionController extends ChangeNotifier {
 
     // Set up signaling listeners scoped to this run's sessionId.
     final challengeComp = Completer<ConnectChallengeEvent>();
-    final authVerifiedComp = Completer<void>();
-    final versionComp = Completer<VersionCheckResultEvent>();
     final bridgeComp = Completer<BridgeReadyEvent>();
     final relayFallbackComp = Completer<RelayFallbackEvent>();
     final rejectComp = Completer<ConnectRejectEvent>();
@@ -730,16 +745,6 @@ class RemoteSessionController extends ChangeNotifier {
       signaling.challengeStream.listen((e) {
         if (e.sessionId == sid && !challengeComp.isCompleted) {
           challengeComp.complete(e);
-        }
-      }),
-      signaling.authVerifiedStream.listen((eventSid) {
-        if (eventSid == sid && !authVerifiedComp.isCompleted) {
-          authVerifiedComp.complete();
-        }
-      }),
-      signaling.versionResultStream.listen((e) {
-        if (e.sessionId == sid && !versionComp.isCompleted) {
-          versionComp.complete(e);
         }
       }),
       signaling.bridgeReadyStream.listen((e) {
@@ -859,14 +864,19 @@ class RemoteSessionController extends ChangeNotifier {
         ),
       );
 
+      final clientEncrypt =
+          signaling.encryptionRequired || _settings.enableEncryption;
+      var effectiveRelayOnly = relayOnly;
+
       final reqSent = signaling.sendConnectRequest(
         sessionId: sid,
         targetDeviceId: req.targetDeviceId,
         clientPublicKeyBase64: _keyPair!.publicKeyBase64,
-        enableEncryption: _settings.enableEncryption,
+        enableEncryption: clientEncrypt,
         ltoken: ltoken,
         sameAccountConnect: req.sameAccount,
         viewOnly: req.viewOnly,
+        relayOnly: effectiveRelayOnly,
       );
       if (!reqSent) {
         return const _ConnectRoundOutcome.retry('信令连接已断开');
@@ -874,7 +884,7 @@ class RemoteSessionController extends ChangeNotifier {
 
       final challenge = await awaitOrReject(
         challengeComp.future,
-        const Duration(seconds: 15),
+        const Duration(seconds: 20),
         allowCaptchaRetry: true,
         allowAuthRetry: true,
       );
@@ -885,8 +895,8 @@ class RemoteSessionController extends ChangeNotifier {
         _hostName = challenge.hostName;
       }
 
-      // Windows rejects any host/controller encryption mismatch before ECDH.
-      if (challenge.enableEncryption != _settings.enableEncryption) {
+      if (challenge.enableEncryption != clientEncrypt ||
+          (challenge.encryptionRequired && !challenge.enableEncryption)) {
         return const _ConnectRoundOutcome.terminal(
           '加密设置不一致：主机和控制器必须同时启用或关闭加密传输',
         );
@@ -919,46 +929,16 @@ class RemoteSessionController extends ChangeNotifier {
         return const _ConnectRoundOutcome.terminal('密钥协商失败');
       }
 
-      final authSent = signaling.sendConnectAuth(
-        sessionId: sid,
-        targetDeviceId: req.targetDeviceId,
-        authTagBase64: material.authTagBase64,
-      );
-      if (!authSent) {
-        return const _ConnectRoundOutcome.retry('信令连接已断开');
-      }
-      final verified = await awaitOrReject(
-        authVerifiedComp.future.then((_) => true),
-        const Duration(seconds: 15),
-      );
-      if (aborted()) return const _ConnectRoundOutcome.terminal('已取消');
-      if (waitFailure != null) return waitFailure!;
-      if (verified != true) return const _ConnectRoundOutcome.retry('安全验证超时');
+      effectiveRelayOnly = effectiveRelayOnly || challenge.relayOnly;
 
-      final verSent = signaling.sendVersionReport(sessionId: sid);
-      if (!verSent) {
-        return const _ConnectRoundOutcome.retry('信令连接已断开');
-      }
-      final verRes = await awaitOrReject(
-        versionComp.future,
-        const Duration(seconds: 15),
-      );
-      if (aborted()) return const _ConnectRoundOutcome.terminal('已取消');
-      if (waitFailure != null) return waitFailure!;
-      if (verRes == null) return const _ConnectRoundOutcome.retry('版本校验超时');
-      if (!verRes.compatible ||
-          !OsmiumConstants.isVersionSupported(verRes.clientVersion) ||
-          !OsmiumConstants.isVersionSupported(verRes.hostVersion)) {
-        return _ConnectRoundOutcome.terminal(
-          verRes.reason.isNotEmpty ? verRes.reason : '协议版本不兼容，请更新至最新版本',
-        );
-      }
-
-      // Step 7: Claim speculatively pre-gathered UDP transport & STUN candidates
+      // Step 5: Claim speculatively pre-gathered UDP transport & STUN candidates BEFORE connect_auth (1.3.0.0)
       _diagnostics = _diagnostics.copyWith(
         stage: MobileConnectionStage.iceGathering,
       );
-      _setPhase(SessionPhase.negotiatingTransport, '正在探测网络直连');
+      _setPhase(
+        SessionPhase.negotiatingTransport,
+        effectiveRelayOnly ? '正在验证安全密钥' : '正在探测网络直连',
+      );
       final challengeStun = _settings.resolvePrimaryStunEndpoint(
         challenge.stunHost.isNotEmpty
             ? challenge.stunHost
@@ -974,7 +954,7 @@ class RemoteSessionController extends ChangeNotifier {
       preTransportFuture = null;
 
       // Rare fallback: challenge advertised a different STUN endpoint and pre-gather had no srflx.
-      if (!relayOnly &&
+      if (!effectiveRelayOnly &&
           !aborted() &&
           transportRes != null &&
           !transportRes.$2.contains('"srflx"') &&
@@ -1022,24 +1002,31 @@ class RemoteSessionController extends ChangeNotifier {
         }
       }
 
-      // Step 8: Send candidates & await bridge_ready (bounded 14s per round, resending every 3.5s)
-      signaling.sendBridgeCandidates(
+      // Step 6: Send 1.3.0.0 connect_auth with candidates embedded and await bridge_ready
+      final authSent = signaling.sendConnectAuth(
         sessionId: sid,
-        candidatesJson: localCandidatesJson,
-        audioCandidatesJson: localAudioCandidatesJson,
+        targetDeviceId: req.targetDeviceId,
+        authTagBase64: material.authTagBase64,
+        candidatesJson: effectiveRelayOnly ? '[]' : localCandidatesJson,
+        audioCandidatesJson: effectiveRelayOnly ? '[]' : localAudioCandidatesJson,
       );
+      if (!authSent) {
+        return const _ConnectRoundOutcome.retry('信令连接已断开');
+      }
+
       bridgeRetry = Timer.periodic(const Duration(milliseconds: 3500), (_) {
         if (!aborted() && !bridgeComp.isCompleted) {
           signaling.sendBridgeCandidates(
             sessionId: sid,
-            candidatesJson: localCandidatesJson,
-            audioCandidatesJson: localAudioCandidatesJson,
+            candidatesJson: effectiveRelayOnly ? '[]' : localCandidatesJson,
+            audioCandidatesJson:
+                effectiveRelayOnly ? '[]' : localAudioCandidatesJson,
           );
         }
       });
       final bridge = await awaitOrReject(
         bridgeComp.future,
-        const Duration(seconds: 14),
+        const Duration(seconds: 18),
       );
       bridgeRetry.cancel();
       bridgeRetry = null;
@@ -1057,7 +1044,7 @@ class RemoteSessionController extends ChangeNotifier {
           engine.configureTransportCrypto(
             transport: audioPtr,
             aesKey32: audioAesKey,
-            enabled: challenge.enableEncryption && _settings.enableEncryption,
+            enabled: challenge.enableEncryption,
           );
           engine.setTransportKcpEnabled(transport: audioPtr, enabled: false);
           unawaited(
@@ -1067,7 +1054,7 @@ class RemoteSessionController extends ChangeNotifier {
               audioTransport: audioPtr,
               audioSessionToken: audioSessionToken,
               bridge: bridge,
-              relayOnly: relayOnly,
+              relayOnly: effectiveRelayOnly,
               engineFactory: engineFactory,
             ),
           );
@@ -1083,7 +1070,7 @@ class RemoteSessionController extends ChangeNotifier {
             _hasTailscaleCandidateJson(peerCandidates),
       );
       final skipDirectVideo =
-          relayOnly || peerCandidates.isEmpty || peerCandidates == '[]';
+          effectiveRelayOnly || peerCandidates.isEmpty || peerCandidates == '[]';
       var p2p = (false, 0, '');
       for (var attempt = 1; !skipDirectVideo && attempt <= 2; attempt++) {
         if (aborted()) return const _ConnectRoundOutcome.terminal('已取消');
@@ -1144,6 +1131,7 @@ class RemoteSessionController extends ChangeNotifier {
           SessionPhase.connectingRelay,
           skipDirectVideo ? '正在连接云端中继' : '正在切换云端高速中继',
         );
+        RelayFallbackEvent? allocation;
         var relayToken = bridge.relayToken;
         if (!skipDirectVideo || relayToken.trim().isEmpty) {
           signaling.sendRelayFallback(sessionId: sid);
@@ -1151,22 +1139,60 @@ class RemoteSessionController extends ChangeNotifier {
         var relayPath = bridge.relayPath;
         if (relayToken.trim().isEmpty) {
           try {
-            final rf = await relayFallbackComp.future.timeout(
-              const Duration(seconds: 4),
+            final rf = await signaling.waitForRelayAllocation(
+              relayFallbackComp.future,
+              sessionId: sid,
+              channel: 'video',
+              cancelled: aborted,
+              showQueue: (queue) {
+                if (!aborted()) {
+                  _setPhase(
+                    SessionPhase.connectingRelay,
+                    '中继满载，排队第 ${queue.position} 位，共 ${queue.total} 人',
+                  );
+                }
+              },
             );
+            allocation = rf;
             if (rf.relayToken.trim().isNotEmpty) relayToken = rf.relayToken;
             if (rf.relayPath.trim().isNotEmpty) relayPath = rf.relayPath;
           } catch (_) {}
         }
         if (aborted() || relayToken.trim().isEmpty) return false;
 
-        final relayOk = await _connectCloudRelay(
-          sessionId: sid,
-          relayPath: relayPath,
-          relayToken: relayToken,
-          sessionToken: sessionToken,
-          aborted: aborted,
-        );
+        _setPhase(SessionPhase.connectingRelay, '正在连接云端中继');
+        final route = allocation;
+        final bool relayOk;
+        if (route != null && route.routeId.isNotEmpty) {
+          _videoCommunityRelay?.close();
+          final connection = _videoCommunityRelay = CommunityRelayConnection(
+            signaling,
+            (offer, cancelled, lost) => _connectCloudRelay(
+              sessionId: sid,
+              relayPath: offer.relayPath,
+              relayToken: offer.relayToken,
+              sessionToken: sessionToken,
+              aborted: () => aborted() || cancelled(),
+              connectionLost: lost,
+              allocation: offer,
+            ),
+            () {
+              _relayPumpTimer?.cancel();
+              _relaySilenceTimer?.cancel();
+              _videoRelayLocation = '';
+              unawaited(_relayWs?.close());
+            },
+          );
+          relayOk = await connection.start(route);
+        } else {
+          relayOk = await _connectCloudRelay(
+            sessionId: sid,
+            relayPath: relayPath,
+            relayToken: relayToken,
+            sessionToken: sessionToken,
+            aborted: aborted,
+          );
+        }
         if (aborted() || !relayOk) return false;
         _relayAttempts++;
         return true;
@@ -1182,8 +1208,12 @@ class RemoteSessionController extends ChangeNotifier {
         usedRelay = true;
         _diagnostics = _diagnostics.copyWith(
           stage: MobileConnectionStage.cloudRelay,
-          selectedRoute: 'Relay',
-          selectedEndpoint: signaling.serverUrl,
+          selectedRoute: _videoRelayLocation.isNotEmpty
+              ? 'Relay ($_videoRelayLocation)'
+              : 'Relay',
+          selectedEndpoint: _videoRelayLocation.isNotEmpty
+              ? _videoRelayLocation
+              : signaling.serverUrl,
         );
         onVerifiedRoute?.call(req.targetDeviceId, 'Relay');
       } else {
@@ -1214,7 +1244,7 @@ class RemoteSessionController extends ChangeNotifier {
       engine.configureTransportCrypto(
         transport: _transportHandle!,
         aesKey32: material.aesKey32,
-        enabled: challenge.enableEncryption && _settings.enableEncryption,
+        enabled: challenge.enableEncryption,
       );
       engine.setTransportKcpEnabled(
         transport: _transportHandle!,
@@ -1232,8 +1262,9 @@ class RemoteSessionController extends ChangeNotifier {
             desiredBitrateKbps: 64,
           );
         }
-        return relay && _settings.streamBitrateKbps > 16000
-            ? _settings.copyWith(autoBitrate: false, desiredBitrateKbps: 16000)
+        final limit = signaling.relayBitrateLimitKbps(sid);
+        return relay && _settings.streamBitrateKbps > limit
+            ? _settings.copyWith(autoBitrate: false, desiredBitrateKbps: limit)
             : _settings;
       }
 
@@ -1405,12 +1436,13 @@ class RemoteSessionController extends ChangeNotifier {
     required String relayPath,
     required String sessionId,
     required String relayToken,
+    String? routeId,
   }) {
     final trimmed = relayPath.trim();
     final query = {
       'sessionId': sessionId,
       'role': 'client',
-      'token': relayToken,
+      if (routeId == null) 'token': relayToken else 'routeId': routeId,
       'flow': '1',
     };
     if (trimmed.startsWith('wss://') ||
@@ -1439,10 +1471,13 @@ class RemoteSessionController extends ChangeNotifier {
     return baseUri.replace(path: normalizedPath, queryParameters: query);
   }
 
-  Future<WebSocket> _openRelayWebSocket(Uri relayUri) async {
+  Future<WebSocket> _openRelayWebSocket(
+    Uri relayUri, {
+    Map<String, dynamic>? headers,
+  }) async {
     final envProxy = HttpClient.findProxyFromEnvironment(relayUri);
-    final hasProxy = envProxy.trim().isNotEmpty &&
-        envProxy.trim().toUpperCase() != 'DIRECT';
+    final hasProxy =
+        envProxy.trim().isNotEmpty && envProxy.trim().toUpperCase() != 'DIRECT';
     final primaryBypass = OsmiumHttpOverrides.bypassLocalProxy;
     final modes = <bool>[primaryBypass];
     if (hasProxy) {
@@ -1452,14 +1487,17 @@ class RemoteSessionController extends ChangeNotifier {
     Object? lastError;
     for (final bypass in modes) {
       final httpClient = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 6)
+        ..connectionTimeout = const Duration(seconds: 7)
         ..findProxy = (uri) =>
             bypass ? 'DIRECT' : HttpClient.findProxyFromEnvironment(uri);
       try {
-        return await WebSocket.connect(
-          relayUri.toString(),
-          customClient: httpClient,
-        ).timeout(const Duration(seconds: 7));
+        return await openRelaySocket(
+          WebSocket.connect(
+            relayUri.toString(),
+            headers: headers,
+            customClient: httpClient,
+          ),
+        );
       } catch (e) {
         lastError = e;
         try {
@@ -1476,39 +1514,73 @@ class RemoteSessionController extends ChangeNotifier {
     required String relayToken,
     required Uint8List sessionToken,
     required bool Function() aborted,
+    void Function()? connectionLost,
+    RelayFallbackEvent? allocation,
   }) async {
+    WebSocket? opened;
     try {
       final relayUri = _buildRelayUri(
         relayPath: relayPath,
         sessionId: sessionId,
         relayToken: relayToken,
+        routeId: allocation?.routeId,
       );
 
-      final ws = await _openRelayWebSocket(relayUri);
+      final ws = await _openRelayWebSocket(
+        relayUri,
+        headers: relayAdmissionHeaders(allocation, relayToken),
+      );
       if (aborted() || _transportHandle == null) {
         await ws.close();
         return false;
       }
+      opened = ws;
       final transport = _transportHandle!;
       final transportAddr = transport.address;
       _relayWs = ws;
 
-      if (!engine.enableRelay(
-        transport: transport,
-        sessionToken16: sessionToken,
-        label: 'wss-relay',
-      )) {
+      final inbound = await authenticateRelayNode(signaling, ws, allocation);
+      if (aborted() || !identical(_relayWs, ws)) {
+        await ws.close();
+        return false;
+      }
+
+      bool bindNative() {
+        if (!_relayBound.contains(transportAddr) &&
+            !engine.enableRelay(
+              transport: transport,
+              sessionToken16: sessionToken,
+              label: 'wss-relay',
+            )) {
+          return false;
+        }
+        _relayBound.add(transportAddr);
+        return true;
+      }
+
+      if (allocation == null && !bindNative()) {
         if (identical(_relayWs, ws)) _relayWs = null;
         await ws.close();
         return false;
       }
 
       final peerReady = Completer<bool>();
+      var mediaAllowed = allocation == null;
       var flowControl = false;
       var receivedBytes = 0;
       var lastAckBytes = 0;
       var lastAckMs = 0;
       final ackClock = Stopwatch()..start();
+      var lastRxMs = ackClock.elapsedMilliseconds;
+
+      void ended() {
+        if (!peerReady.isCompleted) {
+          peerReady.complete(false);
+        } else {
+          connectionLost?.call();
+        }
+      }
+
       void flushRelayAck() {
         _relayAckFlushTimer?.cancel();
         _relayAckFlushTimer = null;
@@ -1526,21 +1598,27 @@ class RemoteSessionController extends ChangeNotifier {
         } catch (_) {}
       }
 
-      ws.listen(
+      inbound.listen(
         (dynamic data) {
+          if (aborted() || !identical(_relayWs, ws)) return;
+          lastRxMs = ackClock.elapsedMilliseconds;
           if (data is String) {
             try {
               final map = jsonDecode(data) as Map<String, dynamic>;
-              if (map['type'] == 'relay_peer_ready') {
+              if (map['type'] == 'relay_peer_ready' &&
+                  (allocation == null || map['routeId'] == allocation.routeId)) {
+                mediaAllowed = true;
                 flowControl = map['flowControl'] == true;
-                if (!peerReady.isCompleted) peerReady.complete(true);
+                if (!peerReady.isCompleted) peerReady.complete(bindNative());
               }
             } catch (_) {}
-          } else if (data is List<int>) {
+          } else if (mediaAllowed && data is List<int>) {
             if (!peerReady.isCompleted && data.length >= 10) {
-              peerReady.complete(true);
+              peerReady.complete(bindNative());
             }
-            if (!aborted() && _transportHandle?.address == transportAddr) {
+            if (_relayBound.contains(transportAddr) &&
+                !aborted() &&
+                _transportHandle?.address == transportAddr) {
               final bytes = data is Uint8List ? data : Uint8List.fromList(data);
               engine.pushRelayBatch(transport, bytes);
               receivedBytes += bytes.length;
@@ -1560,19 +1638,15 @@ class RemoteSessionController extends ChangeNotifier {
             }
           }
         },
-        onError: (_) {
-          if (!peerReady.isCompleted) peerReady.complete(false);
-        },
-        onDone: () {
-          if (!peerReady.isCompleted) peerReady.complete(false);
-        },
+        onError: (_) => ended(),
+        onDone: ended,
         cancelOnError: true,
       );
 
       // Start relay outgoing pump immediately so authenticateClient packets flow
       _relayPumpTimer?.cancel();
       _relayPumpTimer = Timer.periodic(const Duration(milliseconds: 2), (_) {
-        if (aborted() || !identical(_relayWs, ws)) return;
+        if (!mediaAllowed || aborted() || !identical(_relayWs, ws)) return;
         _flushRelayOutgoing(ws, transport);
       });
 
@@ -1584,13 +1658,40 @@ class RemoteSessionController extends ChangeNotifier {
         if (identical(_relayWs, ws)) {
           _relayPumpTimer?.cancel();
           _relayPumpTimer = null;
+          _relaySilenceTimer?.cancel();
+          _relaySilenceTimer = null;
           _relayWs = null;
         }
         await ws.close();
         return false;
       }
+      _videoRelayLocation = allocation?.node?.location ?? '';
+      if (allocation != null) {
+        _relaySilenceTimer?.cancel();
+        _relaySilenceTimer = Timer.periodic(
+          const Duration(milliseconds: 500),
+          (timer) {
+            if (aborted() || !identical(_relayWs, ws)) {
+              timer.cancel();
+              return;
+            }
+            if (mediaAllowed &&
+                ackClock.elapsedMilliseconds - lastRxMs >= 4000) {
+              timer.cancel();
+              unawaited(ws.close());
+              ended();
+            }
+          },
+        );
+      }
       return true;
     } catch (_) {
+      if (opened != null && identical(_relayWs, opened)) {
+        _relayPumpTimer?.cancel();
+        _relaySilenceTimer?.cancel();
+        _relayWs = null;
+        unawaited(opened.close());
+      }
       return false;
     }
   }
@@ -1675,6 +1776,7 @@ class RemoteSessionController extends ChangeNotifier {
       }
 
       if (!audioConnected && !aborted()) {
+        RelayFallbackEvent? allocation;
         var arToken = bridge.audioRelayToken;
         if (!skipDirectAudio || arToken.trim().isEmpty) {
           signaling.sendRelayFallback(sessionId: sessionId, channel: 'audio');
@@ -1684,9 +1786,13 @@ class RemoteSessionController extends ChangeNotifier {
             : '/relay-audio';
         if (arToken.trim().isEmpty) {
           try {
-            final rf = await audioFallbackComp.future.timeout(
-              const Duration(seconds: 4),
+            final rf = await signaling.waitForRelayAllocation(
+              audioFallbackComp.future,
+              sessionId: sessionId,
+              channel: 'audio',
+              cancelled: aborted,
             );
+            allocation = rf;
             if (rf.audioRelayToken.trim().isNotEmpty) {
               arToken = rf.audioRelayToken;
             }
@@ -1697,14 +1803,37 @@ class RemoteSessionController extends ChangeNotifier {
         }
 
         if (!aborted() && arToken.trim().isNotEmpty) {
-          audioConnected = await _connectAudioCloudRelay(
-            sessionId: sessionId,
-            relayPath: arPath,
-            relayToken: arToken,
-            audioSessionToken: audioSessionToken,
-            audioTransport: audioTransport,
-            aborted: aborted,
-          );
+          final route = allocation;
+          if (route != null && route.routeId.isNotEmpty) {
+            _audioCommunityRelay?.close();
+            final connection = _audioCommunityRelay = CommunityRelayConnection(
+              signaling,
+              (offer, cancelled, lost) => _connectAudioCloudRelay(
+                sessionId: sessionId,
+                relayPath: offer.audioRelayPath,
+                relayToken: offer.audioRelayToken,
+                audioSessionToken: audioSessionToken,
+                audioTransport: audioTransport,
+                aborted: () => aborted() || cancelled(),
+                connectionLost: lost,
+                allocation: offer,
+              ),
+              () {
+                _audioRelayPumpTimer?.cancel();
+                unawaited(_audioRelayWs?.close());
+              },
+            );
+            audioConnected = await connection.start(route);
+          } else {
+            audioConnected = await _connectAudioCloudRelay(
+              sessionId: sessionId,
+              relayPath: arPath,
+              relayToken: arToken,
+              audioSessionToken: audioSessionToken,
+              audioTransport: audioTransport,
+              aborted: aborted,
+            );
+          }
         }
       }
 
@@ -1735,58 +1864,91 @@ class RemoteSessionController extends ChangeNotifier {
     required Uint8List audioSessionToken,
     required Pointer<Void> audioTransport,
     required bool Function() aborted,
+    void Function()? connectionLost,
+    RelayFallbackEvent? allocation,
   }) async {
+    WebSocket? opened;
     try {
       final relayUri = _buildRelayUri(
         relayPath: relayPath.isNotEmpty ? relayPath : '/relay-audio',
         sessionId: sessionId,
         relayToken: relayToken,
+        routeId: allocation?.routeId,
       );
 
-      final ws = await _openRelayWebSocket(relayUri);
+      final ws = await _openRelayWebSocket(
+        relayUri,
+        headers: relayAdmissionHeaders(allocation, relayToken),
+      );
       final audioAddr = audioTransport.address;
       if (aborted() || _audioTransportHandle?.address != audioAddr) {
         await ws.close();
         return false;
       }
+      opened = ws;
       _audioRelayWs = ws;
 
-      if (!engine.enableRelay(
-        transport: audioTransport,
-        sessionToken16: audioSessionToken,
-        label: 'wss-audio-relay',
-      )) {
+      final inbound = await authenticateRelayNode(signaling, ws, allocation);
+      if (aborted() || !identical(_audioRelayWs, ws)) {
+        await ws.close();
+        return false;
+      }
+
+      bool bindNative() {
+        if (!_relayBound.contains(audioAddr) &&
+            !engine.enableRelay(
+              transport: audioTransport,
+              sessionToken16: audioSessionToken,
+              label: 'wss-audio-relay',
+            )) {
+          return false;
+        }
+        _relayBound.add(audioAddr);
+        return true;
+      }
+
+      if (allocation == null && !bindNative()) {
         if (identical(_audioRelayWs, ws)) _audioRelayWs = null;
         await ws.close();
         return false;
       }
 
       final peerReady = Completer<bool>();
-      ws.listen(
+      var mediaAllowed = allocation == null;
+      void ended() {
+        if (!peerReady.isCompleted) {
+          peerReady.complete(false);
+        } else {
+          connectionLost?.call();
+        }
+      }
+
+      inbound.listen(
         (dynamic data) {
+          if (aborted() || !identical(_audioRelayWs, ws)) return;
           if (data is String) {
             try {
               final map = jsonDecode(data) as Map<String, dynamic>;
-              if (map['type'] == 'relay_peer_ready' && !peerReady.isCompleted) {
-                peerReady.complete(true);
+              if (map['type'] == 'relay_peer_ready' &&
+                  (allocation == null || map['routeId'] == allocation.routeId)) {
+                mediaAllowed = true;
+                if (!peerReady.isCompleted) peerReady.complete(bindNative());
               }
             } catch (_) {}
-          } else if (data is List<int>) {
+          } else if (mediaAllowed && data is List<int>) {
             if (!peerReady.isCompleted && data.length >= 10) {
-              peerReady.complete(true);
+              peerReady.complete(bindNative());
             }
-            if (!aborted() && _audioTransportHandle?.address == audioAddr) {
+            if (_relayBound.contains(audioAddr) &&
+                !aborted() &&
+                _audioTransportHandle?.address == audioAddr) {
               final bytes = data is Uint8List ? data : Uint8List.fromList(data);
               engine.pushRelayBatch(audioTransport, bytes);
             }
           }
         },
-        onError: (_) {
-          if (!peerReady.isCompleted) peerReady.complete(false);
-        },
-        onDone: () {
-          if (!peerReady.isCompleted) peerReady.complete(false);
-        },
+        onError: (_) => ended(),
+        onDone: ended,
         cancelOnError: true,
       );
 
@@ -1794,7 +1956,7 @@ class RemoteSessionController extends ChangeNotifier {
       _audioRelayPumpTimer = Timer.periodic(const Duration(milliseconds: 5), (
         _,
       ) {
-        if (aborted() || !identical(_audioRelayWs, ws)) return;
+        if (!mediaAllowed || aborted() || !identical(_audioRelayWs, ws)) return;
         _flushRelayOutgoing(ws, audioTransport);
       });
 
@@ -1813,6 +1975,11 @@ class RemoteSessionController extends ChangeNotifier {
       }
       return true;
     } catch (_) {
+      if (opened != null && identical(_audioRelayWs, opened)) {
+        _audioRelayPumpTimer?.cancel();
+        _audioRelayWs = null;
+        unawaited(opened.close());
+      }
       return false;
     }
   }
@@ -3031,6 +3198,15 @@ class RemoteSessionController extends ChangeNotifier {
       engine.stopSession(_sessionHandle);
       _sessionHandle = null;
     }
+
+    _videoCommunityRelay?.close();
+    _videoCommunityRelay = null;
+    _audioCommunityRelay?.close();
+    _audioCommunityRelay = null;
+    _relaySilenceTimer?.cancel();
+    _relaySilenceTimer = null;
+    _relayBound.clear();
+    _videoRelayLocation = '';
 
     try {
       await _relayWs?.close();

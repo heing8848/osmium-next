@@ -144,7 +144,7 @@ public sealed partial class AccountService : IDisposable
         string sigUrl = SignalingClient.NormalizeServerUrl(_settings.Settings.Network.SignalingServerUrl);
         if (!Uri.TryCreate(sigUrl, UriKind.Absolute, out var wsUri))
         {
-            return new Uri("https://osmium.fufu.skin/", UriKind.Absolute);
+            return new Uri("https://api.osmiumremote.org/", UriKind.Absolute);
         }
 
         string scheme = string.Equals(wsUri.Scheme, "ws", StringComparison.OrdinalIgnoreCase) ? "http" : "https";
