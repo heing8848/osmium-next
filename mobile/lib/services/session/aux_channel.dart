@@ -855,9 +855,9 @@ class AuxTransferChannel {
   static const int _nonFragUdpChunkSize = 1120;
   static const int _reliableBulkChunkSize = 15360;
   static const int _maxReceiveWindowSize = 1024;
-  static const int _multiThreadMinBytes = 4 * 1024 * 1024;
-  static const int _defaultThreads = 2;
-  static const int _maxThreads = 8;
+  static const int _multiThreadMinBytes = 2 * 1024 * 1024;
+  static const int _defaultThreads = 6;
+  static const int _maxThreads = 12;
 
   static final List<int> _crc32Table = _buildCrc32Table();
 
@@ -890,23 +890,23 @@ class AuxTransferChannel {
     final lanes = math.max(1, activeLanes);
     if (chunkSize >= 8192) {
       return _standaloneFullSpeed
-          ? (128 ~/ lanes).clamp(16, 96)
-          : (32 ~/ lanes).clamp(8, 32);
+          ? (192 ~/ lanes).clamp(16, 128)
+          : (64 ~/ lanes).clamp(12, 48);
     }
     return _standaloneFullSpeed
-        ? (512 ~/ lanes).clamp(64, 256)
-        : (160 ~/ lanes).clamp(32, 128);
+        ? (768 ~/ lanes).clamp(64, 384)
+        : (192 ~/ lanes).clamp(32, 128);
   }
 
   int _effectiveMaxBurst(int chunkSize, int activeLanes) {
     final lanes = math.max(1, activeLanes);
     if (chunkSize >= 8192) {
       return _standaloneFullSpeed
-          ? (32 ~/ lanes).clamp(6, 24)
-          : (12 ~/ lanes).clamp(3, 10);
+          ? (48 ~/ lanes).clamp(6, 32)
+          : (16 ~/ lanes).clamp(3, 12);
     }
     return _standaloneFullSpeed
-        ? ((_reliableUnderlyingTransport ? 128 : 96) ~/ lanes).clamp(16, 64)
+        ? ((_reliableUnderlyingTransport ? 160 : 128) ~/ lanes).clamp(16, 64)
         : (_maxBurst ~/ lanes).clamp(8, _maxBurst);
   }
 
@@ -1310,8 +1310,8 @@ class AuxTransferChannel {
     void enqueueFile(String fullPath, String relPath, int fileSize) {
       totalFiles++;
       totalBytes += fileSize;
-      if (fileSize >= _multiThreadMinBytes && workers > 1) {
-        final segCount = workers;
+      if (fileSize >= _multiThreadMinBytes * 2 && workers > 1) {
+        final segCount = (fileSize ~/ _multiThreadMinBytes).clamp(1, workers);
         final baseSeg = fileSize ~/ segCount;
         var off = 0;
         for (var si = 0; si < segCount; si++) {

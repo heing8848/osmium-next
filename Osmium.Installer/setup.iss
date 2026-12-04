@@ -1,6 +1,6 @@
 ﻿#define AppName       "Osmium"
-#define AppVersion    "next-1.17"
-#define AppVersionNum "1.3.0.27"
+#define AppVersion    "next-1.18"
+#define AppVersionNum "1.3.0.28"
 #define AppPublisher  "Osmium"
 #define AppExe        "Osmium.exe"
 #define AppId         "{{D84B93F2-6C1E-4A95-8B27-5E3C1094F6A2}"
@@ -22,9 +22,11 @@ VersionInfoDescription={#AppName} {#AppVersion} Installer
 
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
+DisableWelcomePage=yes
 DisableProgramGroupPage=yes
-DisableDirPage=no
+DisableDirPage=auto
 DisableReadyPage=no
+DisableFinishedPage=yes
 ShowLanguageDialog=no
 
 ArchitecturesAllowed=x64compatible
@@ -45,6 +47,7 @@ UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 
 CloseApplications=force
+CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
 AllowNoIcons=yes
 
@@ -122,7 +125,7 @@ Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium R
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Osmium Remote Desktop"" dir=in action=allow program=""{app}\{#AppExe}"" enable=yes profile=any"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExe}"; Parameters: "--install-service"; StatusMsg: "{cm:InstallingService}"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExe}"; Parameters: "--install-drivers"; StatusMsg: "{cm:InstallingDrivers}"; Flags: runhidden waituntilterminated; Tasks: installdrivers
-Filename: "{app}\{#AppExe}"; Description: "立即启动{#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\{#AppExe}"; Description: "立即启动{#AppName}"; Flags: nowait runasoriginaluser
 
 [UninstallRun]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Remote Desktop"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveOsmiumFirewallRule"
@@ -148,7 +151,79 @@ Type: dirifempty;     Name: "{app}"
 
 var
   GDesktopIconExists: Boolean;
+  GIsUpgrade: Boolean;
+  GChooseDirRequested: Boolean;
+  GProcessesStopped: Boolean;
   DownloadPage: TDownloadWizardPage;
+
+function DetectExistingInstall: Boolean;
+var
+  UninstKey: string;
+begin
+  UninstKey := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{D84B93F2-6C1E-4A95-8B27-5E3C1094F6A2}_is1';
+  Result :=
+    RegKeyExists(HKLM, UninstKey) or
+    RegKeyExists(HKCU, UninstKey) or
+    FileExists(ExpandConstant('{localappdata}\Programs\{#AppName}\{#AppExe}'));
+end;
+
+procedure ForceStopRunningOsmium;
+var
+  ResultCode: Integer;
+  StoppedAny: Boolean;
+begin
+  if GProcessesStopped then
+    Exit;
+  GProcessesStopped := True;
+  StoppedAny := False;
+
+  // Preserve user settings, autostart, WOL, boot service, and drivers during in-place upgrades:
+  // stop OsmiumSvc and close running Osmium.exe silently without prompting the user, so remote
+  // desktop updates never hang on a "Close Applications?" dialog or strand the remote host.
+  if Exec(ExpandConstant('{sys}\sc.exe'), 'stop OsmiumSvc', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if ResultCode = 0 then
+      StoppedAny := True;
+  end;
+
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe} /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if ResultCode = 0 then
+      StoppedAny := True;
+  end;
+
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM OsmiumSvc.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    if ResultCode = 0 then
+      StoppedAny := True;
+  end;
+
+  if StoppedAny then
+    Sleep(500);
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  GIsUpgrade := DetectExistingInstall();
+  GChooseDirRequested := ExpandConstant('{param:CHOOSEDIR|0}') = '1';
+  GProcessesStopped := False;
+
+  // Immediately stop running Osmium processes on upgrades or silent installs BEFORE Restart Manager
+  // inspects locked files, guaranteeing zero interactive prompts during remote updates.
+  if GIsUpgrade or WizardSilent then
+    ForceStopRunningOsmium();
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := False;
+  if GIsUpgrade and (not GChooseDirRequested) then
+  begin
+    if (PageID = wpWelcome) or (PageID = wpSelectDir) or (PageID = wpSelectTasks) or (PageID = wpReady) then
+      Result := True;
+  end;
+end;
 
 function GetWebView2Version(var Version: string): Boolean;
 var
@@ -229,50 +304,68 @@ begin
     Result := True;
 end;
 
-function NextButtonClick(CurPageID: Integer): Boolean;
+procedure EnsureWebView2Installed(SuppressPopups: Boolean);
 var
   ResultCode: Integer;
+begin
+  if not NeedWebView2Update() then
+    Exit;
+
+  if SuppressPopups then
+  begin
+    try
+      DownloadTemporaryFile('https://go.microsoft.com/fwlink/?linkid=2124701', 'WebView2Setup.exe', '', nil);
+      Exec(ExpandConstant('{tmp}\WebView2Setup.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    except
+      // Never block unattended/remote updates if WebView2 download fails offline
+    end;
+    Exit;
+  end;
+
+  DownloadPage.Show;
+  try
+    DownloadPage.Clear;
+    DownloadPage.Add('https://go.microsoft.com/fwlink/?linkid=2124701', 'WebView2Setup.exe', '');
+    try
+      DownloadPage.SetText(ExpandConstant('{cm:DownloadingWebView2}'), '');
+      DownloadPage.Download;
+      DownloadPage.SetText(ExpandConstant('{cm:InstallingWebView2}'), '');
+
+      if Exec(ExpandConstant('{tmp}\WebView2Setup.exe'), '/silent /install', '', SW_SHOW, ewWaitUntilTerminated, ResultCode) then
+      begin
+        if (ResultCode <> 0) and (ResultCode <> 1641) and (ResultCode <> 3010) then
+        begin
+           MsgBox(ExpandConstant('{cm:InstallFailedWebView2}'), mbError, MB_OK);
+        end;
+      end
+      else
+      begin
+        MsgBox(ExpandConstant('{cm:RuntimeExecFailed}'), mbError, MB_OK);
+      end;
+    except
+      if not DownloadPage.AbortedByUser then
+        MsgBox(ExpandConstant('{cm:DownloadFailedWebView2}'), mbError, MB_OK);
+    end;
+  finally
+    DownloadPage.Hide;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
 
   if CurPageID = wpReady then
   begin
-    if NeedWebView2Update() then
-    begin
-      DownloadPage.Show;
-      try
-        DownloadPage.Clear;
-        DownloadPage.Add('https://go.microsoft.com/fwlink/?linkid=2124701', 'WebView2Setup.exe', '');
-        try
-          DownloadPage.SetText(ExpandConstant('{cm:DownloadingWebView2}'), '');
-          DownloadPage.Download;
-          DownloadPage.SetText(ExpandConstant('{cm:InstallingWebView2}'), '');
-
-          if Exec(ExpandConstant('{tmp}\WebView2Setup.exe'), '/silent /install', '', SW_SHOW, ewWaitUntilTerminated, ResultCode) then
-          begin
-            if (ResultCode <> 0) and (ResultCode <> 1641) and (ResultCode <> 3010) then
-            begin
-               MsgBox(ExpandConstant('{cm:InstallFailedWebView2}'), mbError, MB_OK);
-            end;
-          end
-          else
-          begin
-            MsgBox(ExpandConstant('{cm:RuntimeExecFailed}'), mbError, MB_OK);
-          end;
-        except
-          if not DownloadPage.AbortedByUser then
-            MsgBox(ExpandConstant('{cm:DownloadFailedWebView2}'), mbError, MB_OK);
-        end;
-      finally
-        DownloadPage.Hide;
-      end;
-    end;
+    // Stop any running Osmium instance right before wpPreparing so even fresh installs
+    // over a running portable copy never prompt to close applications.
+    ForceStopRunningOsmium();
+    EnsureWebView2Installed(GIsUpgrade or WizardSilent);
   end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  ResultCode: Integer;
   DesktopPath: string;
   ShortcutPath: string;
 begin
@@ -284,13 +377,12 @@ begin
   if GDesktopIconExists and (IsTaskSelected('desktopicon') = False) then
     WizardSelectTasks('desktopicon');
 
-  // Preserve user settings, autostart, WOL, boot service, and drivers during in-place upgrades:
-  // stop OsmiumSvc cleanly instead of running the old uninstaller.
-  if Exec(ExpandConstant('{sys}\sc.exe'), 'stop OsmiumSvc', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-  begin
-    if ResultCode = 0 then
-      Sleep(800);
-  end;
+  // Ensure running Osmium.exe & OsmiumSvc are closed even if wpReady was skipped (upgrade/silent)
+  ForceStopRunningOsmium();
+
+  // If wpReady was skipped (upgrade/silent), silently verify WebView2 without blocking UI
+  if GIsUpgrade or WizardSilent then
+    EnsureWebView2Installed(True);
 end;
 
 procedure ApplyCustomFontToControl(C: TControl);

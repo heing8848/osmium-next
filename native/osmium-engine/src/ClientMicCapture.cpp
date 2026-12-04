@@ -39,6 +39,38 @@ namespace osmium
             MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), w.data(), n);
             return w;
         }
+
+        bool ContainsInsensitive(const std::wstring& hay, const wchar_t* needle)
+        {
+            if (!needle || !*needle) return false;
+            std::wstring h = hay;
+            std::wstring n = needle;
+            for (auto& c : h) c = static_cast<wchar_t>(towlower(c));
+            for (auto& c : n) c = static_cast<wchar_t>(towlower(c));
+            return h.find(n) != std::wstring::npos;
+        }
+
+        bool IsOsmiumVirtualMicName(const std::wstring& name)
+        {
+            return ContainsInsensitive(name, L"osmium virtual");
+        }
+
+        bool IsLoopbackOrRemoteVirtualMicName(const std::wstring& name)
+        {
+            return IsOsmiumVirtualMicName(name) ||
+                   ContainsInsensitive(name, L"stereo mix") ||
+                   ContainsInsensitive(name, L"立体声混音") ||
+                   ContainsInsensitive(name, L"what u hear") ||
+                   ContainsInsensitive(name, L"您听到的声音") ||
+                   ContainsInsensitive(name, L"uu远程") ||
+                   ContainsInsensitive(name, L"todesk") ||
+                   ContainsInsensitive(name, L"sunlogin") ||
+                   ContainsInsensitive(name, L"向日葵") ||
+                   ContainsInsensitive(name, L"parsec virtual") ||
+                   ContainsInsensitive(name, L"steam streaming") ||
+                   ContainsInsensitive(name, L"vb-audio") ||
+                   ContainsInsensitive(name, L"cable output");
+        }
     }
 
     ClientMicCapture::~ClientMicCapture()
@@ -53,7 +85,13 @@ namespace osmium
 
         {
             ComPtr<IMMDeviceEnumerator> en;
-            if (SUCCEEDED(CoCreateInstance(__uuidof(IMMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))))
+            HRESULT hrEnum = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
+            if (FAILED(hrEnum))
+            {
+                OSM_LOG_WARN("ClientMicCapture::EnumerateMicDevices: CoCreateInstance(MMDeviceEnumerator) failed (hr=0x%08X)",
+                             static_cast<unsigned>(hrEnum));
+            }
+            if (SUCCEEDED(hrEnum) && en)
             {
                 std::wstring defaultId;
                 ComPtr<IMMDevice> defDev;
@@ -70,6 +108,8 @@ namespace osmium
                 ComPtr<IMMDeviceCollection> col;
                 if (SUCCEEDED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col)))
                 {
+                    std::vector<OsmiumAudioDeviceInfo> physical;
+                    std::vector<OsmiumAudioDeviceInfo> secondary;
                     UINT count = 0;
                     col->GetCount(&count);
                     for (UINT i = 0; i < count; ++i)
@@ -96,17 +136,60 @@ namespace osmium
                             PropVariantClear(&pv);
                         }
 
-                        if (friendlyW.find(L"Osmium Virtual") != std::wstring::npos)
+                        if (IsOsmiumVirtualMicName(friendlyW))
                         {
                             continue;
                         }
 
+                        const bool isVirtualOrLoopback = IsLoopbackOrRemoteVirtualMicName(friendlyW);
                         OsmiumAudioDeviceInfo info{};
-                        info.index = static_cast<int32_t>(result.size());
-                        info.isDefault = (!defaultId.empty() && idW == defaultId) ? 1 : 0;
+                        info.isDefault = (!isVirtualOrLoopback && !defaultId.empty() && idW == defaultId) ? 1 : 0;
                         CopyStringSafe(info.id, sizeof(info.id), WideToUtf8(idW.c_str()));
                         CopyStringSafe(info.name, sizeof(info.name), WideToUtf8(friendlyW.c_str()));
-                        result.push_back(info);
+                        if (isVirtualOrLoopback)
+                        {
+                            secondary.push_back(info);
+                        }
+                        else
+                        {
+                            physical.push_back(info);
+                        }
+                    }
+
+                    // If Windows default capture device is a remote virtual mic (e.g. UU远程/ToDesk) or loopback,
+                    // automatically promote the first real physical microphone to default so the UI never auto-picks
+                    // a silent virtual mic from another remote desktop app.
+                    if (!physical.empty())
+                    {
+                        bool anyDef = false;
+                        for (const auto& m : physical)
+                        {
+                            if (m.isDefault != 0)
+                            {
+                                anyDef = true;
+                                break;
+                            }
+                        }
+                        if (!anyDef)
+                        {
+                            physical[0].isDefault = 1;
+                        }
+                    }
+                    else if (!secondary.empty())
+                    {
+                        secondary[0].isDefault = 1;
+                    }
+
+                    result.reserve(physical.size() + secondary.size());
+                    for (auto& m : physical)
+                    {
+                        m.index = static_cast<int32_t>(result.size());
+                        result.push_back(m);
+                    }
+                    for (auto& m : secondary)
+                    {
+                        m.index = static_cast<int32_t>(result.size());
+                        result.push_back(m);
                     }
                 }
             }
@@ -185,8 +268,11 @@ namespace osmium
             if (SUCCEEDED(hrCom)) CoUninitialize();
         };
 
-        if (FAILED(CoCreateInstance(__uuidof(IMMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en))))
+        HRESULT hrEnum = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
+        if (FAILED(hrEnum) || !en)
         {
+            OSM_LOG_ERROR("ClientMicCapture: CoCreateInstance(MMDeviceEnumerator) failed (hr=0x%08X)",
+                          static_cast<unsigned>(hrEnum));
             cleanup();
             return;
         }
@@ -208,31 +294,13 @@ namespace osmium
                 PropVariantClear(&pv);
                 return out;
             };
-            auto containsInsensitive = [](const std::wstring& hay, const wchar_t* needle) -> bool
-            {
-                if (!needle || !*needle) return false;
-                std::wstring h = hay;
-                std::wstring n = needle;
-                for (auto& c : h) c = static_cast<wchar_t>(towlower(c));
-                for (auto& c : n) c = static_cast<wchar_t>(towlower(c));
-                return h.find(n) != std::wstring::npos;
-            };
             auto isOsmiumVirtualMic = [&](IMMDevice* dev) -> bool
             {
-                return containsInsensitive(readFriendlyName(dev), L"osmium virtual");
+                return IsOsmiumVirtualMicName(readFriendlyName(dev));
             };
             auto isLoopbackOrRemoteVirtualMic = [&](IMMDevice* dev) -> bool
             {
-                const std::wstring name = readFriendlyName(dev);
-                return containsInsensitive(name, L"osmium virtual") ||
-                       containsInsensitive(name, L"stereo mix") ||
-                       containsInsensitive(name, L"立体声混音") ||
-                       containsInsensitive(name, L"what u hear") ||
-                       containsInsensitive(name, L"您听到的声音") ||
-                       containsInsensitive(name, L"uu远程") ||
-                       containsInsensitive(name, L"todesk") ||
-                       containsInsensitive(name, L"parsec virtual") ||
-                       containsInsensitive(name, L"steam streaming");
+                return IsLoopbackOrRemoteVirtualMicName(readFriendlyName(dev));
             };
 
             ComPtr<IMMDevice> chosen;
@@ -251,6 +319,11 @@ namespace osmium
                 chosen.Reset();
             }
             if (SUCCEEDED(en->GetDefaultAudioEndpoint(eCapture, eConsole, &chosen)) && chosen)
+            {
+                if (!isLoopbackOrRemoteVirtualMic(chosen.Get())) return chosen;
+                chosen.Reset();
+            }
+            if (SUCCEEDED(en->GetDefaultAudioEndpoint(eCapture, eCommunications, &chosen)) && chosen)
             {
                 if (!isLoopbackOrRemoteVirtualMic(chosen.Get())) return chosen;
                 chosen.Reset();
@@ -506,6 +579,7 @@ namespace osmium
         opus = opus_encoder_create(48000, 2, OPUS_APPLICATION_VOIP, &opusErr);
         if (!opus || opusErr != OPUS_OK)
         {
+            OSM_LOG_ERROR("ClientMicCapture: opus_encoder_create(48000, 2, VOIP) failed (err=%d)", opusErr);
             cleanup();
             return;
         }

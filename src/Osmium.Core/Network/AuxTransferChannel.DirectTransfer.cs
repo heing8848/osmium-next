@@ -36,12 +36,12 @@ public sealed record DirectTransferSnapshot(
 
 public sealed partial class AuxTransferChannel
 {
-    private const long StandaloneMultiThreadMinFileBytes = 4L * 1024 * 1024; // >= 4 MB splits across 2 lanes
-    private const long RemoteYieldMultiThreadMinFileBytes = 8L * 1024 * 1024;
-    private const int StandaloneDefaultTransferThreads = 2;
-    private const int RemoteYieldTransferThreads = 1;
-    private const int DefaultTransferThreads = 2;
-    private const int MaxTransferThreads = 8;
+    private const long StandaloneMultiThreadMinFileBytes = 2L * 1024 * 1024; // >= 2 MB per segment in standalone mode
+    private const long RemoteYieldMultiThreadMinFileBytes = 4L * 1024 * 1024; // >= 4 MB per segment in yield mode
+    private const int StandaloneDefaultTransferThreads = 6;
+    private const int RemoteYieldTransferThreads = 3;
+    private const int DefaultTransferThreads = 6;
+    private const int MaxTransferThreads = 12;
 
     private readonly ConcurrentDictionary<string, OutgoingDirectGroup> _directOutgoingGroups = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, IncomingDirectGroup> _directIncomingGroups = new(StringComparer.Ordinal);
@@ -115,9 +115,9 @@ public sealed partial class AuxTransferChannel
             {
                 totalFiles++;
                 totalBytes += fileSize;
-                if (fileSize >= splitMinBytes && workers > 1)
+                if (fileSize >= splitMinBytes * 2 && workers > 1)
                 {
-                    int segCount = workers;
+                    int segCount = (int)Math.Clamp(fileSize / splitMinBytes, 1, workers);
                     long baseSeg = fileSize / segCount;
                     long offset = 0;
                     for (int si = 0; si < segCount; si++)

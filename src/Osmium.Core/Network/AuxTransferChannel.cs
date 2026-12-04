@@ -212,16 +212,16 @@ public sealed partial class AuxTransferChannel : IDisposable
         int lanes = Math.Max(1, activeLanes);
         if (chunkSize >= 8192)
         {
-            // Allow up to ~1.9 MB aggregate app-layer window in standalone mode so 50ms+ WAN/Tailscale
-            // pipes stay 100% full; KCP's own BBR/bounded-queue backpressure prevents bufferbloat.
+            // Allow up to ~2.88 MB aggregate app-layer window in standalone mode so Gigabit LAN &
+            // 50ms+ WAN/Tailscale pipes stay 100% saturated; KCP's 2048-seg BBR+RACK prevents bufferbloat.
             return full
-                ? Math.Clamp(128 / lanes, 16, 96)
-                : Math.Clamp(32 / lanes, 8, 32);
+                ? Math.Clamp(192 / lanes, 16, 128)
+                : Math.Clamp(64 / lanes, 12, 48);
         }
 
         return full
-            ? Math.Clamp(512 / lanes, 48, 256)
-            : Math.Clamp(128 / lanes, 24, 96);
+            ? Math.Clamp(768 / lanes, 64, 384)
+            : Math.Clamp(192 / lanes, 32, 128);
     }
 
     private int EffectiveMaxBurstForChunk(int chunkSize, int activeLanes = 1)
@@ -231,13 +231,13 @@ public sealed partial class AuxTransferChannel : IDisposable
         if (chunkSize >= 8192)
         {
             return full
-                ? Math.Clamp(32 / lanes, 6, 24)
-                : Math.Clamp(8 / lanes, 2, 6);
+                ? Math.Clamp(48 / lanes, 6, 32)
+                : Math.Clamp(12 / lanes, 3, 8);
         }
 
         return full
-            ? Math.Clamp((_reliableUnderlyingTransport ? 96 : 128) / lanes, 8, 48)
-            : Math.Clamp((_reliableUnderlyingTransport ? 24 : 16) / lanes, 4, 16);
+            ? Math.Clamp((_reliableUnderlyingTransport ? 128 : 160) / lanes, 12, 64)
+            : Math.Clamp((_reliableUnderlyingTransport ? 32 : 24) / lanes, 4, 16);
     }
 
     private int EffectiveAckChunkInterval =>

@@ -2532,12 +2532,12 @@ namespace osmium
             {
                 m_KcpAux = std::make_unique<kcp::KcpSession>(proto::kKcpConvAux);
                 m_KcpAux->SetMtu(kcpMtu);
-                // BBR + RACK congestion control (nocwnd=0) with 1024-seg window & bounded queue
-                // saturates LAN & 50ms+ Tailscale/WAN links while preventing bufferbloat deadlocks.
+                // BBR + RACK congestion control (nocwnd=0) with 2048-seg window & bounded queue
+                // saturates Gigabit LAN & 50ms+ Tailscale/WAN links while preventing bufferbloat deadlocks.
                 m_KcpAux->SetNoDelay(1, 5, 3, 0);
                 m_KcpAux->SetMinRto(40);
-                m_KcpAux->SetWndSize(1024, 1024);
-                m_KcpAux->SetMaxQueued(1024U);
+                m_KcpAux->SetWndSize(2048, 2048);
+                m_KcpAux->SetMaxQueued(2048U);
             }
             m_KcpStop = false;
             m_KcpActive.store(true, std::memory_order_release);
@@ -2634,7 +2634,7 @@ namespace osmium
                 }
                 if (m_KcpAux)
                 {
-                    m_KcpAux->Update(nowMs, auxSegs, 96U);
+                    m_KcpAux->Update(nowMs, auxSegs, 160U);
                 }
                 if (ctrlSegs.empty() && auxSegs.empty())
                 {
@@ -2711,7 +2711,7 @@ namespace osmium
                 }
                 else if (sess->AckCount() >= 8U || sess->WaitSnd() > 0)
                 {
-                    sess->Flush(nowMs, ackSegs, 96U);
+                    sess->Flush(nowMs, ackSegs, 160U);
                 }
             }
             if (!m_KcpDeliveredQueue.empty())
@@ -2768,14 +2768,14 @@ namespace osmium
                         }
                         if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
                         {
-                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 96U : 0U);
+                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 160U : 0U);
                             sent = true;
                         }
                         else if (conv == proto::kKcpConvAux)
                         {
                             // NEVER fall back to unreliable raw UDP when KCP aux queue is full:
                             // flush pending segments and return false so AuxTransferChannel applies backpressure.
-                            sess->Flush(nowMs, outSegs, 96U);
+                            sess->Flush(nowMs, outSegs, 160U);
                             auxBackpressure = true;
                         }
                     }
@@ -3157,7 +3157,7 @@ namespace osmium
                         std::lock_guard<std::mutex> kl(m_KcpMutex);
                         if (m_KcpAux && m_KcpAux->AckCount() > 0)
                         {
-                            m_KcpAux->Flush(static_cast<uint32_t>(NowMillis()), tailAcks, 96U);
+                            m_KcpAux->Flush(static_cast<uint32_t>(NowMillis()), tailAcks, 160U);
                         }
                     }
                     if (!tailAcks.empty())

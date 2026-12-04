@@ -42,7 +42,7 @@
                     ToolTipService.ToolTip="点击切换：自动场景感知 / 强制满速 / 远控避让"
                     Click="TransferProfileBtn_Click">
                 <TextBlock x:Name="TransferProfileText"
-                           Text="⚡ 自动满速 · 2并发"
+                           Text="⚡ 自动满速 · 6并发"
                            FontSize="11"
                            FontWeight="SemiBold"
                            Foreground="#16A34A"

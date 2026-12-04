@@ -3110,7 +3110,7 @@ class RemoteSessionController extends ChangeNotifier {
   }) async {
     if (_auxChannel == null || paths.isEmpty) return null;
     final effectiveThreads =
-        threadCount ?? (_request?.fileTransferOnly == true ? 4 : 2);
+        threadCount ?? (_request?.fileTransferOnly == true ? 6 : 3);
     final gid = await _auxChannel!.startDirectTransfer(
       paths,
       threadCount: effectiveThreads,
@@ -3144,7 +3144,7 @@ class RemoteSessionController extends ChangeNotifier {
   }) async {
     if (_auxChannel == null || remotePaths.isEmpty) return null;
     final effectiveThreads =
-        threads ?? (_request?.fileTransferOnly == true ? 4 : 2);
+        threads ?? (_request?.fileTransferOnly == true ? 6 : 3);
     return _auxChannel!.requestRemotePull(
       remotePaths,
       destDir: destDir,

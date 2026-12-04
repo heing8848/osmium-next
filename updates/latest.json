@@ -1,15 +1,15 @@
 {
-  "version": "next-1.17",
-  "buildNumber": 27,
+  "version": "next-1.18",
+  "buildNumber": 28,
   "releasedAt": "2026-12-04",
-  "notes": "Osmium next-1.17 无中心直连信令（Tailscale / 局域网脱离云端服务器直连）紧急抗故障升级（Windows & Android 双端推荐升级）：\n1. 新增无中心点对点直连信令回退（DirectPeerSignaling，TCP/UDP 47991）：\n   - 当官方云端信令服务器（api.osmiumremote.org）发生 502/503 宕机或不可达时，不再直接报错“本机尚未连接到服务”，而是自动通过已缓存直连 IP、Tailscale 实时组网表（tailscale status --json）与局域网 UDP 广播在毫秒内发现目标主机并直连握手；\n   - 支持完整 ECDH P-256 + AES-256-GCM 端到端加密与零明文泄露 HMAC-SHA256 同账号免密验证（也支持直接输入 Tailscale/局域网 IP 如 100.108.91.97 直连），彻底摆脱对官方信令单点可用性的依赖。\n2. 离线设备列表持久化与清晰故障诊断：\n   - 本地加密会话持久化缓存同账号设备列表与直连端点，即便在官方信令宕机期间重启 Osmium 也能正常显示设备并一键直连；\n   - 设备详情页在云端信令离线时显示「官方信令异常 · 可直连 / 信令离线 · 可直连」并保持「直连桌面」与文件传输可用，同时明确区分 HTTP 502 服务端异常与本机网络故障。\n3. 完整继承 next-1.16 全部虚拟麦克风广域网抗丢包（2x 冗余 + FEC/PLC + 50ms 平滑缓冲）与 next-1.15 超级虚拟主屏修复。",
+  "notes": "Osmium next-1.18 虚拟麦克风根因修复 · 远控无人值守自动更新 · 文件传输高并发提速（Windows & Android 双端推荐升级）：\n1. 修复 Windows 主控端麦克风透传始终无声的根因（ClientMicCapture COM CLSID 错误）：\n   - 定位到 ClientMicCapture.cpp 中枚举与采集麦克风误将接口 IID（__uuidof(IMMDeviceEnumerator)）传给 CoCreateInstance（应为 CoClass __uuidof(MMDeviceEnumerator)），导致所有 Windows 主控端枚举返回 0 个麦克风且采集线程静默退出，因此右上角麦克风开启后被控端虽切到 Osmium Virtual Microphone 却始终收不到音频帧；\n   - 修正 CLSID 为 __uuidof(MMDeviceEnumerator)，补全默认通信麦克风回退与完整错误日志，PC↔PC 双向语音与远端语音输入恢复正常。\n2. 远控友好零弹窗无人值守更新与自动重连：\n   - 安装程序（setup.iss）升级时自动静默停止 OsmiumSvc 并关闭旧版 Osmium.exe，彻底移除“是否关闭程序”弹窗、向导确认页与安装完成页；\n   - 安装结束后无条件以原桌面用户身份（runasoriginaluser）自动重启 Osmium.exe（静默/交互双模式生效），远程操控期间更新后数秒即可自动恢复在线重连；\n   - 应用内更新弹窗新增“一键下载并自动更新”按钮（支持国内镜像自动回退 GitHub 直连与 PE 完整性校验），且允许在远程控制会话中手动触发检查更新。\n3. 文件传输高并发与 KCP 带宽窗口翻倍提速：\n   - 默认并发从保守的 2/1 并发提升至 6 并发（独立满速）/ 3 并发（远控避让），最大并发提升至 12，并按文件大小智能动态分片（单段 >=2MB），显著消除多文件/文件夹的 Start-ACK 往返等待；\n   - 原生 KCP Aux 通道窗口从 1024 翻倍至 2048（BBR+RACK 拥塞控制保底无缓冲膨胀），单次 Flush 上限 96→160，应用层聚合窗口扩展至 ~2.88MB，充分跑满局域网与 Tailscale 广域网高 BDP 链路。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.17/Osmium-next-1.17-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.17/Osmium-next-1.17-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-1.18/Osmium-next-1.18-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.18/Osmium-next-1.18-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 27,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.17/Osmium-next-1.17-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.17/Osmium-next-1.17-Android.apk"
+    "versionCode": 28,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-1.18/Osmium-next-1.18-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-1.18/Osmium-next-1.18-Android.apk"
   }
 }

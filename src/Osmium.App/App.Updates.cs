@@ -61,7 +61,10 @@ public partial class App
             if (_updateLifetime.IsCancellationRequested) return;
             if (IsRemoteControlInProgress)
             {
-                CloseUpdateAnnouncement();
+                if (_updateWindow is not { IsUpdateDownloading: true })
+                {
+                    CloseUpdateAnnouncement();
+                }
                 return;
             }
 
@@ -102,7 +105,9 @@ public partial class App
                 _updateLifetime.Token);
             _pendingUpdate = release;
             if (release == null) return ManualUpdateResult.UpToDate;
-            return ShowUpdateWindow(release) ? ManualUpdateResult.Available : ManualUpdateResult.Failed;
+            return ShowUpdateWindow(release, allowDuringRemoteSession: true)
+                ? ManualUpdateResult.Available
+                : ManualUpdateResult.Failed;
         }
         catch (OperationCanceledException)
         {
@@ -115,7 +120,7 @@ public partial class App
         }
     }
 
-    private bool ShowUpdateWindow(UpdateRelease release)
+    private bool ShowUpdateWindow(UpdateRelease release, bool allowDuringRemoteSession = false)
     {
         if (_updateWindow != null)
         {
@@ -138,7 +143,7 @@ public partial class App
             {
                 if (ReferenceEquals(_updateWindow, window)) _updateWindow = null;
             };
-            if (IsRemoteControlInProgress)
+            if (!allowDuringRemoteSession && IsRemoteControlInProgress)
             {
                 CloseUpdateAnnouncement();
                 return false;
