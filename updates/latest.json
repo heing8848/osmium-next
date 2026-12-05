@@ -1,15 +1,15 @@
 {
-  "version": "next-2.4",
-  "buildNumber": 33,
+  "version": "next-2.5",
+  "buildNumber": 34,
   "releasedAt": "2026-12-06",
-  "notes": "Osmium next-2.4 对标 UU 远程独立光标流 + 3D 自由视角无限旋转与点按彻底修复 + Tailscale 双栈热切换稳态 + 更新检测修复（双端强烈建议升级）：\n1. 全新独立光标流（HostCursorShape 0x43），彻底复刻 UU 远程「3D 隐藏 + ALT 呼出游戏定制光标」体验：\n   - 被控端改用双底色（纯黑+纯白 32bpp DIB）`DrawIconEx` 精准提取真实 BGRA 游戏定制光标（支持透明像素阈值 `alpha <= 16`、反色 XOR 光标描边与 48 槽哈希 LRU + RLE 压缩，60Hz 零延迟随控制信道直传）；\n   - 主控端新增独立 `RemoteCursorLayer` 硬件叠加层，本地白色箭头在会话中自动隐藏：进入 3D 自由视角后光标彻底消失；按下游戏 ALT/菜单键呼出定制光标时，在 2 帧（约 32ms）内极速解锁、瞬间将本地鼠标复位到游戏释放坐标并直接渲染游戏定制光标；普通桌面下被控端不再把光标烘焙进视频流，消除双光标与延迟。\n2. 彻底修复 3D 自由视角点击无反应与触边卡死（无限 360° 旋转）：\n   - 自动将旧版残留的「主控端鼠标模式 (0)」配置迁移升级为「智能模式 (2)」，解决老配置锁死在绝对坐标模式导致不进 3D 锁鼠、触边卡死、白标常驻的根因；\n   - 进入 3D 锁鼠立即清空残留绝对坐标缓存，消除点击前误插一帧旧绝对坐标的竞态，同时在 `HostInputInjector` 跳过 3D 锁鼠下的 `GetCursorPos` 6ms 死等；\n   - 补齐 `WM_*BUTTONDBLCLK` 双击消息在 3D 锁鼠下的按下转发，连点攻击不再丢键；收紧 3D 中心回正阈值（20px）并重置触控板绝对基准，防止 Surface 精准触控板回正跳变。\n3. 修复 Tailscale IPv4 (`100.64/10`) 与 Tailscale IPv6 (`fd7a:115c:a1e0::/48`) 误判为不同隧道导致的反复热切换抖动，以及不可达公网 IPv6 地址导致的 `wsa=10051` 日志刷屏（加入 60 秒退避）。\n4. 修复检查更新误报「已是最新版本」：优先请求带时间戳防缓存的 `ghfast.top` / `raw.githubusercontent.com` 并增加 GitHub Releases API 兜底与系统代理自动回退，不再因 jsDelivr 边缘缓存陈旧而提前终止。",
+  "notes": "Osmium next-2.5 手机触控彻底修复（单指自然上下滑动回归）+ 3D 视角/光标流边界加固 + 全链路自动化验证（Windows 与 Android 双端强烈建议升级）：\n1. 彻底修复手机版触控模式「上下滑动变成按住拖拽」的严重退化：\n   - 移除此前导致慢点与滑屏全变按住左键的 70ms/135ms 抢按与 6px 直接拖拽逻辑；默认触控模式恢复「轻点左键、单指上下/左右自然滚轮滑动（带轴向防抖与短划响应）、长按 320ms 震动反馈后松手右键/滑动左键拖拽、双指缩放与双指右键」；\n   - 卡牌/RTS 类游戏可在会话面板或设置按需开启「单指滑屏直接拖拽」，同时保留「Windows 原生触屏」切换项并修复乱序触摸包导致的坐标回跳；\n   - 修复触控板（精细鼠标）模式下轻点后立刻滑屏误触发按住拖拽，修复 3D 游戏视角 361~379ms 点击死区并改用 380ms 震动反馈长按右键，修复 Android 端进入 3D 锁鼠未清零旧绝对坐标及滚轮前可靠同步光标位置；\n   - 修复 Android 更新器因陈旧 jsDelivr 缓存提前误报「已是最新」的问题。\n2. PC 端 3D 游戏鼠标与独立光标流边界加固（完整包含 next-2.4 对标 UU 远程的 60Hz 独立定制光标流 + 无限 360° 旋转 + Tailscale 双栈稳态）：\n   - 修复独立光标流首帧位图未就绪前可能短暂隐藏本地箭头、物理鼠标 30~40ms 极速点击下 RawInput UP 与 WinUI PointerPressed 竞态二次点击，并统一 DXGI 与 GDI 光标透明判定阈值（alpha <= 16）。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.4/Osmium-next-2.4-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.4/Osmium-next-2.4-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.5/Osmium-next-2.5-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.5/Osmium-next-2.5-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 31,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.2/Osmium-next-2.2-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.2/Osmium-next-2.2-Android.apk"
+    "versionCode": 34,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.5/Osmium-next-2.5-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.5/Osmium-next-2.5-Android.apk"
   }
 }

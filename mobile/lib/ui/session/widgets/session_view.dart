@@ -290,6 +290,7 @@ class _SessionViewState extends State<SessionView>
                   videoReveal: _videoReveal,
                   controlMode: settings.controlMode,
                   nativeWindowsTouch: settings.nativeWindowsTouch,
+                  directTouchDragMode: settings.directTouchDragMode,
                   autoGameRelative: settings.autoGameRelativeMouse,
                   onExitGameRelative: () => widget.onSettingsChanged(
                     settings.copyWith(controlMode: ControlMode.precisionMouse),

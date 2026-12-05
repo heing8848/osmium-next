@@ -23,15 +23,23 @@ class AndroidUpdateService {
     ),
   );
 
-  static List<String> _buildGitHubMirrors(String repoSlug, {String branch = 'main'}) {
+  static List<String> buildGitHubMirrors(
+    String repoSlug, {
+    String branch = 'main',
+    int? cacheBustSeconds,
+  }) {
     final clean = repoSlug.trim().replaceAll(RegExp(r'^/+|/+$'), '');
     if (clean.isEmpty || !clean.contains('/') || clean.contains(' ')) {
       return const [];
     }
+    final cb =
+        cacheBustSeconds ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    // Query fresh/cache-busted origins BEFORE jsDelivr CDN so newly published
+    // releases are detected immediately instead of masked by stale CDN caches.
     return [
-      'https://fastly.jsdelivr.net/gh/$clean@$branch/updates/latest.json',
-      'https://ghfast.top/https://raw.githubusercontent.com/$clean/$branch/updates/latest.json',
-      'https://raw.githubusercontent.com/$clean/$branch/updates/latest.json',
+      'https://ghfast.top/https://raw.githubusercontent.com/$clean/$branch/updates/latest.json?t=$cb',
+      'https://raw.githubusercontent.com/$clean/$branch/updates/latest.json?t=$cb',
+      'https://fastly.jsdelivr.net/gh/$clean@$branch/updates/latest.json?t=$cb',
     ];
   }
 
@@ -60,51 +68,77 @@ class AndroidUpdateService {
     return direct;
   }
 
+  static AndroidUpdate? parseManifestCandidate(
+    Map<String, dynamic> rawData,
+    int installedVersionCode,
+  ) {
+    final version = (rawData['version'] ?? '').toString().trim();
+    final androidBlock = rawData['android'] is Map<String, dynamic>
+        ? rawData['android'] as Map<String, dynamic>
+        : rawData;
+    final vc = (androidBlock['versionCode'] as num?)?.toInt() ??
+        (rawData['buildNumber'] as num?)?.toInt() ??
+        0;
+    if (version.isEmpty || vc <= installedVersionCode || vc > 2147483647) {
+      return null;
+    }
+    final downloads = androidBlock['downloads'] is Map<String, dynamic>
+        ? androidBlock['downloads'] as Map<String, dynamic>
+        : androidBlock;
+    final notes = (rawData['notes'] ?? '').toString().trim();
+    return AndroidUpdate(
+      version,
+      vc,
+      notes,
+      _preferChinaMirrorUri(downloads),
+    );
+  }
+
   static Future<AndroidUpdate?> check(
     int installedVersionCode, {
     String? githubRepoSlug,
+    Dio? client,
   }) async {
+    final http = client ?? _client;
     final repo = (githubRepoSlug != null && githubRepoSlug.trim().isNotEmpty)
         ? githubRepoSlug.trim()
         : OsmiumConstants.defaultGitHubUpdateRepo;
 
-    // 1) Try China-accessible GitHub static manifest mirrors first (no API key needed)
-    for (final mirrorUrl in _buildGitHubMirrors(repo)) {
+    // 1) Check fresh GitHub static manifest mirrors; never early-return null on
+    // a single stale CDN mirror before checking the remaining origins.
+    var anyReachable = false;
+    for (final mirrorUrl in buildGitHubMirrors(repo)) {
       try {
-        final resp = await _client.get<dynamic>(mirrorUrl);
+        final resp = await http.get<dynamic>(
+          mirrorUrl,
+          options: Options(
+            headers: const {
+              'Cache-Control': 'no-cache, no-store',
+              'Pragma': 'no-cache',
+            },
+          ),
+        );
         final rawData = resp.data is String
             ? jsonDecode(resp.data as String)
             : resp.data;
         if (rawData is! Map<String, dynamic>) continue;
 
-        final version = (rawData['version'] ?? '').toString().trim();
-        final androidBlock = rawData['android'] is Map<String, dynamic>
-            ? rawData['android'] as Map<String, dynamic>
-            : rawData;
-        final vc = (androidBlock['versionCode'] as num?)?.toInt() ??
-            (rawData['buildNumber'] as num?)?.toInt() ??
-            0;
-        if (version.isEmpty || vc <= installedVersionCode || vc > 2147483647) {
-          return null; // Reachable and already up to date
+        anyReachable = true;
+        final candidate = parseManifestCandidate(rawData, installedVersionCode);
+        if (candidate != null) {
+          return candidate;
         }
-
-        final downloads = androidBlock['downloads'] is Map<String, dynamic>
-            ? androidBlock['downloads'] as Map<String, dynamic>
-            : androidBlock;
-        final notes = (rawData['notes'] ?? '').toString().trim();
-        return AndroidUpdate(
-          version,
-          vc,
-          notes,
-          _preferChinaMirrorUri(downloads),
-        );
       } catch (_) {
-        // Fall through to next China mirror
+        // Fall through to next mirror
       }
     }
 
+    if (anyReachable) {
+      return null;
+    }
+
     // 2) Fallback to legacy signaling server /api/update
-    final response = await _client.get<Map<String, dynamic>>(
+    final response = await http.get<Map<String, dynamic>>(
       '/api/update',
       queryParameters: {'platform': 'android', 'lang': 'zh-CN'},
     );

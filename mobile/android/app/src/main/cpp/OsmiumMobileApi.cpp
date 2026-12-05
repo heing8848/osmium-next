@@ -21,6 +21,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -121,6 +122,7 @@ namespace
         std::atomic<bool> resetReassembler{false};
         std::atomic<bool> auxOnlyMode{false};
         std::atomic<bool> hasLastAbsMouse{false};
+        std::atomic<bool> lastAbsMouseReliableSent{false};
         std::atomic<float> lastAbsMouseX{0.5f};
         std::atomic<float> lastAbsMouseY{0.5f};
 
@@ -537,11 +539,20 @@ namespace
                 else if (type == osmium::proto::AppPacketType::HostStatusJson &&
                          plain.size() > sizeof(osmium::proto::AppPacketHeader))
                 {
+                    const char* jsonPtr = reinterpret_cast<const char*>(
+                        plain.data() + sizeof(osmium::proto::AppPacketHeader));
+                    const size_t jsonLen = plain.size() - sizeof(osmium::proto::AppPacketHeader);
+                    std::string_view sv(jsonPtr, jsonLen);
+                    if (sv.find("\"smartFullscreenEngaged\":true") != std::string_view::npos)
+                    {
+                        ctx->hasLastAbsMouse.store(false, std::memory_order_relaxed);
+                        ctx->lastAbsMouseReliableSent.store(false, std::memory_order_relaxed);
+                    }
                     ctx->PushEvent(
                         2,
                         0,
                         plain.data() + sizeof(osmium::proto::AppPacketHeader),
-                        plain.size() - sizeof(osmium::proto::AppPacketHeader));
+                        jsonLen);
                 }
                 else if (type == osmium::proto::AppPacketType::HostTextFocus &&
                          plain.size() >= sizeof(osmium::proto::HostTextFocusPayload))
@@ -1406,10 +1417,12 @@ extern "C"
             ctx->lastAbsMouseX.store(xOrDx, std::memory_order_relaxed);
             ctx->lastAbsMouseY.store(yOrDy, std::memory_order_relaxed);
             ctx->hasLastAbsMouse.store(true, std::memory_order_relaxed);
+            ctx->lastAbsMouseReliableSent.store(false, std::memory_order_relaxed);
         }
         else
         {
             ctx->hasLastAbsMouse.store(false, std::memory_order_relaxed);
+            ctx->lastAbsMouseReliableSent.store(false, std::memory_order_relaxed);
         }
         osmium::proto::InputMouseMovePayload pkt{};
         pkt.isAbsolute = isAbsolute ? 1 : 0;
@@ -1446,6 +1459,7 @@ extern "C"
             mv.xOrDeltaX = ctx->lastAbsMouseX.load(std::memory_order_relaxed);
             mv.yOrDeltaY = ctx->lastAbsMouseY.load(std::memory_order_relaxed);
             ctx->SendMustExecuteActionLocked(osmium::proto::AppPacketType::InputMouseMove, &mv, sizeof(mv));
+            ctx->lastAbsMouseReliableSent.store(true, std::memory_order_relaxed);
         }
         osmium::proto::InputMouseButtonPayload pkt{};
         pkt.button = button;
@@ -1457,10 +1471,23 @@ extern "C"
     {
         if (!session) return;
         auto* ctx = static_cast<MobileSessionContext*>(session);
+        std::lock_guard<std::mutex> il(ctx->inputStateMutex);
+        if (ctx->hasLastAbsMouse.load(std::memory_order_relaxed) &&
+            !ctx->lastAbsMouseReliableSent.load(std::memory_order_relaxed))
+        {
+            // Ensure host cursor is reliably positioned under the finger before the first
+            // wheel tick of a scroll gesture (raw-UDP move could otherwise trail KCP wheel).
+            osmium::proto::InputMouseMovePayload mv{};
+            mv.isAbsolute = 1;
+            mv.xOrDeltaX = ctx->lastAbsMouseX.load(std::memory_order_relaxed);
+            mv.yOrDeltaY = ctx->lastAbsMouseY.load(std::memory_order_relaxed);
+            ctx->SendMustExecuteActionLocked(osmium::proto::AppPacketType::InputMouseMove, &mv, sizeof(mv));
+            ctx->lastAbsMouseReliableSent.store(true, std::memory_order_relaxed);
+        }
         osmium::proto::InputMouseWheelPayload pkt{};
         pkt.deltaX = dx;
         pkt.deltaY = dy;
-        ctx->SendMustExecuteAction(osmium::proto::AppPacketType::InputMouseWheel, &pkt, sizeof(pkt));
+        ctx->SendMustExecuteActionLocked(osmium::proto::AppPacketType::InputMouseWheel, &pkt, sizeof(pkt));
     }
 
     void OsmiumMobile_SendKey(void* session, uint16_t vk, uint16_t scan, int32_t isDown, int32_t isExtended)

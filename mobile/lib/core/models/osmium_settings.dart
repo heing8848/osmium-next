@@ -58,6 +58,7 @@ class OsmiumSettings {
   const OsmiumSettings({
     this.controlMode = ControlMode.directTouch,
     this.nativeWindowsTouch = false,
+    this.directTouchDragMode = false,
     this.autoGameRelativeMouse = true,
     this.cursorSensitivity = 1.15,
     this.precisionMagnifierEnabled = true,
@@ -117,9 +118,16 @@ class OsmiumSettings {
   final ControlMode controlMode;
 
   /// When false (default), [ControlMode.directTouch] injects hardware mouse
-  /// absolute positioning + left-button clicks/drags for full PC game
+  /// absolute positioning + left-button clicks + natural 1-finger wheel scroll
+  /// (and hold-to-drag / long-press right-click) for full PC desktop & game
   /// compatibility. When true, forwards Windows PT_TOUCH multi-touch contacts.
   final bool nativeWindowsTouch;
+
+  /// When true (and [nativeWindowsTouch] is false), a 1-finger slide in
+  /// [ControlMode.directTouch] immediately holds Left Mouse Button to drag
+  /// (useful for card/RTS/map-drag games). Default false scrolls with the mouse
+  /// wheel on 1-finger swipe and uses long-press + slide for dragging.
+  final bool directTouchDragMode;
   final bool autoGameRelativeMouse;
   final double cursorSensitivity;
   final bool precisionMagnifierEnabled;
@@ -367,6 +375,7 @@ class OsmiumSettings {
   OsmiumSettings copyWith({
     ControlMode? controlMode,
     bool? nativeWindowsTouch,
+    bool? directTouchDragMode,
     bool? autoGameRelativeMouse,
     double? cursorSensitivity,
     bool? precisionMagnifierEnabled,
@@ -427,6 +436,7 @@ class OsmiumSettings {
     return OsmiumSettings(
       controlMode: controlMode ?? this.controlMode,
       nativeWindowsTouch: nativeWindowsTouch ?? this.nativeWindowsTouch,
+      directTouchDragMode: directTouchDragMode ?? this.directTouchDragMode,
       autoGameRelativeMouse:
           autoGameRelativeMouse ?? this.autoGameRelativeMouse,
       cursorSensitivity: cursorSensitivity ?? this.cursorSensitivity,
@@ -506,6 +516,7 @@ class OsmiumSettings {
   Map<String, dynamic> toJson() => {
     'controlMode': controlMode.index,
     'nativeWindowsTouch': nativeWindowsTouch,
+    'directTouchDragMode': directTouchDragMode,
     'autoGameRelativeMouse': autoGameRelativeMouse,
     'cursorSensitivity': cursorSensitivity,
     'precisionMagnifierEnabled': precisionMagnifierEnabled,
@@ -591,6 +602,7 @@ class OsmiumSettings {
         ControlMode.directTouch,
       ),
       nativeWindowsTouch: json['nativeWindowsTouch'] == true,
+      directTouchDragMode: json['directTouchDragMode'] == true,
       autoGameRelativeMouse: json['autoGameRelativeMouse'] != false,
       cursorSensitivity:
           (json['cursorSensitivity'] as num?)?.toDouble() ?? 1.15,

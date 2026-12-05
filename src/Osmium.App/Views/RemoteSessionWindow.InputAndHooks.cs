@@ -112,6 +112,7 @@ public sealed partial class RemoteSessionWindow : Window
             }
             else
             {
+                Volatile.Write(ref _lastRawBtnUpTickMs[btn], nowMs);
                 _rawPressedButtonsMask &= ~bit;
                 _xamlPressedButtonsMask &= ~bit;
                 NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 0);
@@ -124,7 +125,8 @@ public sealed partial class RemoteSessionWindow : Window
             if (_isCursorCaptured)
             {
                 if ((_rawPressedButtonsMask & bit) != 0 ||
-                    (nowMs - Volatile.Read(ref _lastRawBtnDownTickMs[btn])) <= 25)
+                    (nowMs - Volatile.Read(ref _lastRawBtnDownTickMs[btn])) <= 25 ||
+                    (nowMs - Volatile.Read(ref _lastRawBtnUpTickMs[btn])) <= 40)
                 {
                     return;
                 }

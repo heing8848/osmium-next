@@ -485,11 +485,22 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
           ),
         ),
         if (isDirect) ...[
+          if (!s.nativeWindowsTouch)
+            _ToggleRow(
+              label: '单指滑屏直接拖拽',
+              subtitle: s.directTouchDragMode
+                  ? '已开启（卡牌/RTS 游戏）：单指滑屏即按住左键拖动，双指滑动滚轮'
+                  : '默认关闭：轻点左键 · 单指上下滑滚动页面 · 长按右键/长按后拖动',
+              value: s.directTouchDragMode,
+              onChanged: (v) => widget.onSettingsChanged(
+                s.copyWith(directTouchDragMode: v),
+              ),
+            ),
           _ToggleRow(
             label: 'Windows 原生触屏',
             subtitle: s.nativeWindowsTouch
                 ? '发送系统触屏信号（适合平板手写/白板，部分 PC 游戏不识别）'
-                : '默认硬件鼠标直触 · 按住滑屏直接拖拽，双指点右键，兼容全游戏',
+                : '关闭时采用硬件鼠标直触（兼容全 PC 游戏与桌面滚动）',
             value: s.nativeWindowsTouch,
             onChanged: (v) => widget.onSettingsChanged(
               s.copyWith(nativeWindowsTouch: v),

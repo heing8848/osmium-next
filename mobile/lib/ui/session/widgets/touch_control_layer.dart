@@ -16,6 +16,8 @@ import 'session_signals.dart';
 
 enum _TwoFingerMode { undecided, pinch, scroll }
 
+enum _ScrollAxis { none, vertical, horizontal, both }
+
 class _TapRipple {
   _TapRipple({
     required this.position,
@@ -60,6 +62,7 @@ class TouchControlLayer extends StatefulWidget {
     required this.videoReveal,
     required this.controlMode,
     this.nativeWindowsTouch = false,
+    this.directTouchDragMode = false,
     this.autoGameRelative = true,
     this.onExitGameRelative,
     required this.sensitivity,
@@ -78,6 +81,7 @@ class TouchControlLayer extends StatefulWidget {
   final Animation<double> videoReveal;
   final ControlMode controlMode;
   final bool nativeWindowsTouch;
+  final bool directTouchDragMode;
   final bool autoGameRelative;
   final VoidCallback? onExitGameRelative;
   final double sensitivity;
@@ -128,10 +132,6 @@ class TouchControlLayerState extends State<TouchControlLayer>
   static const int _rightButton = 3;
 
   static const Duration _holdDelay = Duration(milliseconds: 320);
-  static const Duration _directHoldPressDelay = Duration(milliseconds: 135);
-  static const Duration _directHoldPressNoPinchDelay = Duration(
-    milliseconds: 70,
-  );
   static const Duration _precisionTapCommitDelay = Duration(milliseconds: 185);
   static const Duration _precisionTapDragWindow = Duration(milliseconds: 420);
   static const Duration _precisionTapDragHoldDelay = Duration(
@@ -143,8 +143,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
   static const Duration _twoFingerTapWindow = Duration(milliseconds: 400);
   static const double _touchSlop = 8.0;
   static const double _directSlideSlop = 6.0;
+  static const double _directScrollStepY = 16.0;
+  static const double _directScrollStepX = 22.0;
+  static const double _directScrollFlickMin = 10.0;
   static const double _precisionHoldCancelSlop = 12.0;
-  static const double _precisionTapDragSlop = 44.0;
+  static const double _precisionTapDragSlop = 24.0;
   // Two-finger jitter allowed before a tap becomes a pinch or a scroll.
   static const double _pinchSlop = 18.0;
   static const double _scrollSlop = 14.0;
@@ -169,6 +172,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
   Offset? _directDownNorm;
   int _lastDirectAbsMoveMs = 0;
   bool _directZoomedOnDown = false;
+  bool _directScrollActive = false;
+  _ScrollAxis _directScrollAxis = _ScrollAxis.none;
+  double _directScrollAccumX = 0.0;
+  double _directScrollAccumY = 0.0;
+  bool _directScrollEmitted = false;
   bool _movedBeyondSlop = false;
   bool _armed = false;
   bool _dragging = false;
@@ -242,13 +250,13 @@ class TouchControlLayerState extends State<TouchControlLayer>
   int? _gameLookPointer;
   Offset? _gameLookDownPos;
   Offset? _gameLookLastPos;
-  int _gameLookDownMs = 0;
   bool _gameLookMoved = false;
-  final Map<int, ({Offset downPos, int downMs, bool moved})> _gameAuxPointers =
-      {};
+  bool _gameLookLongArmed = false;
+  Timer? _gameLookLongTimer;
+  final Map<int, ({Offset downPos, bool moved, bool longArmed, Timer? timer})>
+  _gameAuxPointers = {};
   static const double _gameLookSlop = 3.0;
-  static const int _gameTapMaxMs = 220;
-  static const int _gameLongTapMs = 380;
+  static const Duration _gameLongTapDuration = Duration(milliseconds: 380);
 
   bool get _isGameRelativeActive =>
       widget.controlMode == ControlMode.gameRelative ||
@@ -375,6 +383,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
       _cancelRemoteContacts();
     }
     if (widget.nativeWindowsTouch != oldWidget.nativeWindowsTouch ||
+        widget.directTouchDragMode != oldWidget.directTouchDragMode ||
         widget.controlMode != oldWidget.controlMode) {
       _clearStuckPointerState();
     }
@@ -427,10 +436,16 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _twoMode = _TwoFingerMode.undecided;
     _activePointers.clear();
     _pointerLastSeenMs.clear();
+    _gameLookLongTimer?.cancel();
+    _gameLookLongTimer = null;
+    _gameLookLongArmed = false;
     _gameLookPointer = null;
     _gameLookDownPos = null;
     _gameLookLastPos = null;
     _gameLookMoved = false;
+    for (final aux in _gameAuxPointers.values) {
+      aux.timer?.cancel();
+    }
     _gameAuxPointers.clear();
   }
 
@@ -484,6 +499,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
       widget.controller.sendMouseButton(_leftButton, false);
     }
     _longPressTimer?.cancel();
+    _gameLookLongTimer?.cancel();
+    for (final aux in _gameAuxPointers.values) {
+      aux.timer?.cancel();
+    }
+    _gameAuxPointers.clear();
     _hoverClickTimer?.cancel();
     _precisionTapCommitTimer?.cancel();
     _precisionTapDragHoldTimer?.cancel();
@@ -785,19 +805,44 @@ class TouchControlLayerState extends State<TouchControlLayer>
     if (next != _pan) setState(() => _pan = next);
   }
 
-  void _onGamePointerDown(PointerDownEvent e, int nowMs) {
+  void _onGamePointerDown(PointerDownEvent e) {
     if (_gameLookPointer == null) {
       _gameLookPointer = e.pointer;
       _gameLookDownPos = e.localPosition;
       _gameLookLastPos = e.localPosition;
-      _gameLookDownMs = nowMs;
       _gameLookMoved = false;
+      _gameLookLongArmed = false;
+      _gameLookLongTimer?.cancel();
+      final ptr = e.pointer;
+      final downPos = e.localPosition;
+      _gameLookLongTimer = Timer(_gameLongTapDuration, () {
+        if (!mounted || _gameLookPointer != ptr || _gameLookMoved) return;
+        _gameLookLongArmed = true;
+        _hapticMedium();
+        _addRipple(downPos, rightClick: true);
+      });
       return;
     }
-    _gameAuxPointers[e.pointer] = (
-      downPos: e.localPosition,
-      downMs: nowMs,
+    final ptr = e.pointer;
+    final downPos = e.localPosition;
+    _gameAuxPointers[ptr]?.timer?.cancel();
+    final auxTimer = Timer(_gameLongTapDuration, () {
+      final cur = _gameAuxPointers[ptr];
+      if (!mounted || cur == null || cur.moved) return;
+      _gameAuxPointers[ptr] = (
+        downPos: cur.downPos,
+        moved: false,
+        longArmed: true,
+        timer: null,
+      );
+      _hapticMedium();
+      _addRipple(downPos, rightClick: true);
+    });
+    _gameAuxPointers[ptr] = (
+      downPos: downPos,
       moved: false,
+      longArmed: false,
+      timer: auxTimer,
     );
   }
 
@@ -810,6 +855,9 @@ class TouchControlLayerState extends State<TouchControlLayer>
           return;
         }
         _gameLookMoved = true;
+        _gameLookLongArmed = false;
+        _gameLookLongTimer?.cancel();
+        _gameLookLongTimer = null;
       }
       final step = e.localPosition - _gameLookLastPos!;
       _gameLookLastPos = e.localPosition;
@@ -825,31 +873,34 @@ class TouchControlLayerState extends State<TouchControlLayer>
     final aux = _gameAuxPointers[e.pointer];
     if (aux != null && !aux.moved) {
       if ((e.localPosition - aux.downPos).distance > _touchSlop) {
+        aux.timer?.cancel();
         _gameAuxPointers[e.pointer] = (
           downPos: aux.downPos,
-          downMs: aux.downMs,
           moved: true,
+          longArmed: false,
+          timer: null,
         );
       }
     }
   }
 
   void _onGamePointerUp(PointerEvent e, {required bool cancelled}) {
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (e.pointer == _gameLookPointer) {
       final moved = _gameLookMoved;
-      final elapsed = nowMs - _gameLookDownMs;
+      final longArmed = _gameLookLongArmed;
       final downPos = _gameLookDownPos ?? e.localPosition;
+      _gameLookLongTimer?.cancel();
+      _gameLookLongTimer = null;
+      _gameLookLongArmed = false;
       _gameLookPointer = null;
       _gameLookDownPos = null;
       _gameLookLastPos = null;
       _gameLookMoved = false;
       if (!cancelled && !moved) {
-        if (elapsed >= _gameLongTapMs) {
-          _hapticMedium();
+        if (longArmed) {
           widget.controller.sendMouseClick(_rightButton);
           _addRipple(downPos, rightClick: true);
-        } else if (elapsed <= _gameTapMaxMs + 140) {
+        } else {
           widget.controller.sendMouseClick(_leftButton);
           _addRipple(downPos);
         }
@@ -857,9 +908,12 @@ class TouchControlLayerState extends State<TouchControlLayer>
       return;
     }
     final aux = _gameAuxPointers.remove(e.pointer);
+    aux?.timer?.cancel();
     if (aux != null && !cancelled && !aux.moved) {
-      final elapsed = nowMs - aux.downMs;
-      if (elapsed <= _gameTapMaxMs + 120) {
+      if (aux.longArmed) {
+        widget.controller.sendMouseClick(_rightButton);
+        _addRipple(aux.downPos, rightClick: true);
+      } else {
         // Secondary finger tap while aiming fires Left Click seamlessly!
         widget.controller.sendMouseClick(_leftButton);
         _addRipple(aux.downPos);
@@ -888,7 +942,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _flushPendingHoverClick();
     widget.onUserInteraction();
     if (_isGameRelativeActive) {
-      _onGamePointerDown(e, nowMs);
+      _onGamePointerDown(e);
       return;
     }
     final nativeTouch =
@@ -972,6 +1026,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _lastSinglePos = e.localPosition;
     _directDownNorm = null;
     _directZoomedOnDown = _zoomed;
+    _directScrollActive = false;
+    _directScrollAxis = _ScrollAxis.none;
+    _directScrollAccumX = 0.0;
+    _directScrollAccumY = 0.0;
+    _directScrollEmitted = false;
     _movedBeyondSlop = false;
     _armed = false;
     _dragging = false;
@@ -982,8 +1041,12 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _precisionTapDragHoldTimer?.cancel();
 
     if (widget.controlMode == ControlMode.directTouch) {
-      // Hardware Mouse Direct Touch: move host cursor immediately on press so
-      // hover-sensitive PC game UI receives WM_MOUSEMOVE before any click/drag.
+      // Hardware Mouse Direct Touch:
+      // - Position host cursor on press so hover-sensitive UI/game buttons and
+      //   scrollable lists immediately know the target under the finger.
+      // - Never press Left Button prematurely on down or short pauses!
+      // - Default: 1-finger swipe scrolls with the mouse wheel; holding 320ms
+      //   arms Right-Click on release or Left-Button Drag on slide.
       if (!_directZoomedOnDown) {
         final followUp = _followUpNorm(e.localPosition);
         final norm =
@@ -992,17 +1055,8 @@ class TouchControlLayerState extends State<TouchControlLayer>
         _directDownNorm = norm;
         _sendPointer(norm);
         _lastDirectAbsMoveMs = nowMs;
-        _longPressTimer = Timer(
-          widget.pinchZoomEnabled
-              ? _directHoldPressDelay
-              : _directHoldPressNoPinchDelay,
-          () => _beginDirectLeftHold(viewport),
-        );
-      } else {
-        // When zoomed in, quick slide pans the zoomed view; holding 320ms
-        // grabs Left Mouse Button so the user can drag on the host.
-        _longPressTimer = Timer(_holdDelay, () => _beginDirectLeftHold(viewport));
       }
+      _longPressTimer = Timer(_holdDelay, () => _arm(viewport));
       return;
     }
 
@@ -1049,30 +1103,6 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _longPressTimer = Timer(_holdDelay, () => _arm(viewport));
   }
 
-  /// Hardware Mouse Direct Touch: finger held still long enough -> press and
-  /// hold Left Mouse Button (supports hold-to-charge / press-and-hold in games
-  /// and seamless transition into dragging without waiting for a right-click ring).
-  void _beginDirectLeftHold(Size viewport) {
-    if (!mounted ||
-        _movedBeyondSlop ||
-        _singleConsumed ||
-        _activePointers.length != 1 ||
-        _downPos == null ||
-        _dragging) {
-      return;
-    }
-    if (_directZoomedOnDown) {
-      _hapticMedium();
-      _directDownNorm = _pointAt(_downPos!, viewport);
-      _lastDirectAbsMoveMs = DateTime.now().millisecondsSinceEpoch;
-    } else if (_directDownNorm != null) {
-      _sendPointer(_directDownNorm!);
-    }
-    _dragging = true;
-    widget.controller.sendMouseButton(_leftButton, true);
-    _addRipple(_downPos!);
-  }
-
   void _commitPendingPrecisionTap() {
     _precisionTapCommitTimer?.cancel();
     _precisionTapCommitTimer = null;
@@ -1109,7 +1139,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     setState(() {});
   }
 
-  /// The hold registered in precisionMouse: moving now drags, lifting right-clicks.
+  /// The hold registered: moving now drags with Left Button, lifting right-clicks.
   void _arm(Size viewport) {
     if (!mounted ||
         _movedBeyondSlop ||
@@ -1120,8 +1150,18 @@ class TouchControlLayerState extends State<TouchControlLayer>
     }
     _armed = true;
     _hapticMedium();
-    _setLoupe(true);
-    setState(() {});
+    if (widget.controlMode == ControlMode.directTouch) {
+      if (_directZoomedOnDown) {
+        _directDownNorm = _pointAt(_downPos!, viewport);
+        _lastDirectAbsMoveMs = DateTime.now().millisecondsSinceEpoch;
+      } else if (_directDownNorm != null) {
+        _sendPointer(_directDownNorm!);
+      }
+      _addRipple(_downPos!, rightClick: true);
+    } else {
+      _setLoupe(true);
+      setState(() {});
+    }
   }
 
   void _onPointerMove(PointerMoveEvent e, Size viewport) {
@@ -1170,10 +1210,10 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
     if (!_movedBeyondSlop) {
       final slop = widget.controlMode == ControlMode.directTouch
-          ? _directSlideSlop
-          : (_precisionTapDragConsumedPendingTap
+          ? (widget.directTouchDragMode && !_directZoomedOnDown && !_armed
                 ? _directSlideSlop
-                : (_armed ? _touchSlop : _precisionHoldCancelSlop));
+                : _touchSlop)
+          : (_armed ? _touchSlop : _precisionHoldCancelSlop);
       if ((e.localPosition - _downPos!).distance <= slop) return;
       _movedBeyondSlop = true;
       _longPressTimer?.cancel();
@@ -1181,21 +1221,53 @@ class TouchControlLayerState extends State<TouchControlLayer>
       _forgetTap();
 
       if (widget.controlMode == ControlMode.directTouch) {
-        if (!_directZoomedOnDown && !_dragging) {
-          // Instant slide-to-drag in Hardware Mouse Direct Touch (cards, map,
-          // inventory, sliders, drag-camera) with zero 380ms wait!
+        if (_armed && !_dragging) {
+          // User held 320ms then slid -> intentional Left-Button Drag.
+          _armed = false;
           final startNorm =
               _directDownNorm ??
               _viewportToNorm(_downPos!, _computeVideoRect(viewport));
           _sendPointer(startNorm);
           _dragging = true;
           widget.controller.sendMouseButton(_leftButton, true);
+        } else if (!_directZoomedOnDown &&
+            widget.directTouchDragMode &&
+            !_dragging) {
+          // Explicit drag-swipe mode (card/RTS/map-drag games).
+          final startNorm =
+              _directDownNorm ??
+              _viewportToNorm(_downPos!, _computeVideoRect(viewport));
+          _sendPointer(startNorm);
+          _dragging = true;
+          widget.controller.sendMouseButton(_leftButton, true);
+        } else if (!_directZoomedOnDown && !_dragging) {
+          // Default directTouch 1-finger swipe -> natural Mouse Wheel scroll
+          // at the swipe origin without ever holding Left Mouse Button!
+          final startNorm =
+              _directDownNorm ??
+              _viewportToNorm(_downPos!, _computeVideoRect(viewport));
+          _sendPointer(startNorm);
+          final total = e.localPosition - _downPos!;
+          final ax = total.dx.abs();
+          final ay = total.dy.abs();
+          _directScrollAxis = ay >= ax * 1.15
+              ? _ScrollAxis.vertical
+              : (ax >= ay * 1.35 ? _ScrollAxis.horizontal : _ScrollAxis.both);
+          _directScrollAccumX = 0.0;
+          _directScrollAccumY = 0.0;
+          _directScrollEmitted = false;
+          _directScrollActive = true;
         }
       } else if (_precisionTapDragConsumedPendingTap &&
           !_dragging &&
           !_precisionDragging) {
-        _activatePrecisionTapDrag();
+        // User tapped once and immediately slid to move the cursor (did not
+        // hold for Tap-then-Hold-Drag): commit Tap #1 cleanly and move cursor!
+        _precisionTapDragCandidate = false;
+        _precisionTapDragConsumedPendingTap = false;
+        _click(viewport, right: false, at: Offset.zero);
       } else if (_armed && !_precisionDragging && !_dragging) {
+        _armed = false;
         _dragging = true;
         widget.controller.sendAbsoluteMouse(
           _cursorNorm.value.dx,
@@ -1212,8 +1284,31 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
     if (widget.controlMode == ControlMode.precisionMouse) {
       _moveCursorBy(step, viewport);
-    } else if (_dragging || !_directZoomedOnDown) {
+    } else if (_dragging) {
       _pointAt(e.localPosition, viewport);
+    } else if (_directScrollActive) {
+      if (_directScrollAxis != _ScrollAxis.horizontal) {
+        _directScrollAccumY += step.dy;
+        if (_directScrollAccumY.abs() >= _directScrollStepY) {
+          final steps = (_directScrollAccumY / _directScrollStepY).truncate();
+          _directScrollAccumY -= steps * _directScrollStepY;
+          if (steps != 0) {
+            _directScrollEmitted = true;
+            widget.controller.sendMouseWheel(dy: steps * 120);
+          }
+        }
+      }
+      if (_directScrollAxis != _ScrollAxis.vertical) {
+        _directScrollAccumX += step.dx;
+        if (_directScrollAccumX.abs() >= _directScrollStepX) {
+          final steps = (_directScrollAccumX / _directScrollStepX).truncate();
+          _directScrollAccumX -= steps * _directScrollStepX;
+          if (steps != 0) {
+            _directScrollEmitted = true;
+            widget.controller.sendMouseWheel(dx: -steps * 120);
+          }
+        }
+      }
     } else {
       setState(() => _pan = _clampPan(_pan + step, _zoom, viewport));
     }
@@ -1276,7 +1371,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     if (_scrollAccumX.abs() >= 18) {
       final steps = (_scrollAccumX / 18).truncate();
       _scrollAccumX -= steps * 18;
-      widget.controller.sendMouseWheel(dx: steps * 120);
+      widget.controller.sendMouseWheel(dx: -steps * 120);
     }
   }
 
@@ -1336,6 +1431,17 @@ class TouchControlLayerState extends State<TouchControlLayer>
           _setLoupe(_precisionDragging || _isFineMoving);
           setState(() {});
         }
+      } else if (_directScrollActive) {
+        if (!_directScrollEmitted && _downPos != null) {
+          final total = e.localPosition - _downPos!;
+          if (_directScrollAxis != _ScrollAxis.horizontal &&
+              total.dy.abs() >= _directScrollFlickMin) {
+            widget.controller.sendMouseWheel(dy: total.dy < 0 ? -120 : 120);
+          } else if (_directScrollAxis != _ScrollAxis.vertical &&
+              total.dx.abs() >= _directScrollFlickMin) {
+            widget.controller.sendMouseWheel(dx: total.dx < 0 ? 120 : -120);
+          }
+        }
       } else if (!_movedBeyondSlop) {
         if (widget.controlMode == ControlMode.precisionMouse) {
           if (_armed) {
@@ -1375,7 +1481,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
           } else if (_precisionDragging) {
             _click(viewport, right: false, at: Offset.zero);
           } else {
-            // Defer single-click briefly (155ms) so a rapid follow-up press+drag
+            // Defer single-click briefly (185ms) so a rapid follow-up press+hold
             // becomes a clean Tap-then-Hold-Drag without double-clicking.
             _lastPrecisionTapUpMs = DateTime.now().millisecondsSinceEpoch;
             _lastPrecisionTapPos = e.localPosition;
@@ -1388,9 +1494,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
             );
           }
         } else {
+          final isRight = _armed;
+          _armed = false;
           _click(
             viewport,
-            right: false,
+            right: isRight,
             at: _downPos ?? e.localPosition,
             ensureHover: true,
           );
@@ -1786,6 +1894,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _lastSinglePos = null;
     _directDownNorm = null;
     _directZoomedOnDown = false;
+    _directScrollActive = false;
+    _directScrollAxis = _ScrollAxis.none;
+    _directScrollAccumX = 0.0;
+    _directScrollAccumY = 0.0;
+    _directScrollEmitted = false;
     _movedBeyondSlop = false;
     _armed = false;
     _dragging = false;

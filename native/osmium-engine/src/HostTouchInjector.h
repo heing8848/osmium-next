@@ -36,11 +36,13 @@ namespace osmium
             uint8_t clientId;
             uint32_t pointerId;
             POINT pt;
+            uint16_t lastSeq = 0;
         };
 
         struct Frame
         {
             uint8_t count = 0;
+            uint16_t seq = 0;
             proto::InputTouchContact contacts[proto::kMaxTouchContacts]{};
         };
 

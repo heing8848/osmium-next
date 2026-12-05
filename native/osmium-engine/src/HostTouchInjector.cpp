@@ -116,6 +116,7 @@ namespace osmium
         uint16_t seq = 0;
         frame.count = std::min(data[offsetof(proto::InputTouchPayload, count)], proto::kMaxTouchContacts);
         memcpy(&seq, data + offsetof(proto::InputTouchPayload, seq), sizeof(seq));
+        frame.seq = seq;
         const size_t contactBytes = frame.count * sizeof(proto::InputTouchContact);
         if (len < proto::kInputTouchHeaderSize + contactBytes) return;
         memcpy(frame.contacts, data + proto::kInputTouchHeaderSize, contactBytes);
@@ -336,7 +337,15 @@ namespace osmium
             else
             {
                 Contact moved = c;
-                moved.pt = MapToScreen(e->x, e->y);
+                // Ignore stale older KCP Down coordinates if a newer raw-UDP Move already
+                // created and advanced this contact (prevents backward swipe snap).
+                const bool staleDown = (phase == proto::TouchPhase::Down) &&
+                                       (static_cast<int16_t>(frame.seq - c.lastSeq) < 0);
+                if (!staleDown)
+                {
+                    moved.pt = MapToScreen(e->x, e->y);
+                    moved.lastSeq = frame.seq;
+                }
                 infos.push_back(MakeInfo(moved, kFlagsUpdate));
                 next.push_back(moved);
             }
@@ -361,7 +370,7 @@ namespace osmium
             if (pointerId >= proto::kMaxTouchContacts) continue;
             usedIds |= 1u << pointerId;
 
-            Contact c{e.id, pointerId, MapToScreen(e.x, e.y)};
+            Contact c{e.id, pointerId, MapToScreen(e.x, e.y), frame.seq};
             infos.push_back(MakeInfo(c, kFlagsDown));
             next.push_back(c);
         }

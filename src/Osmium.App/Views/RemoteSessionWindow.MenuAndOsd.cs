@@ -63,7 +63,10 @@ public sealed partial class RemoteSessionWindow : Window
     {
         // Only hide inside the client video area (HTCLIENT = 1) so window resize borders remain normal.
         if ((((uint)wmSetCursorLParam.ToInt64()) & 0xFFFFU) != 1U) return false;
-        bool useRemoteOrHostCursor = _hasRemoteCursorStream ? !_remoteCursorUseVideo : (_mouseMode != 0);
+        bool hasRemoteCursorBitmap = RemoteCursorImage?.Source != null && _remoteCursorW > 0 && _remoteCursorH > 0;
+        bool useRemoteOrHostCursor = _hasRemoteCursorStream
+            ? (!_remoteCursorUseVideo && (!_remoteCursorVisible || hasRemoteCursorBitmap))
+            : (_mouseMode != 0);
         if (!useRemoteOrHostCursor || !_firstVideoFrameSeen || !_isWindowFocused || _remoteSessionEnded ||
             _openFlyoutCount > 0 || _pointerInTopBar || IsWindowMinimizedOrHidden())
         {
@@ -266,8 +269,11 @@ public sealed partial class RemoteSessionWindow : Window
 
     private void UpdateLocalVideoCursorVisibility()
     {
-        if (_isClosed) return;
-        bool useRemoteOrHostCursor = _hasRemoteCursorStream ? !_remoteCursorUseVideo : (_mouseMode != 0);
+        if (_isClosed || RemoteCursorImage == null) return;
+        bool hasRemoteCursorBitmap = RemoteCursorImage.Source != null && _remoteCursorW > 0 && _remoteCursorH > 0;
+        bool useRemoteOrHostCursor = _hasRemoteCursorStream
+            ? (!_remoteCursorUseVideo && (!_remoteCursorVisible || hasRemoteCursorBitmap))
+            : (_mouseMode != 0);
         bool overActiveVideo =
             _firstVideoFrameSeen &&
             _pointerInVideoSurface &&

@@ -81,7 +81,198 @@ namespace
         {
             return Fail("IDD.IoctlStructSize", "unexpected IOCTL struct size");
         }
-        std::cout << "[PASS] ABI & Protocol Layout (OsmiumHostConfig=80B, ControlVirtualDisplay=0x42/24B, ControlFeedback=0x36/8B, IDD IOCTL=212B/32B)" << std::endl;
+        if (static_cast<uint8_t>(osmium::proto::AppPacketType::HostCursorShape) != 0x43 ||
+            sizeof(osmium::proto::HostCursorShapeHeader) != 38 ||
+            (osmium::proto::kLocalPeerCaps & osmium::proto::kPeerCapCursorStream) == 0)
+        {
+            return Fail("Protocol.HostCursorShape", "expected type 0x43, 38B header, and kPeerCapCursorStream advertised");
+        }
+        if (osmium::proto::SelectKcpChannel(osmium::proto::AppPacketType::HostCursorShape, nullptr, 0) !=
+            osmium::proto::kKcpConvControl)
+        {
+            return Fail("Protocol.HostCursorShape.Channel", "HostCursorShape must route via reliable KCP control");
+        }
+        if (sizeof(OsmiumRemoteCursorInfo) != 80 ||
+            offsetof(OsmiumRemoteCursorInfo, shapeHash) != 48 ||
+            offsetof(OsmiumRemoteCursorInfo, normX) != 52 ||
+            offsetof(OsmiumRemoteCursorInfo, normY) != 56 ||
+            offsetof(OsmiumRemoteCursorInfo, bgraPixels) != 64 ||
+            offsetof(OsmiumRemoteCursorInfo, bgraBytes) != 72)
+        {
+            return Fail("ABI.OsmiumRemoteCursorInfo",
+                        "expected 80B (shapeHash=48, normX=52, normY=56, bgraPixels=64, bgraBytes=72), got size=" +
+                        std::to_string(sizeof(OsmiumRemoteCursorInfo)) +
+                        " bgraPixels=" + std::to_string(offsetof(OsmiumRemoteCursorInfo, bgraPixels)));
+        }
+        std::cout << "[PASS] ABI & Protocol Layout (OsmiumHostConfig=80B, OsmiumRemoteCursorInfo=80B, HostCursorShape=0x43/38B, ControlVirtualDisplay=0x42/24B, ControlFeedback=0x36/8B, IDD IOCTL=212B/32B)" << std::endl;
+        return 0;
+    }
+
+    int TestDualDibCursorExtraction()
+    {
+        auto makeRgbaCursor = [](uint8_t r, uint8_t g, uint8_t b, uint8_t a) -> HCURSOR
+        {
+            constexpr int kSz = 32;
+            BITMAPV5HEADER bi{};
+            bi.bV5Size = sizeof(bi);
+            bi.bV5Width = kSz;
+            bi.bV5Height = -kSz;
+            bi.bV5Planes = 1;
+            bi.bV5BitCount = 32;
+            bi.bV5Compression = BI_BITFIELDS;
+            bi.bV5RedMask = 0x00FF0000;
+            bi.bV5GreenMask = 0x0000FF00;
+            bi.bV5BlueMask = 0x000000FF;
+            bi.bV5AlphaMask = 0xFF000000;
+
+            HDC hdc = GetDC(nullptr);
+            void* bits = nullptr;
+            HBITMAP hColor = CreateDIBSection(hdc, reinterpret_cast<BITMAPINFO*>(&bi), DIB_RGB_COLORS, &bits, nullptr, 0);
+            ReleaseDC(nullptr, hdc);
+            if (!hColor || !bits) return nullptr;
+
+            auto* px = static_cast<uint32_t*>(bits);
+            std::memset(px, 0, kSz * kSz * 4);
+            // Draw an 8x8 central square with premultiplied ARGB
+            const uint32_t pb = (static_cast<uint32_t>(b) * a + 127U) / 255U;
+            const uint32_t pg = (static_cast<uint32_t>(g) * a + 127U) / 255U;
+            const uint32_t pr = (static_cast<uint32_t>(r) * a + 127U) / 255U;
+            const uint32_t val = pb | (pg << 8) | (pr << 16) | (static_cast<uint32_t>(a) << 24);
+            for (int y = 8; y < 16; ++y)
+            {
+                for (int x = 8; x < 16; ++x)
+                {
+                    px[y * kSz + x] = val;
+                }
+            }
+
+            // Standard Win32 transparent AND-mask (all 1-bits = transparent background)
+            std::vector<uint8_t> maskBits(static_cast<size_t>(kSz) * (kSz / 8), 0xFF);
+            HBITMAP hMask = CreateBitmap(kSz, kSz, 1, 1, maskBits.data());
+            ICONINFO ii{};
+            ii.fIcon = FALSE;
+            ii.xHotspot = 8;
+            ii.yHotspot = 8;
+            ii.hbmColor = hColor;
+            ii.hbmMask = hMask;
+            HCURSOR hc = CreateIconIndirect(&ii);
+            DeleteObject(hColor);
+            if (hMask) DeleteObject(hMask);
+            return hc;
+        };
+
+        auto makeMonochromeXorCursor = []() -> HCURSOR
+        {
+            constexpr int kSz = 32;
+            constexpr int kRowBytes = kSz / 8;
+            // Double-height 1bpp bitmap: top kSz rows = AND mask (all 1 = preserve bg),
+            // bottom kSz rows = XOR mask (1 at central vertical bar = invert bg, like IDC_IBEAM).
+            std::vector<uint8_t> mono(static_cast<size_t>(kSz * 2) * kRowBytes, 0x00);
+            std::memset(mono.data(), 0xFF, static_cast<size_t>(kSz) * kRowBytes);
+            for (int y = 6; y < 26; ++y)
+            {
+                mono[static_cast<size_t>(kSz + y) * kRowBytes + 2] = 0x80; // x = 16
+            }
+            HBITMAP hMask = CreateBitmap(kSz, kSz * 2, 1, 1, mono.data());
+            ICONINFO ii{};
+            ii.fIcon = FALSE;
+            ii.xHotspot = 16;
+            ii.yHotspot = 16;
+            ii.hbmColor = nullptr;
+            ii.hbmMask = hMask;
+            HCURSOR hc = CreateIconIndirect(&ii);
+            if (hMask) DeleteObject(hMask);
+            return hc;
+        };
+
+        auto measureMaxAlphaDualDib = [](HCURSOR hc) -> int
+        {
+            constexpr int kSz = 32;
+            BITMAPINFO bmi{};
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = kSz;
+            bmi.bmiHeader.biHeight = -kSz;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            HDC screenDc = GetDC(nullptr);
+            HDC bDc = CreateCompatibleDC(screenDc);
+            HDC wDc = CreateCompatibleDC(screenDc);
+            void* bPtr = nullptr;
+            void* wPtr = nullptr;
+            HBITMAP bBmp = CreateDIBSection(bDc, &bmi, DIB_RGB_COLORS, &bPtr, nullptr, 0);
+            HBITMAP wBmp = CreateDIBSection(wDc, &bmi, DIB_RGB_COLORS, &wPtr, nullptr, 0);
+            ReleaseDC(nullptr, screenDc);
+
+            HGDIOBJ bOld = SelectObject(bDc, bBmp);
+            HGDIOBJ wOld = SelectObject(wDc, wBmp);
+            std::memset(bPtr, 0x00, kSz * kSz * 4);
+            std::memset(wPtr, 0xFF, kSz * kSz * 4);
+            DrawIconEx(bDc, 0, 0, hc, kSz, kSz, 0, nullptr, DI_NORMAL);
+            DrawIconEx(wDc, 0, 0, hc, kSz, kSz, 0, nullptr, DI_NORMAL);
+            GdiFlush();
+
+            const auto* bp = static_cast<const uint32_t*>(bPtr);
+            const auto* wp = static_cast<const uint32_t*>(wPtr);
+            int maxAlpha = 0;
+            for (int i = 0; i < kSz * kSz; ++i)
+            {
+                const int dB = static_cast<int>(wp[i] & 0xFF) - static_cast<int>(bp[i] & 0xFF);
+                const int dG = static_cast<int>((wp[i] >> 8) & 0xFF) - static_cast<int>((bp[i] >> 8) & 0xFF);
+                const int dR = static_cast<int>((wp[i] >> 16) & 0xFF) - static_cast<int>((bp[i] >> 16) & 0xFF);
+                const int a = (dB >= 0 && dG >= 0 && dR >= 0) ? (255 - (dR + dG + dB + 1) / 3) : 255;
+                if (a > maxAlpha) maxAlpha = a;
+            }
+
+            SelectObject(bDc, bOld);
+            SelectObject(wDc, wOld);
+            DeleteDC(bDc);
+            DeleteDC(wDc);
+            DeleteObject(bBmp);
+            DeleteObject(wBmp);
+            return maxAlpha;
+        };
+
+        HCURSOR cOpaque = makeRgbaCursor(255, 200, 40, 255);
+        HCURSOR cNearTrans = makeRgbaCursor(255, 255, 255, 10);
+        HCURSOR cZeroTrans = makeRgbaCursor(255, 255, 255, 0);
+        HCURSOR cMonoXor = makeMonochromeXorCursor();
+        if (!cOpaque || !cNearTrans || !cZeroTrans || !cMonoXor)
+        {
+            if (cOpaque) DestroyCursor(cOpaque);
+            if (cNearTrans) DestroyCursor(cNearTrans);
+            if (cZeroTrans) DestroyCursor(cZeroTrans);
+            if (cMonoXor) DestroyCursor(cMonoXor);
+            return Fail("Cursor.CreateTestCursors", "CreateIconIndirect failed");
+        }
+
+        const int aOpaque = measureMaxAlphaDualDib(cOpaque);
+        const int aNear = measureMaxAlphaDualDib(cNearTrans);
+        const int aZero = measureMaxAlphaDualDib(cZeroTrans);
+        const int aMonoXor = measureMaxAlphaDualDib(cMonoXor);
+        DestroyCursor(cOpaque);
+        DestroyCursor(cNearTrans);
+        DestroyCursor(cZeroTrans);
+        DestroyCursor(cMonoXor);
+
+        if (aOpaque < 240)
+            return Fail("Cursor.DualDib.Opaque", "expected opaque alpha >= 240, got " + std::to_string(aOpaque));
+        if (aNear > 16)
+            return Fail("Cursor.DualDib.NearTransparent", "expected alpha <= 16 (UU hidden threshold), got " + std::to_string(aNear));
+        if (aZero > 16)
+            return Fail("Cursor.DualDib.ZeroTransparent", "expected alpha == 0, got " + std::to_string(aZero));
+        if (aMonoXor < 240)
+            return Fail("Cursor.DualDib.MonoXor", "expected monochrome XOR cursor visible (255), got " + std::to_string(aMonoXor));
+
+        // Verify newly exported cursor-stream APIs link and are null-handle safe.
+        Osmium_ClientSetCursorCallback(nullptr, nullptr);
+        Osmium_ClientSetCursorCaptured(nullptr, 1);
+        Osmium_ClientSetCursorCaptured(nullptr, 0);
+
+        std::cout << "[PASS] Dual-DIB Cursor Extraction & UU alpha<=16 Transparency Threshold (opaque=" << aOpaque
+                  << ", nearTrans=" << aNear << ", zeroTrans=" << aZero << ", monoXor=" << aMonoXor
+                  << ") + Cursor API Exports" << std::endl;
         return 0;
     }
 
@@ -409,6 +600,7 @@ int main(int argc, char** argv)
     if (mode == "all" || mode == "abi" || mode == "virtual-display")
     {
         rc |= TestAbiAndProtocolLayout();
+        rc |= TestDualDibCursorExtraction();
         rc |= TestFiveMonitorVirtualPrimaryTopology();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")

@@ -814,17 +814,32 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             return;
         }
 
-        bool allTransparent = true;
+        int maxAlpha = 0;
         for (size_t i = 0; i < pixelCount; ++i)
         {
-            if ((m_DxgiPointerBlack[i] & 0x00FFFFFFU) != 0U ||
-                (m_DxgiPointerWhite[i] & 0x00FFFFFFU) != 0x00FFFFFFU)
+            const uint32_t bp = m_DxgiPointerBlack[i];
+            const uint32_t wp = m_DxgiPointerWhite[i];
+            const int bB = static_cast<int>(bp & 0xFFU);
+            const int bG = static_cast<int>((bp >> 8) & 0xFFU);
+            const int bR = static_cast<int>((bp >> 16) & 0xFFU);
+            const int wB = static_cast<int>(wp & 0xFFU);
+            const int wG = static_cast<int>((wp >> 8) & 0xFFU);
+            const int wR = static_cast<int>((wp >> 16) & 0xFFU);
+            const int dB = wB - bB;
+            const int dG = wG - bG;
+            const int dR = wR - bR;
+            int a = 255;
+            if (dB >= 0 && dG >= 0 && dR >= 0)
             {
-                allTransparent = false;
-                break;
+                a = std::clamp(255 - (dR + dG + dB + 1) / 3, 0, 255);
+            }
+            if (a > maxAlpha)
+            {
+                maxAlpha = a;
+                if (maxAlpha > 16) break;
             }
         }
-        m_DxgiPointerTransparent = allTransparent;
+        m_DxgiPointerTransparent = (maxAlpha <= 16);
         m_DxgiPointerW = curW;
         m_DxgiPointerH = curH;
         m_DxgiPointerHasShape = true;

@@ -22,6 +22,7 @@ internal static class Program
             if (mode is "all" or "configuration")
             {
                 VerifyNetworkConfigurationAndDpapi();
+                VerifySettingsSchemaMigration6To7();
             }
 
             if (mode is "all" or "tailscale")
@@ -109,6 +110,36 @@ internal static class Program
         Assert(deserialized.HasConfiguredTurnServers, "Deserialized HasConfiguredTurnServers must remain true");
 
         Console.WriteLine("[PASS] NetworkSettings validation + Windows DPAPI encrypted credential round-trip");
+    }
+
+    private static void VerifySettingsSchemaMigration6To7()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), "osmium_settings_verify_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            string settingsPath = Path.Combine(tmpDir, "settings.json");
+
+            // Case 1: Schema 6 stuck in ControllerMouse(0) MUST migrate to SmartMode(2) + Schema 7
+            File.WriteAllText(settingsPath, "{\"settingsSchemaVersion\":6,\"preferredMouseMode\":\"ControllerMouse\"}");
+            var svc6 = new SettingsService(tmpDir);
+            Assert(svc6.Settings.SettingsSchemaVersion >= 7,
+                $"Expected SettingsSchemaVersion >= 7 after migration, got {svc6.Settings.SettingsSchemaVersion}");
+            Assert(svc6.Settings.PreferredMouseMode == RemoteMouseMode.SmartMode,
+                $"Expected Schema 6 ControllerMouse(0) to migrate to SmartMode(2), got {svc6.Settings.PreferredMouseMode}");
+
+            // Case 2: Schema 7 explicitly choosing ControllerMouse(0) MUST be respected
+            File.WriteAllText(settingsPath, "{\"settingsSchemaVersion\":7,\"preferredMouseMode\":\"ControllerMouse\"}");
+            var svc7 = new SettingsService(tmpDir);
+            Assert(svc7.Settings.PreferredMouseMode == RemoteMouseMode.ControllerMouse,
+                $"Expected Schema 7 explicit ControllerMouse(0) preserved, got {svc7.Settings.PreferredMouseMode}");
+
+            Console.WriteLine("[PASS] SettingsService Schema 6 -> 7 ControllerMouse(0) -> SmartMode(2) migration verified");
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
     }
 
     private static void VerifyTailscaleDetectionAndCandidates()
@@ -263,6 +294,20 @@ internal static class Program
         Assert(vddEnableOffset == (IntPtr)56, $"Expected EnableVirtualDisplay offset 56, got {vddEnableOffset}");
         Assert(vddOrientOffset == (IntPtr)72, $"Expected VirtualDisplayOrientation offset 72, got {vddOrientOffset}");
 
-        Console.WriteLine("[PASS] C# NativeMethods.OsmiumHostConfig ABI matches C++ OsmiumNative.h (80 bytes, offsets 48/56/72)");
+        int curSize = Marshal.SizeOf<OsmiumRemoteCursorInfo>();
+        IntPtr hashOff = Marshal.OffsetOf<OsmiumRemoteCursorInfo>(nameof(OsmiumRemoteCursorInfo.ShapeHash));
+        IntPtr normXOff = Marshal.OffsetOf<OsmiumRemoteCursorInfo>(nameof(OsmiumRemoteCursorInfo.NormX));
+        IntPtr normYOff = Marshal.OffsetOf<OsmiumRemoteCursorInfo>(nameof(OsmiumRemoteCursorInfo.NormY));
+        IntPtr pxOff = Marshal.OffsetOf<OsmiumRemoteCursorInfo>(nameof(OsmiumRemoteCursorInfo.BgraPixels));
+        IntPtr bytesOff = Marshal.OffsetOf<OsmiumRemoteCursorInfo>(nameof(OsmiumRemoteCursorInfo.BgraBytes));
+
+        Assert(curSize == 80, $"Expected Marshal.SizeOf<OsmiumRemoteCursorInfo>() == 80, got {curSize}");
+        Assert(hashOff == (IntPtr)48, $"Expected ShapeHash offset 48, got {hashOff}");
+        Assert(normXOff == (IntPtr)52, $"Expected NormX offset 52, got {normXOff}");
+        Assert(normYOff == (IntPtr)56, $"Expected NormY offset 56, got {normYOff}");
+        Assert(pxOff == (IntPtr)64, $"Expected BgraPixels offset 64, got {pxOff}");
+        Assert(bytesOff == (IntPtr)72, $"Expected BgraBytes offset 72, got {bytesOff}");
+
+        Console.WriteLine("[PASS] C# NativeMethods.OsmiumHostConfig (80B) & OsmiumRemoteCursorInfo (80B) ABI matches C++ OsmiumNative.h");
     }
 }

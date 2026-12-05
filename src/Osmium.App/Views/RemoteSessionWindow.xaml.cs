@@ -136,6 +136,7 @@ public sealed partial class RemoteSessionWindow : Window
     private volatile bool _pointerInVideoSurface;
     private volatile int _rawPressedButtonsMask;
     private readonly long[] _lastRawBtnDownTickMs = new long[6];
+    private readonly long[] _lastRawBtnUpTickMs = new long[6];
     private long _lastRawWheelTickMs;
     private bool _loggedBlankCursorError;
 

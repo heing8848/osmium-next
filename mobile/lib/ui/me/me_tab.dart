@@ -1634,8 +1634,20 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 ),
                                 const OsmiumCardDivider(),
                                 MiuixSwitchPreference(
+                                  title: '单指滑屏直接拖拽',
+                                  summary: '默认关闭（单指上下滑滚动页面、长按后拖动）；卡牌/RTS 游戏可开启',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.drag_indicator_rounded,
+                                  ),
+                                  value: s.directTouchDragMode,
+                                  onChanged: (v) => _update(
+                                    s.copyWith(directTouchDragMode: v),
+                                  ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
                                   title: 'Windows 原生触屏',
-                                  summary: '默认关闭（硬件鼠标直触兼容游戏）；开启后发送系统触摸屏信号',
+                                  summary: '默认关闭（硬件鼠标直触兼容游戏与滚动）；开启后发送系统触摸屏信号',
                                   startAction: const OsmiumPrefIcon(
                                     Icons.pan_tool_alt_outlined,
                                   ),
