@@ -89,7 +89,9 @@ public sealed partial class PeerDevicePage : Page
         App.Engine.DeviceWallpapers.WallpaperChanged += OnDeviceWallpaperChanged;
         App.Engine.Coordinator.ConnectCooldownChanged -= OnCooldownChanged;
         App.Engine.Coordinator.ConnectCooldownChanged += OnCooldownChanged;
+        App.Engine.Coordinator.ClientStageUpdated -= OnClientStageUpdated;
         App.Engine.Coordinator.ClientStageUpdated += OnClientStageUpdated;
+        App.Engine.Coordinator.ClientStreamStarted -= OnClientStreamStarted;
         App.Engine.Coordinator.ClientStreamStarted += OnClientStreamStarted;
         App.Engine.Coordinator.HostSessionStarted -= OnHostSessionStarted;
         App.Engine.Coordinator.HostSessionStarted += OnHostSessionStarted;
@@ -488,15 +490,22 @@ public sealed partial class PeerDevicePage : Page
         sb.Begin();
     }
 
+    private static Brush? TryGetThemeBrush(string key)
+        => Application.Current?.Resources != null &&
+           Application.Current.Resources.TryGetValue(key, out object? obj) &&
+           obj is Brush brush
+            ? brush
+            : null;
+
     private void SetPillState(bool online, bool streaming)
     {
         bool sigOffline = App.Engine.Signaling.State != SignalingConnectionState.Connected;
         if (sigOffline && !streaming)
         {
-            if (Application.Current.Resources["OsmiumBadgeWarnBg"] is Brush wbg) PeerStatePill.Background = wbg;
-            else if (Application.Current.Resources["OsmiumBadgeNeutralBg"] is Brush nbg) PeerStatePill.Background = nbg;
-            if (Application.Current.Resources["OsmiumBadgeWarnFg"] is Brush wfg) PeerStatePillText.Foreground = wfg;
-            else if (Application.Current.Resources["OsmiumBadgeNeutralFg"] is Brush nfg) PeerStatePillText.Foreground = nfg;
+            Brush? wbg = TryGetThemeBrush("OsmiumBadgeWarnBg") ?? TryGetThemeBrush("OsmiumBadgeNeutralBg");
+            Brush? wfg = TryGetThemeBrush("OsmiumBadgeWarnFg") ?? TryGetThemeBrush("OsmiumBadgeNeutralFg");
+            if (wbg != null) PeerStatePill.Background = wbg;
+            if (wfg != null) PeerStatePillText.Foreground = wfg;
             PeerStatePillText.Text = App.Engine.Signaling.IsUpstreamGatewayError
                 ? "官方信令异常 · 可直连"
                 : "信令离线 · 可直连";
@@ -523,8 +532,8 @@ public sealed partial class PeerDevicePage : Page
             textKey = "Status_Offline";
         }
 
-        if (Application.Current.Resources[bgKey] is Brush bg) PeerStatePill.Background = bg;
-        if (Application.Current.Resources[fgKey] is Brush fg) PeerStatePillText.Foreground = fg;
+        if (TryGetThemeBrush(bgKey) is Brush bg) PeerStatePill.Background = bg;
+        if (TryGetThemeBrush(fgKey) is Brush fg) PeerStatePillText.Foreground = fg;
         PeerStatePillText.Text = LocalizationService.GetString(textKey);
     }
 

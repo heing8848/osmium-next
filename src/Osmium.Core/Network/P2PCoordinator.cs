@@ -879,19 +879,25 @@ public sealed partial class P2PCoordinator : IDisposable
             }
         }
 
-        Interlocked.Increment(ref _activeClientSessionCount);
+        bool countedActiveClient = false;
         string? prevDesktopTarget = null;
-        if (!fileTransferOnly)
+        void MarkClientSessionActive()
         {
-            prevDesktopTarget = Interlocked.Exchange(ref _activeClientDesktopTargetId, normalizedTarget);
+            if (countedActiveClient) return;
+            countedActiveClient = true;
+            Interlocked.Increment(ref _activeClientSessionCount);
+            if (!fileTransferOnly)
+            {
+                prevDesktopTarget = Interlocked.Exchange(ref _activeClientDesktopTargetId, normalizedTarget);
+            }
+            RemoteSessionStateChanged?.Invoke();
         }
-
-        RemoteSessionStateChanged?.Invoke();
 
         try
         {
             bool curCaptchaRetried = captchaRetried;
             bool curAuthRetried = authRetried;
+            bool preferDirectFallback = false;
             string? peerNameHint = isExplicitIp ? null : _account.FindPeerDevice(normalizedTarget)?.DeviceName;
 
             for (int round = 1; !ct.IsCancellationRequested; round++)
@@ -899,9 +905,9 @@ public sealed partial class P2PCoordinator : IDisposable
                 byte[]? directSessionToken = null;
                 string effectiveTarget = normalizedTarget;
 
-                if (isExplicitIp || _signaling.State != SignalingConnectionState.Connected)
+                if (isExplicitIp || preferDirectFallback || _signaling.State != SignalingConnectionState.Connected)
                 {
-                    if (!isExplicitIp)
+                    if (!isExplicitIp && !preferDirectFallback)
                     {
                         ClientStageUpdated?.Invoke($"信令重连中，准备开始第 {round} 轮连接...");
                         long waitEnd = Environment.TickCount64 + 2500;
@@ -912,11 +918,13 @@ public sealed partial class P2PCoordinator : IDisposable
                         }
                     }
 
-                    if (isExplicitIp || _signaling.State != SignalingConnectionState.Connected)
+                    if (isExplicitIp || preferDirectFallback || _signaling.State != SignalingConnectionState.Connected)
                     {
                         ClientStageUpdated?.Invoke(isExplicitIp
                             ? $"正在直连目标地址 {normalizedTarget}..."
-                            : "云端信令暂不可用，正在探测 Tailscale / 局域网无中心直连...");
+                            : (preferDirectFallback
+                                ? "云端提示目标离线或超时，正在探测 Tailscale / 局域网无中心直连..."
+                                : "云端信令暂不可用，正在探测 Tailscale / 局域网无中心直连..."));
 
                         byte[] probeToken = RandomNumberGenerator.GetBytes(16);
                         string probeSid = Convert.ToHexString(probeToken);
@@ -933,6 +941,11 @@ public sealed partial class P2PCoordinator : IDisposable
                             ClientStageUpdated?.Invoke(
                                 $"已建立无中心直连信令（{directRes.PeerIp}），正在安全握手...");
                         }
+                        else if (preferDirectFallback && _signaling.State == SignalingConnectionState.Connected)
+                        {
+                            // DirectPeer fallback didn't find peer; continue normal cloud retry cleanly
+                            preferDirectFallback = false;
+                        }
                         else if (round == 1)
                         {
                             if (isExplicitIp)
@@ -944,7 +957,7 @@ public sealed partial class P2PCoordinator : IDisposable
                             if (_signaling.IsUpstreamGatewayError)
                             {
                                 return (false,
-                                    "官方信令服务器暂时异常（HTTP 502/503），且未在 Tailscale / 局域网发现目标直连服务。请确保两端已升级至 next-1.17 并处于同一 Tailscale / 局域网，或稍候等待官方服务器恢复。");
+                                    "官方信令服务器暂时异常（HTTP 429/502/503），且未在 Tailscale / 局域网发现目标直连服务。请确保两端已启动最新版 Osmium（监听 47991 端口）并处于同一 Tailscale / 局域网，或稍候等待官方服务器恢复。");
                             }
 
                             return (false, Tr("Conn_Offline", "Device is offline; please check network connection or server URL"));
@@ -961,6 +974,9 @@ public sealed partial class P2PCoordinator : IDisposable
                         await RefreshSignalingAuthAsync(ct);
                     }
                 }
+
+                preferDirectFallback = false;
+                MarkClientSessionActive();
 
                 int remCd = directSessionToken != null ? 0 : RemainingConnectCooldownMs;
                 if (remCd > 0)
@@ -991,9 +1007,20 @@ public sealed partial class P2PCoordinator : IDisposable
                     return (roundRes.Success, roundRes.Message);
                 }
 
-                int delayMs = Math.Clamp(roundRes.RetryDelayMs, 300, 10000);
+                // If cloud signaling reported target offline or timed out, immediately try Tailscale/LAN
+                // zero-server direct signaling on the next round before waiting on cloud recovery.
+                if (directSessionToken == null && !isExplicitIp &&
+                    (roundRes.Message.Contains("离线", StringComparison.OrdinalIgnoreCase) ||
+                     roundRes.Message.Contains("offline", StringComparison.OrdinalIgnoreCase) ||
+                     roundRes.Message.Contains("超时", StringComparison.OrdinalIgnoreCase) ||
+                     roundRes.Message.Contains("timed out", StringComparison.OrdinalIgnoreCase)))
+                {
+                    preferDirectFallback = true;
+                }
+
+                int delayMs = preferDirectFallback ? 350 : Math.Clamp(roundRes.RetryDelayMs, 300, 10000);
                 int waitSecs = Math.Max(1, (int)Math.Ceiling(delayMs / 1000.0));
-                _log.Info($"Connect round {round} did not succeed ({roundRes.Message}); retrying round {round + 1} in {delayMs}ms");
+                _log.Info($"Connect round {round} did not succeed ({roundRes.Message}); retrying round {round + 1} in {delayMs}ms (directFallback={preferDirectFallback})");
                 if (delayMs >= 1000)
                 {
                     ClientStageUpdated?.Invoke(
@@ -1010,13 +1037,16 @@ public sealed partial class P2PCoordinator : IDisposable
         }
         finally
         {
-            if (!fileTransferOnly)
+            if (countedActiveClient)
             {
-                Interlocked.CompareExchange(ref _activeClientDesktopTargetId, prevDesktopTarget, normalizedTarget);
-            }
-            Interlocked.Decrement(ref _activeClientSessionCount);
+                if (!fileTransferOnly)
+                {
+                    Interlocked.CompareExchange(ref _activeClientDesktopTargetId, prevDesktopTarget, normalizedTarget);
+                }
+                Interlocked.Decrement(ref _activeClientSessionCount);
 
-            RemoteSessionStateChanged?.Invoke();
+                RemoteSessionStateChanged?.Invoke();
+            }
         }
     }
 

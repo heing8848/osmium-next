@@ -100,15 +100,24 @@ public sealed partial class SignalingClient
     private TcpListener? _directTcpListener;
     private UdpClient? _directUdpListener;
     private CancellationTokenSource? _directListenerCts;
+    private int _directListenerRetryScheduled;
 
     private readonly object _directCacheLock = new();
     private string _directEndpointCachePath = string.Empty;
     private Dictionary<string, PersistedDirectEndpointEntry> _directEndpointCache =
         new(StringComparer.OrdinalIgnoreCase);
 
+    private sealed record TailscalePeerInfo(
+        string Ip,
+        string HostName,
+        string DnsLabel,
+        string Os,
+        bool Online,
+        bool Active);
+
     private readonly object _tailscalePeerCacheLock = new();
     private long _tailscalePeerCacheMs;
-    private List<(string Ip, string HostName)> _tailscalePeerCache = [];
+    private List<TailscalePeerInfo> _tailscalePeerCache = [];
 
     public int DirectPeerListenPort { get; set; } = DefaultDirectPeerPort;
     public int ActiveDirectPeerPort { get; private set; }
@@ -119,7 +128,9 @@ public sealed partial class SignalingClient
 
     public bool IsUpstreamGatewayError =>
         !string.IsNullOrWhiteSpace(LastError) &&
-        (LastError.Contains("'502'", StringComparison.Ordinal) ||
+        (LastError.Contains("'429'", StringComparison.Ordinal) ||
+         LastError.Contains("429", StringComparison.Ordinal) ||
+         LastError.Contains("'502'", StringComparison.Ordinal) ||
          LastError.Contains("502", StringComparison.Ordinal) ||
          LastError.Contains("'503'", StringComparison.Ordinal) ||
          LastError.Contains("503", StringComparison.Ordinal) ||
@@ -209,6 +220,7 @@ public sealed partial class SignalingClient
     public void StartDirectPeerListener(bool enableUdpDiscovery = true)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
+        bool scheduleRetry = false;
         lock (_directListenerLock)
         {
             if (_directTcpListener != null) return;
@@ -216,9 +228,21 @@ public sealed partial class SignalingClient
             var cts = new CancellationTokenSource();
             try
             {
-                var tcp = new TcpListener(IPAddress.Any, port);
-                tcp.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-                tcp.Start(16);
+                TcpListener tcp;
+                try
+                {
+                    // Prefer dual-stack IPv6Any so both IPv4 (100.x / LAN) and Tailscale IPv6 (fd7a::) connect.
+                    tcp = TcpListener.Create(port);
+                    tcp.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                    tcp.Start(16);
+                }
+                catch
+                {
+                    tcp = new TcpListener(IPAddress.Any, port);
+                    tcp.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                    tcp.Start(16);
+                }
+
                 _directTcpListener = tcp;
                 _directListenerCts = cts;
                 ActiveDirectPeerPort = ((IPEndPoint)tcp.LocalEndpoint).Port;
@@ -228,8 +252,15 @@ public sealed partial class SignalingClient
             catch (SocketException ex)
             {
                 cts.Dispose();
-                _log.Info($"DirectPeerSignaling: TCP {port} unavailable ({ex.SocketErrorCode}); direct host listener skipped");
-                return;
+                _log.Warn($"DirectPeerSignaling: TCP {port} unavailable ({ex.SocketErrorCode}); will retry in background");
+                if (ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
+                {
+                    scheduleRetry = true;
+                }
+                else
+                {
+                    return;
+                }
             }
             catch (Exception ex)
             {
@@ -238,7 +269,7 @@ public sealed partial class SignalingClient
                 return;
             }
 
-            if (enableUdpDiscovery)
+            if (!scheduleRetry && enableUdpDiscovery)
             {
                 try
                 {
@@ -253,6 +284,33 @@ public sealed partial class SignalingClient
                     _log.Info($"DirectPeerSignaling: UDP {ActiveDirectPeerPort} LAN discovery skipped ({ex.Message})");
                 }
             }
+        }
+
+        if (scheduleRetry && Interlocked.CompareExchange(ref _directListenerRetryScheduled, 1, 0) == 0)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    for (int attempt = 1; attempt <= 15 && Volatile.Read(ref _disposed) == 0; attempt++)
+                    {
+                        await Task.Delay(1000);
+                        lock (_directListenerLock)
+                        {
+                            if (_directTcpListener != null) return;
+                        }
+                        StartDirectPeerListener(enableUdpDiscovery);
+                        lock (_directListenerLock)
+                        {
+                            if (_directTcpListener != null) return;
+                        }
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _directListenerRetryScheduled, 0);
+                }
+            });
         }
     }
 
@@ -618,6 +676,10 @@ public sealed partial class SignalingClient
             if (seen.Add(key)) targets.Add((ip, port));
         }
 
+        int cachedCount = 0;
+        int lanCount = 0;
+        int tsCount = 0;
+
         if (isExplicitIp)
         {
             AddTarget(explicitIp, parsedPort ?? defaultPort);
@@ -628,6 +690,7 @@ public sealed partial class SignalingClient
             foreach (string cachedIp in GetCachedDirectPeerIps(normalizedTarget))
             {
                 AddTarget(cachedIp, defaultPort);
+                cachedCount++;
             }
 
             // 2. Live Tailscale peers + LAN UDP broadcast discovery in parallel
@@ -637,36 +700,69 @@ public sealed partial class SignalingClient
 
             if (lanTask.IsCompletedSuccessfully)
             {
-                foreach (var (ip, port) in lanTask.Result) AddTarget(ip, port);
+                foreach (var (ip, port) in lanTask.Result)
+                {
+                    AddTarget(ip, port);
+                    lanCount++;
+                }
             }
 
             if (tsTask.IsCompletedSuccessfully)
             {
-                foreach (var (ip, _) in tsTask.Result) AddTarget(ip, defaultPort);
+                foreach (var peer in tsTask.Result)
+                {
+                    AddTarget(peer.Ip, defaultPort);
+                    tsCount++;
+                }
             }
         }
 
+        IPAddress? localTsIp = GetLocalTailscaleIpv4();
         if (targets.Count == 0)
         {
+            _log.Info(
+                $"DirectPeerSignaling(Client): 0 direct candidates for '{targetDeviceIdOrIp}' (cached={cachedCount}, lan={lanCount}, ts={tsCount}, localTsIp={localTsIp?.ToString() ?? "none"})");
             return new DirectPeerConnectResult(false);
         }
 
-        _log.Info($"DirectPeerSignaling(Client): probing {targets.Count} direct peer candidate(s) for '{targetDeviceIdOrIp}'");
+        _log.Info(
+            $"DirectPeerSignaling(Client): probing {targets.Count} direct peer candidate(s) for '{targetDeviceIdOrIp}' (cached={cachedCount}, lan={lanCount}, ts={tsCount}, localTsIp={localTsIp?.ToString() ?? "none"})");
 
         using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        raceCts.CancelAfter(TimeSpan.FromMilliseconds(2800));
-        using var sem = new SemaphoreSlim(16, 16);
+        raceCts.CancelAfter(TimeSpan.FromMilliseconds(5500));
+        using var sem = new SemaphoreSlim(24, 24);
 
-        var probeTasks = targets.Take(24).Select(async t =>
+        var probeTasks = targets.Take(32).Select(async t =>
         {
             await sem.WaitAsync(raceCts.Token);
             TcpClient? tcp = null;
             try
             {
-                tcp = new TcpClient();
+                // When dialing a Tailscale 100.64.0.0/10 peer while Clash/Mihomo/sing-box TUN
+                // strict-route is active, bind outbound TCP directly to the local Tailscale IPv4
+                // interface so the proxy TUN cannot hijack mesh packets.
+                if (localTsIp != null &&
+                    IPAddress.TryParse(t.Ip, out var targetAddr) &&
+                    targetAddr.AddressFamily == AddressFamily.InterNetwork &&
+                    IsTailscaleIpv4Address(targetAddr))
+                {
+                    try
+                    {
+                        tcp = new TcpClient(new IPEndPoint(localTsIp, 0));
+                    }
+                    catch
+                    {
+                        tcp = new TcpClient();
+                    }
+                }
+                else
+                {
+                    tcp = new TcpClient();
+                }
+
                 tcp.NoDelay = true;
                 using var perHostCts = CancellationTokenSource.CreateLinkedTokenSource(raceCts.Token);
-                perHostCts.CancelAfter(TimeSpan.FromMilliseconds(1600));
+                perHostCts.CancelAfter(TimeSpan.FromMilliseconds(4000));
                 await tcp.ConnectAsync(t.Ip, t.Port, perHostCts.Token);
 
                 var stream = tcp.GetStream();
@@ -769,6 +865,8 @@ public sealed partial class SignalingClient
 
         if (!winner.HasValue)
         {
+            _log.Warn(
+                $"DirectPeerSignaling(Client): none of {targets.Count} candidate(s) matched '{targetDeviceIdOrIp}' (first={targets[0].Ip}:{targets[0].Port})");
             return new DirectPeerConnectResult(false);
         }
 
@@ -1197,9 +1295,64 @@ public sealed partial class SignalingClient
         }
     }
 
-    private List<(string Ip, string HostName)> QueryOnlineTailscalePeers(string? peerDisplayNameHint)
+    private static string ResolveTailscaleExecutable()
     {
-        List<(string Ip, string HostName)> snapshot;
+        string[] candidates =
+        [
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Tailscale", "tailscale.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Tailscale", "tailscale.exe")
+        ];
+        foreach (string path in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                return path;
+            }
+        }
+
+        return "tailscale";
+    }
+
+    private static IPAddress? GetLocalTailscaleIpv4()
+    {
+        try
+        {
+            IPAddress? fallbackCgnat = null;
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up ||
+                    nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+
+                string label = $"{nic.Name} {nic.Description}".ToLowerInvariant();
+                bool isTs = label.Contains("tailscale", StringComparison.Ordinal);
+                bool isProxy = !isTs && (label.Contains("clash", StringComparison.Ordinal) ||
+                                         label.Contains("mihomo", StringComparison.Ordinal) ||
+                                         label.Contains("sing-box", StringComparison.Ordinal) ||
+                                         label.Contains("v2ray", StringComparison.Ordinal) ||
+                                         label.Contains("flclash", StringComparison.Ordinal));
+                if (isProxy) continue;
+
+                foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    if (!IsTailscaleIpv4Address(ua.Address)) continue;
+                    if (isTs) return ua.Address;
+                    fallbackCgnat ??= ua.Address;
+                }
+            }
+
+            return fallbackCgnat;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private List<TailscalePeerInfo> QueryOnlineTailscalePeers(string? peerDisplayNameHint)
+    {
+        List<TailscalePeerInfo> snapshot;
         lock (_tailscalePeerCacheLock)
         {
             if (Environment.TickCount64 - _tailscalePeerCacheMs < 12000 && _tailscalePeerCache.Count > 0)
@@ -1209,13 +1362,14 @@ public sealed partial class SignalingClient
             }
         }
 
-        var found = new List<(string Ip, string HostName)>();
+        var found = new List<TailscalePeerInfo>();
         try
         {
+            string tsExe = ResolveTailscaleExecutable();
             using var proc = new Process();
             proc.StartInfo = new ProcessStartInfo
             {
-                FileName = "tailscale",
+                FileName = tsExe,
                 Arguments = "status --json",
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -1224,22 +1378,40 @@ public sealed partial class SignalingClient
             };
             if (proc.Start())
             {
-                var readTask = proc.StandardOutput.ReadToEndAsync();
-                if (proc.WaitForExit(1500) && proc.ExitCode == 0 && readTask.Wait(300))
+                var readOutTask = proc.StandardOutput.ReadToEndAsync();
+                var readErrTask = proc.StandardError.ReadToEndAsync();
+                if (proc.WaitForExit(4000) && proc.ExitCode == 0 && readOutTask.Wait(500))
                 {
-                    using var doc = JsonDocument.Parse(readTask.Result);
+                    using var doc = JsonDocument.Parse(readOutTask.Result);
                     if (doc.RootElement.TryGetProperty("Peer", out var peersEl) &&
                         peersEl.ValueKind == JsonValueKind.Object)
                     {
                         foreach (var prop in peersEl.EnumerateObject())
                         {
                             var p = prop.Value;
-                            bool online = p.TryGetProperty("Online", out var onEl) && onEl.ValueKind == JsonValueKind.True;
-                            if (!online) continue;
-
                             string hostName = p.TryGetProperty("HostName", out var hnEl) && hnEl.ValueKind == JsonValueKind.String
                                 ? hnEl.GetString() ?? string.Empty
                                 : string.Empty;
+                            if (hostName.Equals("funnel-ingress-node", StringComparison.OrdinalIgnoreCase)) continue;
+
+                            string dnsName = p.TryGetProperty("DNSName", out var dnsEl) && dnsEl.ValueKind == JsonValueKind.String
+                                ? dnsEl.GetString() ?? string.Empty
+                                : string.Empty;
+                            string dnsLabel = dnsName.Split('.', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+                            string os = p.TryGetProperty("OS", out var osEl) && osEl.ValueKind == JsonValueKind.String
+                                ? osEl.GetString() ?? string.Empty
+                                : string.Empty;
+                            bool online = p.TryGetProperty("Online", out var onEl) && onEl.ValueKind == JsonValueKind.True;
+                            bool active = p.TryGetProperty("Active", out var actEl) && actEl.ValueKind == JsonValueKind.True;
+
+                            // Skip offline cloud Linux servers, but keep offline desktop/mobile peers
+                            // at lower priority in case Tailscale's control-plane Online flag lags.
+                            bool isPersonalDeviceOs = os.Equals("windows", StringComparison.OrdinalIgnoreCase) ||
+                                                      os.Equals("macos", StringComparison.OrdinalIgnoreCase) ||
+                                                      os.Equals("android", StringComparison.OrdinalIgnoreCase) ||
+                                                      os.Equals("ios", StringComparison.OrdinalIgnoreCase);
+                            if (!online && !isPersonalDeviceOs) continue;
+
                             if (p.TryGetProperty("TailscaleIPs", out var ipsEl) && ipsEl.ValueKind == JsonValueKind.Array)
                             {
                                 foreach (var ipEl in ipsEl.EnumerateArray())
@@ -1248,7 +1420,7 @@ public sealed partial class SignalingClient
                                     if (!string.IsNullOrWhiteSpace(ip) && IPAddress.TryParse(ip, out var parsed) &&
                                         parsed.AddressFamily == AddressFamily.InterNetwork)
                                     {
-                                        found.Add((ip, hostName));
+                                        found.Add(new TailscalePeerInfo(ip, hostName, dnsLabel, os, online, active));
                                         break;
                                     }
                                 }
@@ -1259,11 +1431,13 @@ public sealed partial class SignalingClient
                 else
                 {
                     try { proc.Kill(); } catch { }
+                    _ = readErrTask;
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
+            _log.Info($"DirectPeerSignaling: tailscale CLI discovery unavailable ({ex.Message})");
         }
 
         lock (_tailscalePeerCacheLock)
@@ -1275,21 +1449,43 @@ public sealed partial class SignalingClient
         return SortTailscalePeers(found, peerDisplayNameHint);
     }
 
-    private static List<(string Ip, string HostName)> SortTailscalePeers(
-        List<(string Ip, string HostName)> peers,
+    private static List<TailscalePeerInfo> SortTailscalePeers(
+        List<TailscalePeerInfo> peers,
         string? hint)
     {
-        if (string.IsNullOrWhiteSpace(hint) || peers.Count <= 1) return peers;
-        string cleanHint = hint.Trim().ToLowerInvariant();
-        string[] tokens = cleanHint.Split(['-', '_', ' ', '.'], StringSplitOptions.RemoveEmptyEntries);
+        if (peers.Count <= 1) return peers;
+        string cleanHint = (hint ?? string.Empty).Trim().ToLowerInvariant();
+        string[] tokens = string.IsNullOrEmpty(cleanHint)
+            ? []
+            : cleanHint.Split(['-', '_', ' ', '.'], StringSplitOptions.RemoveEmptyEntries);
         return peers
             .OrderByDescending(p =>
             {
-                string h = p.HostName.ToLowerInvariant();
-                if (h == cleanHint) return 100;
-                if (h.Contains(cleanHint, StringComparison.Ordinal) || cleanHint.Contains(h, StringComparison.Ordinal))
-                    return 60;
-                return tokens.Count(t => t.Length >= 3 && h.Contains(t, StringComparison.Ordinal)) * 20;
+                int score = 0;
+                if (p.Online) score += 45;
+                if (p.Active) score += 15;
+                if (p.Os.Equals("windows", StringComparison.OrdinalIgnoreCase)) score += 30;
+                else if (p.Os.Equals("macos", StringComparison.OrdinalIgnoreCase) ||
+                         p.Os.Equals("android", StringComparison.OrdinalIgnoreCase)) score += 20;
+
+                if (!string.IsNullOrEmpty(cleanHint))
+                {
+                    string h = p.HostName.ToLowerInvariant();
+                    string d = p.DnsLabel.ToLowerInvariant();
+                    if (h == cleanHint || d == cleanHint) score += 120;
+                    else if ((!string.IsNullOrEmpty(h) && (h.Contains(cleanHint, StringComparison.Ordinal) || cleanHint.Contains(h, StringComparison.Ordinal))) ||
+                             (!string.IsNullOrEmpty(d) && (d.Contains(cleanHint, StringComparison.Ordinal) || cleanHint.Contains(d, StringComparison.Ordinal))))
+                    {
+                        score += 80;
+                    }
+                    else
+                    {
+                        int tokHits = tokens.Count(t => t.Length >= 3 &&
+                            (h.Contains(t, StringComparison.Ordinal) || d.Contains(t, StringComparison.Ordinal)));
+                        score += tokHits * 25;
+                    }
+                }
+                return score;
             })
             .ToList();
     }

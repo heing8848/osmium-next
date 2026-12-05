@@ -1519,9 +1519,34 @@ public sealed partial class SignalingClient : IDisposable
                                   Volatile.Read(ref _consecutiveFailures) < OfflineFailureThreshold;
             if (!immediateRetry)
             {
-                TimeSpan delay = Volatile.Read(ref _consecutiveFailures) < OfflineFailureThreshold
-                    ? HeartbeatRetryDelay
-                    : ReconnectDelay;
+                int failCount = Volatile.Read(ref _consecutiveFailures);
+                TimeSpan delay;
+                bool isRateLimited = !string.IsNullOrWhiteSpace(LastError) &&
+                                     LastError.Contains("429", StringComparison.Ordinal);
+                if (isRateLimited)
+                {
+                    int rlSec = Math.Min(30, 8 + Math.Min(failCount, 8) * 3);
+                    delay = TimeSpan.FromMilliseconds(rlSec * 1000 + Random.Shared.Next(0, 2000));
+                }
+                else if (failCount < OfflineFailureThreshold)
+                {
+                    delay = HeartbeatRetryDelay;
+                }
+                else
+                {
+                    int step = Math.Min(failCount - OfflineFailureThreshold, 5);
+                    int baseMs = step switch
+                    {
+                        0 => 2500,
+                        1 => 4500,
+                        2 => 7500,
+                        3 => 12000,
+                        4 => 16000,
+                        _ => 20000
+                    };
+                    delay = TimeSpan.FromMilliseconds(baseMs + Random.Shared.Next(0, 1200));
+                }
+
                 try
                 {
                     await DelayWithWakeAsync(delay, isHeartbeatWait: false, ct);

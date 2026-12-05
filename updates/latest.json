@@ -1,15 +1,15 @@
 {
-  "version": "next-2.1",
-  "buildNumber": 30,
+  "version": "next-2.2",
+  "buildNumber": 31,
   "releasedAt": "2026-12-05",
-  "notes": "Osmium next-2.1 手机触控游戏全兼容 + 硬件绝对鼠标 + 触控板点按拖拽重构（Windows & Android 双端推荐升级）：\n1. 宿主机 USB/IP 虚拟 HID 鼠标升级为「相对 + 绝对双集合硬件 HID」（1-1 Col01 + Col02）：\n   - 对标 UU 远程双集合设计，主屏（含超级虚拟主屏）绝对坐标定位与所有默认桌面点击/滚轮无条件优先走内核真硬件 USB/IP HID 通道，彻底消除 LLMHF_INJECTED 注入标志，解决各类 PC 游戏大厅/战斗/反作弊界面点不动的问题；\n   - 按钮按下前内置 6ms 跨集合防竞态校验，确保绝对移动完全落地再触发按键；点击前补发坐标改走 KCP 有序可靠通道，杜绝丢包点偏。\n2. 宿主机智能锁视角误判修复：\n   - 移除 D3D 独占全屏（QUNS_RUNNING_D3D_FULL_SCREEN）与全窗口 ClipCursor 对可见光标游戏（菜单/MOBA/卡牌/回合制/策略/双屏窗口化）的误锁，避免手机屏幕触控被误劫持进 360° 视角。\n3. Android「屏幕触控」默认升级为「硬件鼠标直触」（原生 Windows 触屏改为可选开关）：\n   - 默认直接发送硬件绝对鼠标 + 14ms 自动悬浮预热 + 零等待左键直接滑屏拖拽 + 原地按住持续按住左键 + 双指点右键，彻底解决 Windows 原生 PT_TOUCH 触屏在 PC 游戏里点不到、拖不动、弹触摸圆环与 80ms 延迟的问题；\n   - 双击吸附半径由 32dp 收紧至 14dp，相邻游戏技能/卡牌/道具格连点不再误吸回上一格；控制面板与设置页保留「Windows 原生触屏」可选开关供白板/手写场景使用。\n4. Android「鼠标指针」模式新增经典「点一下再按住拉动」拖拽（对标 QQ 远程 & 笔记本触控板）：\n   - 支持「轻点一下立刻再按住拖动」（防标题栏/文件误双击）与「轻点后长按 180ms 抓取拖动」，同时优化单指长按拖动容错并实时高亮虚拟光标拖拽状态；\n   - 修复连点延迟抬起定时器与新拖拽按下冲突导致拖拽被提前松开的问题。",
+  "notes": "Osmium next-2.2 自动更新自杀修复 + 被控页防崩溃 + Tailscale 无中心直连全面加固（Windows & Android 强烈推荐升级）：\n1. 修复 Windows 一键自动更新「关闭后无下文 / 不安装也不自动重启」根因：\n   - 彻底移除安装包 setup.iss 中 `taskkill /F /IM Osmium.exe /T` 的 `/T` 进程树参数（此前 `/T` 会将由 Osmium.exe 启动的安装包自身作为子进程一并强杀，导致更新直接中断）；\n   - 主程序拉起安装程序并确认运行后主动优雅释放句柄与单实例锁，安装包轮询确保残留进程退净后静默覆盖并自动通过 `--post-update` 重新拉起新版 Osmium，同时自动刷新 47991 直连防火墙规则。\n2. 修复信令离线/502 时进入被控设备页直接崩溃/卡死（`COMException: Cannot find a resource with the given key: OsmiumBadgeWarnBg`）：\n   - 在 `OsmiumDesignSystem.xaml` 浅色/深色/默认三套主题补齐 `OsmiumBadgeWarnBg` / `OsmiumBadgeWarnFg`，并将 `PeerDevicePage` 与 `RemoteHomePage` 全部资源索引改为安全的 `TryGetValue`；\n   - 修复被控页事件重复订阅；首页设备墙连接新增防重入保护与可取消进度弹窗，且不再在连接预探测失败阶段误将本机标记为「正在控制其他设备，已暂停接受远控」。\n3. Tailscale / 局域网无中心直连与防限流全面加固（Windows + Android）：\n   - Windows Tailscale 探测支持自动定位 `C:\\Program Files\\Tailscale\\tailscale.exe`（不再仅依赖 PATH）、修复 stderr 阻塞、放宽冷 DERP 唤醒超时至 4s/5.5s，并按主机名/DNSName/桌面系统优先级排序；\n   - 探测 Tailscale `100.64.0.0/10` 对端 TCP 47991 时自动绑定本机 Tailscale IPv4 源地址，绕过 Clash / FlClash / Mihomo / sing-box TUN 严格路由劫持；\n   - 主机端 47991 监听改为双栈（IPv4+IPv6）且端口短暂占用时自动后台重试 15 秒；云端信令提示目标离线或超时时，Windows 与 Android 均自动切入 Tailscale/局域网直连兜底；\n   - 修复信令断线每 1.5s 死循环重连触发 429 限流风暴的问题，加入指数退避与 429 冷却（网络切换时仍毫秒级唤醒）；Android 直连探测改为多目标并行竞速。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.1/Osmium-next-2.1-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.1/Osmium-next-2.1-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.2/Osmium-next-2.2-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.2/Osmium-next-2.2-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 30,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.1/Osmium-next-2.1-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.1/Osmium-next-2.1-Android.apk"
+    "versionCode": 31,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.2/Osmium-next-2.2-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.2/Osmium-next-2.2-Android.apk"
   }
 }

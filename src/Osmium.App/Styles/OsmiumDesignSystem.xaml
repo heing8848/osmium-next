@@ -26,6 +26,8 @@
             <SolidColorBrush x:Key="OsmiumBadgeNeutralFg" Color="#5E6775" />
             <SolidColorBrush x:Key="OsmiumBadgeDangerBg" Color="#FEEBEC" />
             <SolidColorBrush x:Key="OsmiumBadgeDangerFg" Color="#C42B1C" />
+            <SolidColorBrush x:Key="OsmiumBadgeWarnBg" Color="#FEF3C7" />
+            <SolidColorBrush x:Key="OsmiumBadgeWarnFg" Color="#B45309" />
 
             <SolidColorBrush x:Key="OsmiumDockHoverBrush" Color="#0C000000" />
             <SolidColorBrush x:Key="OsmiumDockPressedBrush" Color="#16000000" />
@@ -53,6 +55,8 @@
             <SolidColorBrush x:Key="OsmiumBadgeNeutralFg" Color="#A3AAB5" />
             <SolidColorBrush x:Key="OsmiumBadgeDangerBg" Color="#471D20" />
             <SolidColorBrush x:Key="OsmiumBadgeDangerFg" Color="#FF9090" />
+            <SolidColorBrush x:Key="OsmiumBadgeWarnBg" Color="#422F12" />
+            <SolidColorBrush x:Key="OsmiumBadgeWarnFg" Color="#FCD34D" />
 
             <SolidColorBrush x:Key="OsmiumDockHoverBrush" Color="#14FFFFFF" />
             <SolidColorBrush x:Key="OsmiumDockPressedBrush" Color="#22FFFFFF" />
@@ -80,6 +84,8 @@
             <SolidColorBrush x:Key="OsmiumBadgeNeutralFg" Color="#5E6775" />
             <SolidColorBrush x:Key="OsmiumBadgeDangerBg" Color="#FEEBEC" />
             <SolidColorBrush x:Key="OsmiumBadgeDangerFg" Color="#C42B1C" />
+            <SolidColorBrush x:Key="OsmiumBadgeWarnBg" Color="#FEF3C7" />
+            <SolidColorBrush x:Key="OsmiumBadgeWarnFg" Color="#B45309" />
 
             <SolidColorBrush x:Key="OsmiumDockHoverBrush" Color="#0C000000" />
             <SolidColorBrush x:Key="OsmiumDockPressedBrush" Color="#16000000" />

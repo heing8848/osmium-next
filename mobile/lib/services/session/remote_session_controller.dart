@@ -587,19 +587,26 @@ class RemoteSessionController extends ChangeNotifier {
     var curLtoken = ltoken;
     var curCaptchaRetried = captchaRetried;
     var curAuthRetried = authRetried;
+    var preferDirectFallback = false;
 
     for (var round = 1; !aborted(); round++) {
       Uint8List? directToken;
-      final ready = await signaling.ensureConnectedAndResponsive(
-        timeout: const Duration(seconds: 3),
-      );
+      final ready = preferDirectFallback
+          ? false
+          : await signaling.ensureConnectedAndResponsive(
+              timeout: const Duration(seconds: 3),
+            );
       if (aborted()) return;
-      if (!ready || signaling.state != SignalingConnectionState.connected) {
+      if (!ready ||
+          preferDirectFallback ||
+          signaling.state != SignalingConnectionState.connected) {
         _setPhase(
           SessionPhase.requesting,
-          signaling.isUpstreamGatewayError
-              ? '官方信令服务器暂时异常（502），正在探测局域网/Tailscale无中心直连…'
-              : '信令暂未就绪，正在探测局域网/Tailscale无中心直连…',
+          preferDirectFallback
+              ? '云端提示目标离线或超时，正在探测局域网/Tailscale无中心直连…'
+              : (signaling.isUpstreamGatewayError
+                  ? '官方信令服务器暂时异常（429/502），正在探测局域网/Tailscale无中心直连…'
+                  : '信令暂未就绪，正在探测局域网/Tailscale无中心直连…'),
         );
         final rng = Random.secure();
         final probeToken = Uint8List.fromList(
@@ -619,15 +626,20 @@ class RemoteSessionController extends ChangeNotifier {
         }
         if (directRes.success) {
           directToken = probeToken;
+          preferDirectFallback = false;
           _setPhase(
             SessionPhase.requesting,
             '已通过无中心直连联络主机（${directRes.peerIp}），正在握手…',
           );
+        } else if (preferDirectFallback &&
+            signaling.state == SignalingConnectionState.connected) {
+          preferDirectFallback = false;
         } else {
+          preferDirectFallback = false;
           _setPhase(
             SessionPhase.requesting,
             signaling.isUpstreamGatewayError
-                ? '官方信令服务器暂时异常（502），未发现直连服务，正在重试（第$round轮）…'
+                ? '官方信令服务器暂时异常（429/502），未发现直连服务，正在重试（第$round轮）…'
                 : '信令暂未就绪，正在重试连接（第$round轮）…',
           );
           for (var w = 0; w < 10 && !aborted(); w++) {
@@ -709,7 +721,17 @@ class RemoteSessionController extends ChangeNotifier {
 
       await _cleanupFailedRound();
       if (aborted()) return;
-      final delayMs = outcome.retryDelayMs.clamp(500, 10000);
+      final lowerMsg = outcome.message.toLowerCase();
+      if (directToken == null &&
+          (lowerMsg.contains('离线') ||
+              lowerMsg.contains('offline') ||
+              lowerMsg.contains('超时') ||
+              lowerMsg.contains('timeout'))) {
+        preferDirectFallback = true;
+      }
+      final delayMs = preferDirectFallback
+          ? 350
+          : outcome.retryDelayMs.clamp(500, 10000);
       final secs = (delayMs / 1000).ceil().clamp(1, 10);
       _setPhase(
         SessionPhase.requesting,

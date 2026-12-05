@@ -1,6 +1,6 @@
 ﻿#define AppName       "Osmium"
-#define AppVersion    "next-2.1"
-#define AppVersionNum "1.3.0.30"
+#define AppVersion    "next-2.2"
+#define AppVersionNum "1.3.0.31"
 #define AppPublisher  "Osmium"
 #define AppExe        "Osmium.exe"
 #define AppId         "{{D84B93F2-6C1E-4A95-8B27-5E3C1094F6A2}"
@@ -123,12 +123,24 @@ Root: HKCU; Subkey: "Software\Classes\Directory\shell\OsmiumSend\command"; \
 [Run]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Remote Desktop"""; Flags: runhidden waituntilterminated
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Osmium Remote Desktop"" dir=in action=allow program=""{app}\{#AppExe}"" enable=yes profile=any"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Direct P2P (UDP)"""; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Osmium Direct P2P (UDP)"" dir=in action=allow program=""{app}\{#AppExe}"" protocol=UDP enable=yes profile=any"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Direct P2P (TCP)"""; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Osmium Direct P2P (TCP)"" dir=in action=allow program=""{app}\{#AppExe}"" protocol=TCP enable=yes profile=any"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Direct Signaling (TCP 47991)"""; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Osmium Direct Signaling (TCP 47991)"" dir=in action=allow program=""{app}\{#AppExe}"" protocol=TCP localport=47991 enable=yes profile=any"; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Direct Discovery (UDP 47991)"""; Flags: runhidden waituntilterminated
+Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Osmium Direct Discovery (UDP 47991)"" dir=in action=allow program=""{app}\{#AppExe}"" protocol=UDP localport=47991 enable=yes profile=any"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExe}"; Parameters: "--install-service"; StatusMsg: "{cm:InstallingService}"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExe}"; Parameters: "--install-drivers"; StatusMsg: "{cm:InstallingDrivers}"; Flags: runhidden waituntilterminated; Tasks: installdrivers
-Filename: "{app}\{#AppExe}"; Description: "立即启动{#AppName}"; Flags: nowait runasoriginaluser
+Filename: "{app}\{#AppExe}"; Parameters: "--post-update"; Description: "立即启动{#AppName}"; Flags: nowait runasoriginaluser skipifdoesntexist
 
 [UninstallRun]
 Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Remote Desktop"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveOsmiumFirewallRule"
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Direct P2P (UDP)"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveOsmiumFirewallUdp"
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Direct P2P (TCP)"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveOsmiumFirewallTcp"
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Direct Signaling (TCP 47991)"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveOsmiumFirewallDirectTcp"
+Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""Osmium Direct Discovery (UDP 47991)"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveOsmiumFirewallDirectUdp"
 Filename: "{app}\{#AppExe}"; Parameters: "--restore-wol"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "RestoreOsmiumWol"
 Filename: "{app}\{#AppExe}"; Parameters: "--disable-boot-service"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "DisableOsmiumBootService"
 Filename: "{app}\{#AppExe}"; Parameters: "--uninstall-service"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "UninstallOsmiumService"
@@ -171,6 +183,7 @@ procedure ForceStopRunningOsmium;
 var
   ResultCode: Integer;
   StoppedAny: Boolean;
+  Attempt: Integer;
 begin
   if GProcessesStopped then
     Exit;
@@ -180,19 +193,35 @@ begin
   // Preserve user settings, autostart, WOL, boot service, and drivers during in-place upgrades:
   // stop OsmiumSvc and close running Osmium.exe silently without prompting the user, so remote
   // desktop updates never hang on a "Close Applications?" dialog or strand the remote host.
+  //
+  // CRITICAL: NEVER pass /T (kill process tree) to taskkill for Osmium.exe! When auto-updating
+  // from inside Osmium.exe, this installer process IS a child of Osmium.exe, so /T would kill
+  // the running installer itself mid-InitializeSetup and leave Osmium closed with no update.
   if Exec(ExpandConstant('{sys}\sc.exe'), 'stop OsmiumSvc', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
   begin
     if ResultCode = 0 then
       StoppedAny := True;
   end;
 
-  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe} /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  // Give Osmium.exe a brief moment to complete graceful self-exit when launched by the in-app updater.
+  Sleep(450);
+
+  // Terminate any remaining Osmium.exe processes (without /T) and wait until all file handles close.
+  for Attempt := 1 to 8 do
   begin
-    if ResultCode = 0 then
-      StoppedAny := True;
+    if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    begin
+      if ResultCode = 128 then
+        Break; // 128 = process not found; all Osmium.exe instances are gone
+      if ResultCode = 0 then
+        StoppedAny := True;
+    end
+    else
+      Break;
+    Sleep(400);
   end;
 
-  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM OsmiumSvc.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM OsmiumSvc.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
   begin
     if ResultCode = 0 then
       StoppedAny := True;

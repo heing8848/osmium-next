@@ -375,14 +375,14 @@ public sealed class NetworkAutoConfigService : IDisposable
         return File.Exists(fallback) ? fallback : string.Empty;
     }
 
-    private bool CheckFirewallRulesExist()
+    private bool CheckFirewallRuleMatchesCurrentExe(string ruleName, string exePath)
     {
         try
         {
             var psi = new ProcessStartInfo
             {
                 FileName = "netsh",
-                Arguments = $"advfirewall firewall show rule name=\"{FirewallRuleUdp}\"",
+                Arguments = $"advfirewall firewall show rule name=\"{ruleName}\" verbose",
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -393,12 +393,21 @@ public sealed class NetworkAutoConfigService : IDisposable
             string output = proc.StandardOutput.ReadToEnd();
             proc.WaitForExit(3000);
             if (proc.ExitCode != 0) return false;
-            return output.Contains(FirewallRuleUdp, StringComparison.OrdinalIgnoreCase);
+            if (!output.Contains(ruleName, StringComparison.OrdinalIgnoreCase)) return false;
+            return string.IsNullOrEmpty(exePath) ||
+                   output.Contains(exePath, StringComparison.OrdinalIgnoreCase);
         }
         catch
         {
             return false;
         }
+    }
+
+    private bool CheckFirewallRulesExist()
+    {
+        string exePath = ResolveMainExePath();
+        return CheckFirewallRuleMatchesCurrentExe(FirewallRuleUdp, exePath) &&
+               CheckFirewallRuleMatchesCurrentExe(FirewallRuleTcp, exePath);
     }
 
     private bool TryAddFirewallRulesDirect()

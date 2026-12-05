@@ -23,6 +23,7 @@ public sealed partial class RemoteHomePage : Page
     private CancellationTokenSource? _wallPreviewCts;
     private int _lastWallRenderedColumns = -1;
     private bool _homeOptimizeBusy;
+    private bool _isWallConnecting;
 
     private void UpdateHomeReadinessBar(NetworkReadinessSnapshot snap)
     {
@@ -245,6 +246,10 @@ public sealed partial class RemoteHomePage : Page
         vignette.GradientStops.Add(new GradientStop { Color = Color.FromArgb(20, 0, 0, 0), Offset = 0.45 });
         vignette.GradientStops.Add(new GradientStop { Color = Color.FromArgb(190, 0, 0, 0), Offset = 1.0 });
 
+        bool sigOffline = App.Engine.Signaling.State != SignalingConnectionState.Connected;
+        bool canCardConnect = dev.AllowRemote && (dev.IsOnline || sigOffline);
+        bool canCardFiles = dev.IsOnline || (sigOffline && dev.AllowRemote);
+
         var clickBtn = new Button
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -255,7 +260,7 @@ public sealed partial class RemoteHomePage : Page
             BorderThickness = new Thickness(0),
             Padding = new Thickness(12, 8, 12, 10),
             CornerRadius = new CornerRadius(11, 11, 0, 0),
-            IsEnabled = dev.IsOnline && dev.AllowRemote
+            IsEnabled = canCardConnect
         };
         var titleStack = new StackPanel { Spacing = 2 };
         titleStack.Children.Add(new TextBlock
@@ -454,12 +459,12 @@ public sealed partial class RemoteHomePage : Page
         }
 
         int colIdx = 0;
-        var btnConnect = MakeMiniAction("\uE7F4", "控屏", dev.IsOnline && dev.AllowRemote,
+        var btnConnect = MakeMiniAction("\uE7F4", sigOffline ? "直连" : "控屏", canCardConnect,
             (_, _) => _ = ConnectWallDeviceAsync(normId, fileTransferOnly: false));
         Grid.SetColumn(btnConnect, colIdx++);
         actionGrid.Children.Add(btnConnect);
 
-        var btnFiles = MakeMiniAction("\uE8B7", "传文件", dev.IsOnline,
+        var btnFiles = MakeMiniAction("\uE8B7", "传文件", canCardFiles,
             (_, _) =>
             {
                 if (App.CurrentApp?.TryOpenFileTransferForActiveSession(normId) == true) return;
@@ -659,30 +664,164 @@ public sealed partial class RemoteHomePage : Page
 
     private async Task ConnectWallDeviceAsync(string targetDeviceId, bool fileTransferOnly)
     {
-        if (App.Engine.Coordinator.IsHostStreaming || App.Engine.Coordinator.RemainingConnectCooldownMs > 0) return;
+        if (_isWallConnecting || App.Engine.Coordinator.IsHostStreaming || App.Engine.Coordinator.RemainingConnectCooldownMs > 0)
+            return;
+
+        _isWallConnecting = true;
+        using var cts = new CancellationTokenSource();
+        Action<string>? stageHandler = null;
+        Action? streamStartedHandler = null;
         try
         {
-            var (ok, msg) = await App.Engine.Coordinator.ConnectToSameAccountDeviceAsync(
+            var connectTask = App.Engine.Coordinator.ConnectToSameAccountDeviceAsync(
                 targetDeviceId,
                 viewOnly: false,
-                ct: CancellationToken.None,
+                ct: cts.Token,
                 fileTransferOnly: fileTransferOnly);
-            if (!ok && !string.IsNullOrWhiteSpace(msg) && XamlRoot != null)
+
+            if (connectTask.IsCompleted)
             {
-                var dlg = new ContentDialog
+                var (okImm, msgImm) = await connectTask;
+                if (!okImm && !string.IsNullOrWhiteSpace(msgImm) && XamlRoot != null)
                 {
-                    XamlRoot = XamlRoot,
-                    RequestedTheme = ActualTheme,
-                    Title = "连接提示",
-                    Content = msg,
-                    CloseButtonText = "确定"
-                };
-                await dlg.ShowAsync();
+                    await ShowWallErrorDialogAsync(msgImm);
+                }
+                return;
+            }
+
+            if (XamlRoot == null)
+            {
+                await connectTask;
+                return;
+            }
+
+            var progressRing = new ProgressRing
+                { IsActive = true, Width = 22, Height = 22, VerticalAlignment = VerticalAlignment.Center };
+            var stageText = new TextBlock
+            {
+                Text = "正在连接设备...",
+                FontSize = 13,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var statusRow = new Grid { ColumnSpacing = 12, MinWidth = 300, MaxWidth = 420 };
+            statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Grid.SetColumn(progressRing, 0);
+            Grid.SetColumn(stageText, 1);
+            statusRow.Children.Add(progressRing);
+            statusRow.Children.Add(stageText);
+
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                RequestedTheme = ActualTheme,
+                Title = "正在建立连接",
+                Content = statusRow,
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            };
+
+            bool userCanceled = false;
+            bool closedForStream = false;
+            bool switchedToError = false;
+
+            stageHandler = s => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!switchedToError && !closedForStream) stageText.Text = s;
+            });
+            streamStartedHandler = () => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!closedForStream && !switchedToError)
+                {
+                    closedForStream = true;
+                    try { dlg.Hide(); } catch { }
+                }
+            });
+            App.Engine.Coordinator.ClientStageUpdated += stageHandler;
+            App.Engine.Coordinator.ClientStreamStarted += streamStartedHandler;
+
+            dlg.Closing += (_, _) =>
+            {
+                if (!closedForStream && !switchedToError)
+                {
+                    userCanceled = true;
+                    try { cts.Cancel(); } catch { }
+                }
+            };
+
+            var dialogTask = dlg.ShowAsync().AsTask();
+            var finished = await Task.WhenAny(connectTask, dialogTask);
+            if (finished == connectTask)
+            {
+                var (ok, msg) = await connectTask;
+                if (!ok && !userCanceled && !closedForStream)
+                {
+                    switchedToError = true;
+                    progressRing.IsActive = false;
+                    progressRing.Visibility = Visibility.Collapsed;
+                    statusRow.ColumnSpacing = 0;
+                    dlg.Title = "连接提示";
+                    stageText.Text = string.IsNullOrWhiteSpace(msg) ? "连接失败，请重试" : msg;
+                    dlg.CloseButtonText = "确定";
+                    await dialogTask;
+                }
+                else
+                {
+                    closedForStream = true;
+                    try { dlg.Hide(); } catch { }
+                    await dialogTask;
+                }
+            }
+            else
+            {
+                await dialogTask;
+                var (ok, msg) = await connectTask;
+                if (!ok && !userCanceled && !string.IsNullOrWhiteSpace(msg))
+                {
+                    await ShowWallErrorDialogAsync(msg);
+                }
             }
         }
         catch (Exception ex)
         {
             App.Engine.Logging.Warn($"ConnectWallDeviceAsync failed: {ex.Message}");
         }
+        finally
+        {
+            if (stageHandler != null) App.Engine.Coordinator.ClientStageUpdated -= stageHandler;
+            if (streamStartedHandler != null) App.Engine.Coordinator.ClientStreamStarted -= streamStartedHandler;
+            _isWallConnecting = false;
+            UpdateHostStatusPill();
+        }
+    }
+
+    private async Task ShowWallErrorDialogAsync(string message)
+    {
+        if (XamlRoot == null) return;
+        var dlg = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            RequestedTheme = ActualTheme,
+            Title = "连接提示",
+            Content = new ScrollViewer
+            {
+                MaxHeight = 260,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = new TextBlock
+                {
+                    Text = message,
+                    FontSize = 13,
+                    TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true,
+                    MinWidth = 300,
+                    MaxWidth = 420
+                }
+            },
+            CloseButtonText = "确定",
+            DefaultButton = ContentDialogButton.Close
+        };
+        await dlg.ShowAsync();
     }
 }

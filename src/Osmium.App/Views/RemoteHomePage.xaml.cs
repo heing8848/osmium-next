@@ -51,7 +51,11 @@ public sealed partial class RemoteHomePage : Page
         var engine = App.Engine;
 
         engine.Signaling.StateChanged += (_, _) =>
-            DispatcherQueue.TryEnqueue(UpdateHostStatusPill);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                UpdateHostStatusPill();
+                RenderDeviceWall();
+            });
 
         engine.Coordinator.HostSessionStarted += info =>
             DispatcherQueue.TryEnqueue(() =>

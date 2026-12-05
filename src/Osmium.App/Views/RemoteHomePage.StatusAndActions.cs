@@ -77,34 +77,48 @@ public sealed partial class RemoteHomePage : Page
         }
     }
 
+    private static Brush? TryGetHostThemeBrush(string key)
+        => Application.Current?.Resources != null &&
+           Application.Current.Resources.TryGetValue(key, out object? obj) &&
+           obj is Brush brush
+            ? brush
+            : null;
+
     private void UpdateHostStatusPill()
     {
         bool streaming = App.Engine.Coordinator.IsHostStreaming;
         bool isOnline = App.Engine.Signaling.State == SignalingConnectionState.Connected;
 
-        string bgKey, fgKey, textKey;
+        string bgKey, fgKey;
+        string pillText;
         if (streaming)
         {
             bgKey = "OsmiumBadgeDangerBg";
             fgKey = "OsmiumBadgeDangerFg";
-            textKey = "Status_Streaming";
+            pillText = LocalizationService.GetString("Status_Streaming");
         }
         else if (isOnline)
         {
             bgKey = "OsmiumBadgeSuccessBg";
             fgKey = "OsmiumBadgeSuccessFg";
-            textKey = "Status_Online";
+            pillText = LocalizationService.GetString("Status_Online");
+        }
+        else if (App.Engine.Signaling.IsUpstreamGatewayError)
+        {
+            bgKey = "OsmiumBadgeWarnBg";
+            fgKey = "OsmiumBadgeWarnFg";
+            pillText = "信令异常 · 可直连";
         }
         else
         {
             bgKey = "OsmiumBadgeNeutralBg";
             fgKey = "OsmiumBadgeNeutralFg";
-            textKey = "Status_Offline";
+            pillText = LocalizationService.GetString("Status_Offline");
         }
 
-        if (Application.Current.Resources[bgKey] is Brush bg) HostStatePill.Background = bg;
-        if (Application.Current.Resources[fgKey] is Brush fg) HostStatePillText.Foreground = fg;
-        HostStatePillText.Text = LocalizationService.GetString(textKey);
+        if (TryGetHostThemeBrush(bgKey) is Brush bg) HostStatePill.Background = bg;
+        if (TryGetHostThemeBrush(fgKey) is Brush fg) HostStatePillText.Foreground = fg;
+        HostStatePillText.Text = pillText;
 
         bool clientControlling = App.Engine.Coordinator.IsClientSessionActive;
         bool allowRemote = App.Engine.Coordinator.EffectiveAllowRemoteControl;

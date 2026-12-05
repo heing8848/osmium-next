@@ -244,13 +244,30 @@ internal sealed class UpdateAnnouncementWindow : Window
             SetStatus("下载完成，正在无人值守安装更新（完成后将自动重新打开 Osmium）...", indeterminate: true, percent: 100);
             try
             {
-                Process.Start(new ProcessStartInfo
+                var proc = Process.Start(new ProcessStartInfo
                 {
                     FileName = installerPath,
                     Arguments = "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS",
+                    WorkingDirectory = updateDir,
                     UseShellExecute = true,
                     Verb = "runas"
                 });
+
+                if (proc == null)
+                {
+                    throw new InvalidOperationException("无法启动安装程序");
+                }
+
+                // Wait briefly to confirm the elevated installer stayed alive, then gracefully
+                // exit Osmium so file handles & single-instance lock release cleanly before
+                // the installer copies new binaries and relaunches Osmium automatically.
+                await Task.Delay(450);
+                if (proc.HasExited && proc.ExitCode != 0)
+                {
+                    throw new InvalidOperationException($"安装程序异常退出（代码 {proc.ExitCode}）");
+                }
+
+                App.CurrentApp?.BeginGracefulExitForUpdate();
             }
             catch (Win32Exception wex) when (wex.NativeErrorCode == 1223)
             {

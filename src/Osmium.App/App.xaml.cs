@@ -392,6 +392,44 @@ public partial class App : Application
         Environment.Exit(0);
     }
 
+    internal void BeginGracefulExitForUpdate()
+    {
+        if (Interlocked.Exchange(ref _executingRestart, 1) != 0) return;
+
+        // Hard safety net: if UI teardown takes more than 2s, exit cleanly so the running
+        // setup process can overwrite files immediately without waiting or prompting.
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(2000);
+            try { AppInstance.GetCurrent().UnregisterKey(); } catch { }
+            try { Engine?.Dispose(); } catch { }
+            Environment.Exit(0);
+        });
+
+        void DoExit()
+        {
+            try { AppInstance.GetCurrent().UnregisterKey(); } catch { }
+            try { _activeRemoteWindow?.Close(); } catch { }
+            try { _activeFileTransferWindow?.Close(); } catch { }
+            try { MainWindowInstance?.ForceExit(); } catch { }
+            try { Engine?.Dispose(); } catch { }
+            try { Exit(); } catch { }
+        }
+
+        var queue = MainWindowInstance?.DispatcherQueue;
+        if (queue != null)
+        {
+            if (!queue.TryEnqueue(DoExit))
+            {
+                DoExit();
+            }
+        }
+        else
+        {
+            DoExit();
+        }
+    }
+
     internal static void LaunchRestartProcessOnce()
     {
         if (Interlocked.Exchange(ref _restartProcessLaunched, 1) != 0) return;

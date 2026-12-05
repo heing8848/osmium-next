@@ -329,6 +329,7 @@ class SignalingClient {
   String _lastConnectError = '';
   String get lastConnectError => _lastConnectError;
   bool get isUpstreamGatewayError =>
+      _lastConnectError.contains('429') ||
       _lastConnectError.contains('502') ||
       _lastConnectError.contains('503') ||
       _lastConnectError.contains('504');
@@ -482,7 +483,15 @@ class SignalingClient {
     }
 
     if (isExplicitIp) {
-      addTarget(_extractIp(trimmed), defaultDirectPeerPort);
+      int port = defaultDirectPeerPort;
+      final lastColon = trimmed.lastIndexOf(':');
+      if (lastColon > 0 && !trimmed.endsWith(']')) {
+        final maybePort = int.tryParse(trimmed.substring(lastColon + 1).trim());
+        if (maybePort != null && maybePort > 0 && maybePort <= 65535) {
+          port = maybePort;
+        }
+      }
+      addTarget(_extractIp(trimmed), port);
     } else {
       for (final ip in _directPeerIpCache[normTarget] ?? const <String>[]) {
         addTarget(ip, defaultDirectPeerPort);
@@ -497,68 +506,115 @@ class SignalingClient {
       return (success: false, peerIp: '', matchedDeviceId: '');
     }
 
-    for (final t in targets.take(12)) {
-      Socket? sock;
-      try {
-        sock = await Socket.connect(
-          t.$1,
-          t.$2,
-          timeout: const Duration(milliseconds: 1400),
-        );
-        sock.setOption(SocketOption.tcpNoDelay, true);
-        final lineStream = utf8.decoder
-            .bind(sock)
-            .transform(const LineSplitter())
-            .asBroadcastStream();
+    // Probe all candidate endpoints in parallel so stale cached LAN IPs never stall
+    // a reachable Tailscale peer (and allow 3.5s for cold Tailscale DERP wake-up).
+    final probeList = targets.take(16).toList(growable: false);
+    final winnerCompleter =
+        Completer<({Socket sock, Stream<String> lines, String ip, String devId, String devName})?>();
+    int pending = probeList.length;
+    bool winnerChosen = false;
 
-        final ackFuture = lineStream.first.timeout(
-          const Duration(milliseconds: 1400),
-        );
-        sock.write(
-          '${jsonEncode({'type': 'direct_probe', 'targetDeviceId': normTarget})}\n',
-        );
-        await sock.flush();
-
-        final ackLine = await ackFuture;
-        final ack = jsonDecode(ackLine);
-        if (ack is! Map<String, dynamic> ||
-            ack['type'] != 'direct_probe_ack' ||
-            ack['match'] != true) {
-          sock.destroy();
-          continue;
-        }
-        final devId = DeviceIdentity.normalizeDeviceId(
-          (ack['deviceId'] ?? '').toString(),
-        );
-        final devName = (ack['deviceName'] ?? devId).toString();
-        if (devId.isEmpty || (!isExplicitIp && devId != normTarget)) {
-          sock.destroy();
-          continue;
-        }
-
-        final conn = _DirectPeerConn(
-          sessionId: sessionId,
-          socket: sock,
-          peerIp: t.$1,
-          peerDeviceId: devId,
-          peerDeviceName: devName,
-        );
-        _directSessions[sessionId] = conn;
-        recordDirectPeerEndpoint(devId, t.$1);
-        conn.subscription = lineStream.listen(
-          (line) => _onDirectPeerLine(conn, line),
-          onError: (_) => closeDirectSession(sessionId),
-          onDone: () => closeDirectSession(sessionId),
-          cancelOnError: true,
-        );
-        return (success: true, peerIp: t.$1, matchedDeviceId: devId);
-      } catch (_) {
+    for (final t in probeList) {
+      unawaited(() async {
+        Socket? sock;
         try {
-          sock?.destroy();
-        } catch (_) {}
-      }
+          sock = await Socket.connect(
+            t.$1,
+            t.$2,
+            timeout: const Duration(milliseconds: 3500),
+          );
+          if (winnerChosen) {
+            sock.destroy();
+            return;
+          }
+          sock.setOption(SocketOption.tcpNoDelay, true);
+          final lineStream = utf8.decoder
+              .bind(sock)
+              .transform(const LineSplitter())
+              .asBroadcastStream();
+
+          final ackFuture = lineStream.first.timeout(
+            const Duration(milliseconds: 2200),
+          );
+          sock.write(
+            '${jsonEncode({'type': 'direct_probe', 'targetDeviceId': normTarget})}\n',
+          );
+          await sock.flush();
+
+          final ackLine = await ackFuture;
+          if (winnerChosen) {
+            sock.destroy();
+            return;
+          }
+          final ack = jsonDecode(ackLine);
+          if (ack is! Map<String, dynamic> ||
+              ack['type'] != 'direct_probe_ack' ||
+              ack['match'] != true) {
+            sock.destroy();
+            return;
+          }
+          final devId = DeviceIdentity.normalizeDeviceId(
+            (ack['deviceId'] ?? '').toString(),
+          );
+          final devName = (ack['deviceName'] ?? devId).toString();
+          if (devId.isEmpty || (!isExplicitIp && devId != normTarget)) {
+            sock.destroy();
+            return;
+          }
+
+          if (!winnerChosen) {
+            winnerChosen = true;
+            if (!winnerCompleter.isCompleted) {
+              winnerCompleter.complete((
+                sock: sock,
+                lines: lineStream,
+                ip: t.$1,
+                devId: devId,
+                devName: devName,
+              ));
+            }
+            sock = null; // ownership transferred
+          } else {
+            sock.destroy();
+          }
+        } catch (_) {
+          try {
+            sock?.destroy();
+          } catch (_) {}
+        } finally {
+          pending--;
+          if (pending <= 0 && !winnerCompleter.isCompleted) {
+            winnerCompleter.complete(null);
+          }
+        }
+      }());
     }
-    return (success: false, peerIp: '', matchedDeviceId: '');
+
+    final win = await winnerCompleter.future.timeout(
+      const Duration(milliseconds: 4500),
+      onTimeout: () => null,
+    );
+    if (win == null) {
+      winnerChosen = true;
+      return (success: false, peerIp: '', matchedDeviceId: '');
+    }
+
+    final conn = _DirectPeerConn(
+      sessionId: sessionId,
+      socket: win.sock,
+      peerIp: win.ip,
+      peerDeviceId: win.devId,
+      peerDeviceName: win.devName,
+    );
+    _directSessions[sessionId] = conn;
+    recordDirectPeerEndpoint(win.devId, win.ip);
+    conn.subscription = win.lines.listen(
+      (line) => _onDirectPeerLine(conn, line),
+      onError: (_) => closeDirectSession(sessionId),
+      onDone: () => closeDirectSession(sessionId),
+      cancelOnError: true,
+    );
+    return (success: true, peerIp: win.ip, matchedDeviceId: win.devId);
   }
 
   Future<List<(String, int)>> _probeLanUdpPeers(

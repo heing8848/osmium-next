@@ -165,7 +165,8 @@ public static class Program
 
             bool isRestartLaunch = args != null && args.Any(a =>
                 string.Equals(a, "restart", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(a, "--wait-pid", StringComparison.OrdinalIgnoreCase));
+                string.Equals(a, "--wait-pid", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(a, "--post-update", StringComparison.OrdinalIgnoreCase));
 
             if (isRestartLaunch)
             {
