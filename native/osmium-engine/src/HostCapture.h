@@ -171,6 +171,7 @@ namespace osmium
             int uploadedHotY = 0;
             int uploadedGdiW = 0;
             int uploadedGdiH = 0;
+            bool uploadedGdiTransparent = false;
             Microsoft::WRL::ComPtr<ID3D11VideoContext1> context;
             Microsoft::WRL::ComPtr<ID3D11VideoProcessor> processor;
             Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> inputView;
@@ -220,6 +221,7 @@ namespace osmium
         bool m_DxgiPointerSeen = false;
         bool m_DxgiPointerVisible = false;
         bool m_DxgiPointerHasShape = false;
+        bool m_DxgiPointerTransparent = false;
         int m_DxgiPointerX = 0;
         int m_DxgiPointerY = 0;
         int m_DxgiPointerW = 0;

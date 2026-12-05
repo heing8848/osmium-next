@@ -14,6 +14,8 @@ namespace osmium::proto
         StunResp = 0x02,
         Punch = 0x06,
         PunchAck = 0x07,
+        PathProbe = 0x08,
+        PathProbeAck = 0x09,
         EncryptedData = 0x10,
         PlainData = 0x11
     };

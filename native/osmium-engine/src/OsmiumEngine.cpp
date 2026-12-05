@@ -631,11 +631,18 @@ namespace
     void ApplyHostMouseModeLocked(HostSessionContext* ctx)
     {
         bool engageVirtual = (ctx->mouseMode == 1) || (ctx->mouseMode == 2 && ctx->smartEngaged);
+        bool prevVirtual = ctx->virtualMouseRequested;
         ctx->virtualMouseRequested = engageVirtual;
         ctx->injector.SetVirtualMousePreferred(engageVirtual);
 
         bool shouldCaptureCursor = engageVirtual ? true : !ctx->hideHostCursorInHostMode;
         ctx->capture.SetCaptureCursor(shouldCaptureCursor);
+        if (prevVirtual != engageVirtual)
+        {
+            OSM_LOG_INFO("Host mouse mode applied: mode=%d, smartEngaged=%d, engageVirtual=%d, captureCursor=%d",
+                         ctx->mouseMode, ctx->smartEngaged ? 1 : 0, engageVirtual ? 1 : 0,
+                         shouldCaptureCursor ? 1 : 0);
+        }
     }
 
     void ApplyVirtualDisplayRequest(HostSessionContext* ctx, const proto::ControlVirtualDisplayPayload& request)
@@ -1473,28 +1480,43 @@ namespace
             };
 
             // If repeated WAN VideoIdrRequests indicate previous recovery keyframes did not survive
-            // transit, immediately shrink effective bitrate & VBV so the next forced IDR is compact.
+            // transit, shrink effective bitrate conservatively — NEVER collapse to 960x640 blurry
+            // scaling on a clean 0%-loss link due to transient packet reordering!
             if (ctx->emergencyIdrShrinkPending.exchange(false, std::memory_order_acq_rel))
             {
+                const uint32_t curLossPermille = ctx->clientFeedbackLossPermille.load(std::memory_order_relaxed);
+                const uint32_t curRttMs = std::max<uint32_t>(
+                    ctx->transport->GetLastRttMs(),
+                    ctx->clientFeedbackRttMs.load(std::memory_order_relaxed));
                 emergencyShrinkStreak++;
-                const int32_t nextKbps = std::max(floorKbps, effectiveBitrateKbps / 2);
+                const int32_t cutRatio = (curLossPermille >= 20U || curRttMs >= 240U) ? 65 : 80;
+                const int32_t shrinkFloor = (curLossPermille == 0U && curRttMs < 180U)
+                                                ? std::max(floorKbps, 2500)
+                                                : floorKbps;
+                const int32_t nextKbps = std::max(shrinkFloor, (effectiveBitrateKbps * cutRatio) / 100);
                 if (nextKbps < effectiveBitrateKbps)
                 {
                     effectiveBitrateKbps = nextKbps;
                     cleanSinceMs = 0;
                     lastCongestionCutMs = nowMs;
-                    ctx->congestionLevel.store(2, std::memory_order_relaxed);
+                    ctx->congestionLevel.store(curLossPermille >= 20U ? 2 : 1, std::memory_order_relaxed);
                     ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
-                    OSM_LOG_WARN("Emergency IDR shrink after repeated recovery requests: bitrate -> %d kbps (streak=%u)",
-                                 effectiveBitrateKbps, emergencyShrinkStreak);
+                    OSM_LOG_WARN(
+                        "Emergency IDR shrink after repeated recovery requests: bitrate -> %d kbps (streak=%u, rtt=%ums, loss=%.1f%%)",
+                        effectiveBitrateKbps, emergencyShrinkStreak, curRttMs, curLossPermille / 10.0);
                 }
-                if (effectiveBitrateKbps <= 600 || emergencyShrinkStreak >= 3)
+                const bool realBandwidthStarvation =
+                    (curLossPermille >= 20U) || (curRttMs >= 220U) || (emergencyShrinkStreak >= 4U);
+                if (realBandwidthStarvation)
                 {
-                    requestAdaptiveScaleDown(2, 2500ULL);
-                }
-                else if (effectiveBitrateKbps <= 1500 || emergencyShrinkStreak >= 2)
-                {
-                    requestAdaptiveScaleDown(1, 2500ULL);
+                    if (effectiveBitrateKbps <= 600 && emergencyShrinkStreak >= 4U)
+                    {
+                        requestAdaptiveScaleDown(2, 4000ULL);
+                    }
+                    else if (effectiveBitrateKbps <= 1200 && emergencyShrinkStreak >= 3U)
+                    {
+                        requestAdaptiveScaleDown(1, 4000ULL);
+                    }
                 }
             }
 
@@ -1663,8 +1685,8 @@ namespace
                             ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
                         }
                         if (adaptiveScaleTier > 0 &&
-                            (nowMs - cleanSinceMs) >= 8000ULL &&
-                            (lastAdaptiveScaleMs == 0 || (nowMs - lastAdaptiveScaleMs) >= 8000ULL))
+                            (nowMs - cleanSinceMs) >= 12000ULL &&
+                            (lastAdaptiveScaleMs == 0 || (nowMs - lastAdaptiveScaleMs) >= 12000ULL))
                         {
                             const int32_t stepUpThreshold = (adaptiveScaleTier >= 2) ? 1000 : 2200;
                             if (effectiveBitrateKbps >= std::min(configuredBitrateKbps, stepUpThreshold))
@@ -2487,7 +2509,10 @@ namespace
                         {
                             burstCount = ctx->idrReqBurstCount.fetch_add(1, std::memory_order_relaxed) + 1;
                         }
-                        if (burstCount >= 2 &&
+                        const uint32_t curLossPermille =
+                            ctx->clientFeedbackLossPermille.load(std::memory_order_relaxed);
+                        const bool hasNetStress = (curLossPermille >= 15U || peerRttMs >= 200ULL || cong >= 1);
+                        if (((burstCount >= 3U && hasNetStress) || burstCount >= 5U) &&
                             ctx->transport->GetTransportRoute() != static_cast<int32_t>(TransportRoute::LanIPv4))
                         {
                             ctx->emergencyIdrShrinkPending.store(true, std::memory_order_release);
@@ -4344,7 +4369,7 @@ namespace
 
             uint64_t nowMs = NowMillis();
             const uint64_t rttMs = ctx->transport->GetLastRttMs();
-            const uint64_t reorderGraceMs = std::clamp<uint64_t>(rttMs / 2ULL + 25ULL, 25ULL, 140ULL);
+            const uint64_t reorderGraceMs = std::clamp<uint64_t>(rttMs / 2ULL + 35ULL, 35ULL, 180ULL);
 
             AssembledVideoFrame nextFrame;
             bool hasFrame = false;
@@ -6125,6 +6150,7 @@ OSMIUM_API void Osmium_ClientSendMouseButton(void* clientHandle, uint8_t button,
         const uint8_t bit = static_cast<uint8_t>(1U << (button - 1));
         if (isDown)
         {
+            if ((ctx->heldMouseButtons & bit) != 0) return;
             ctx->heldMouseButtons |= bit;
         }
         else

@@ -229,18 +229,26 @@ public sealed partial class RemoteSessionWindow : Window
 
         IntPtr btnHandle = Volatile.Read(ref _clientHandle);
         if (btnHandle == IntPtr.Zero) return;
-        if ((bf & 0x0001) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 1, 1);
-        if ((bf & 0x0002) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 1, 0);
-        if ((bf & 0x0004) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 3, 1);
-        if ((bf & 0x0008) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 3, 0);
-        if ((bf & 0x0010) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 2, 1);
-        if ((bf & 0x0020) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 2, 0);
-        if ((bf & 0x0040) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 4, 1);
-        if ((bf & 0x0080) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 4, 0);
-        if ((bf & 0x0100) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 5, 1);
-        if ((bf & 0x0200) != 0) NativeMethods.Osmium_ClientSendMouseButton(btnHandle, 5, 0);
-        if ((bf & 0x0400) != 0) SendMouseWheelInput(0, (short)rm.ButtonData);
-        if ((bf & 0x0800) != 0) SendMouseWheelInput((short)rm.ButtonData, 0);
+        if ((bf & 0x0001) != 0) SendClientMouseButtonUnified(1, isDown: true, fromRawInput: true);
+        if ((bf & 0x0002) != 0) SendClientMouseButtonUnified(1, isDown: false, fromRawInput: true);
+        if ((bf & 0x0004) != 0) SendClientMouseButtonUnified(3, isDown: true, fromRawInput: true);
+        if ((bf & 0x0008) != 0) SendClientMouseButtonUnified(3, isDown: false, fromRawInput: true);
+        if ((bf & 0x0010) != 0) SendClientMouseButtonUnified(2, isDown: true, fromRawInput: true);
+        if ((bf & 0x0020) != 0) SendClientMouseButtonUnified(2, isDown: false, fromRawInput: true);
+        if ((bf & 0x0040) != 0) SendClientMouseButtonUnified(4, isDown: true, fromRawInput: true);
+        if ((bf & 0x0080) != 0) SendClientMouseButtonUnified(4, isDown: false, fromRawInput: true);
+        if ((bf & 0x0100) != 0) SendClientMouseButtonUnified(5, isDown: true, fromRawInput: true);
+        if ((bf & 0x0200) != 0) SendClientMouseButtonUnified(5, isDown: false, fromRawInput: true);
+        if ((bf & 0x0400) != 0)
+        {
+            Volatile.Write(ref _lastRawWheelTickMs, Environment.TickCount64);
+            SendMouseWheelInput(0, (short)rm.ButtonData);
+        }
+        if ((bf & 0x0800) != 0)
+        {
+            Volatile.Write(ref _lastRawWheelTickMs, Environment.TickCount64);
+            SendMouseWheelInput((short)rm.ButtonData, 0);
+        }
     }
 
     private void RecenterCapturedCursorIfNeeded()
@@ -291,11 +299,11 @@ public sealed partial class RemoteSessionWindow : Window
             }
         }
 
-        if ((bf & 0x0002) != 0 && (heldMask & (1 << 0)) != 0) { _xamlPressedButtonsMask &= ~(1 << 0); NativeMethods.Osmium_ClientSendMouseButton(handle, 1, 0); }
-        if ((bf & 0x0008) != 0 && (heldMask & (1 << 2)) != 0) { _xamlPressedButtonsMask &= ~(1 << 2); NativeMethods.Osmium_ClientSendMouseButton(handle, 3, 0); }
-        if ((bf & 0x0020) != 0 && (heldMask & (1 << 1)) != 0) { _xamlPressedButtonsMask &= ~(1 << 1); NativeMethods.Osmium_ClientSendMouseButton(handle, 2, 0); }
-        if ((bf & 0x0080) != 0 && (heldMask & (1 << 3)) != 0) { _xamlPressedButtonsMask &= ~(1 << 3); NativeMethods.Osmium_ClientSendMouseButton(handle, 4, 0); }
-        if ((bf & 0x0200) != 0 && (heldMask & (1 << 4)) != 0) { _xamlPressedButtonsMask &= ~(1 << 4); NativeMethods.Osmium_ClientSendMouseButton(handle, 5, 0); }
+        if ((bf & 0x0002) != 0 && (heldMask & (1 << 0)) != 0) { _xamlPressedButtonsMask &= ~(1 << 0); _rawPressedButtonsMask &= ~(1 << 0); NativeMethods.Osmium_ClientSendMouseButton(handle, 1, 0); }
+        if ((bf & 0x0008) != 0 && (heldMask & (1 << 2)) != 0) { _xamlPressedButtonsMask &= ~(1 << 2); _rawPressedButtonsMask &= ~(1 << 2); NativeMethods.Osmium_ClientSendMouseButton(handle, 3, 0); }
+        if ((bf & 0x0020) != 0 && (heldMask & (1 << 1)) != 0) { _xamlPressedButtonsMask &= ~(1 << 1); _rawPressedButtonsMask &= ~(1 << 1); NativeMethods.Osmium_ClientSendMouseButton(handle, 2, 0); }
+        if ((bf & 0x0080) != 0 && (heldMask & (1 << 3)) != 0) { _xamlPressedButtonsMask &= ~(1 << 3); _rawPressedButtonsMask &= ~(1 << 3); NativeMethods.Osmium_ClientSendMouseButton(handle, 4, 0); }
+        if ((bf & 0x0200) != 0 && (heldMask & (1 << 4)) != 0) { _xamlPressedButtonsMask &= ~(1 << 4); _rawPressedButtonsMask &= ~(1 << 4); NativeMethods.Osmium_ClientSendMouseButton(handle, 5, 0); }
     }
 
     private void ReleaseAllSwallowedRemoteKeys(bool keepSwallowUp = false)

@@ -11,7 +11,7 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <Grid x:Name="VideoStageGrid"
+        <controls:CursorLockGrid x:Name="VideoStageGrid"
               Grid.Row="1"
               Background="#0B0D12"
               AllowDrop="True"
@@ -321,7 +321,7 @@
                     Background="Transparent"
                     Visibility="Collapsed"
                     PointerEntered="FullscreenTopHoverTrigger_PointerEntered" />
-        </Grid>
+        </controls:CursorLockGrid>
 
 
         <Grid x:Name="AppTitleBar"

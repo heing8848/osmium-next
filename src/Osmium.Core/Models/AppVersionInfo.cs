@@ -4,7 +4,7 @@ namespace Osmium.Core.Models;
 
 public static class AppVersionInfo
 {
-    public const string DisplayVersion = "next-2.2";
+    public const string DisplayVersion = "next-2.3";
     public const string DefaultGitHubUpdateRepo = "heing8848/osmium-next";
     public const string MinimumSupported = "1.3.0.0";
     private static readonly Version MinimumSupportedVersion = new(1, 3, 0, 0);

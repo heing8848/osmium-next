@@ -39,6 +39,7 @@ namespace osmium
         static bool IsSessionLocked();
         static bool IsSmartFullscreenOrCursorLocked(RECT targetDisplayRect);
         static void NotifyInjectedMouseMove(bool isAbsolute, int32_t dx, int32_t dy, int32_t screenX, int32_t screenY);
+        static void NotifyDxgiPointerState(bool seen, bool visible, bool transparent);
         static void ResetSmartCursorDetector();
         static bool SetTabletKeyboardEnabled(bool enabled);
         static void SuppressTabletKeyboardIfVisible();

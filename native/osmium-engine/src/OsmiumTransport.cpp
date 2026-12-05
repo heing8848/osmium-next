@@ -1360,9 +1360,11 @@ namespace osmium
         bool receivedPunch = false;
         bool receivedAck = false;
         int bestTier = 99;
+        uint32_t bestRttMs = UINT32_MAX;
         sockaddr_storage bestPeer{};
         int bestPeerLen = 0;
         SOCKET bestSock = INVALID_SOCKET;
+        std::vector<uint64_t> candLastSendUs(peerCandidates.size(), 0ULL);
 
         // Progressive low-TTL pre-punch steps (opens local NAT pinhole before hitting remote strict firewall)
         static constexpr int kLowTtlSteps[5] = {2, 3, 4, 6, 9};
@@ -1524,6 +1526,7 @@ namespace osmium
                         }
                     }
 
+                    candLastSendUs[idx] = NowMicros();
                     RawSendTo(txSock, cand.addr, cand.addrLen, punchPkt, sizeof(punchPkt));
                 }
                 if (sentWanThisBlast)
@@ -1630,20 +1633,60 @@ namespace osmium
                                 buf[6] != static_cast<uint8_t>(localRole))
                             {
                                 int tier = ClassifySockAddrTier(from, m_PreferTailscale);
-                                for (const auto& c : peerCandidates)
+                                uint32_t measuredRttMs = 0;
+                                const uint64_t rxUs = NowMicros();
+                                for (size_t ci = 0; ci < peerCandidates.size(); ++ci)
                                 {
-                                    if (IsSameAddr(c.addr, from))
+                                    if (IsSameAddr(peerCandidates[ci].addr, from))
                                     {
-                                        tier = c.tier;
+                                        tier = peerCandidates[ci].tier;
+                                        if (candLastSendUs[ci] > 0 && rxUs >= candLastSendUs[ci])
+                                        {
+                                            measuredRttMs = static_cast<uint32_t>(std::clamp<uint64_t>(
+                                                (rxUs - candLastSendUs[ci]) / 1000ULL, 1ULL, 2000ULL));
+                                        }
                                         break;
                                     }
                                 }
 
                                 RawSendTo(rs, from, fromLen, punchAckPkt, sizeof(punchAckPkt));
 
-                                if (!receivedPunch || tier < bestTier)
+                                // RTT-aware initial tunnel selection:
+                                // - Direct LAN IPv4 with lower/comparable RTT always beats Tailscale DERP.
+                                // - Direct IPv6 / IPv4 P2P that is clearly faster (>=10ms lower RTT) beats
+                                //   a congested/DERP Tailscale tunnel; otherwise preserve tier priority.
+                                auto isBetterInitial = [&](int candTier, uint32_t candRtt, int curTier, uint32_t curRtt) -> bool
+                                {
+                                    if (curTier >= 99) return true;
+                                    const bool candIsTs = (m_PreferTailscale && candTier == 0);
+                                    const bool curIsTs = (m_PreferTailscale && curTier == 0);
+                                    const bool candIsLan = (candTier == 1);
+                                    const bool curIsLan = (curTier == 1);
+                                    if (candIsLan && !curIsLan && candRtt > 0 && (curRtt == UINT32_MAX || candRtt <= curRtt + 5U))
+                                    {
+                                        return true;
+                                    }
+                                    if (curIsLan && !candIsLan && curRtt > 0 && (candRtt == 0 || curRtt <= candRtt + 5U))
+                                    {
+                                        return false;
+                                    }
+                                    if (curIsTs && !candIsTs && candRtt > 0 && curRtt != UINT32_MAX && candRtt + 10U < curRtt)
+                                    {
+                                        return true;
+                                    }
+                                    if (candIsTs && !curIsTs && curRtt != UINT32_MAX && candRtt > 0 && curRtt + 10U < candRtt)
+                                    {
+                                        return false;
+                                    }
+                                    if (candTier < curTier) return true;
+                                    if (candTier == curTier && candRtt > 0 && candRtt < curRtt) return true;
+                                    return false;
+                                };
+
+                                if (!receivedPunch || isBetterInitial(tier, measuredRttMs, bestTier, bestRttMs))
                                 {
                                     bestTier = tier;
+                                    if (measuredRttMs > 0) bestRttMs = measuredRttMs;
                                     bestPeer = from;
                                     bestPeerLen = fromLen;
                                     bestSock = rs;
@@ -1651,16 +1694,18 @@ namespace osmium
                                 }
                                 if (type == proto::WireMsgType::PunchAck)
                                 {
-                                    if (!receivedAck || tier < bestTier)
+                                    if (!receivedAck || isBetterInitial(tier, measuredRttMs, bestTier, bestRttMs))
                                     {
                                         receivedAck = true;
                                         bestTier = tier;
+                                        if (measuredRttMs > 0) bestRttMs = measuredRttMs;
                                         bestPeer = from;
                                         bestPeerLen = fromLen;
                                         bestSock = rs;
                                     }
-                                    if (bestTier == 0 ||
-                                        (!hasTier0 && bestTier == 1) ||
+                                    const bool hasDirectAlternatives = hasTier1 || hasTier2 || hasTier3;
+                                    const bool wonFastLan = (bestTier == 1 && bestRttMs <= 15U);
+                                    if (wonFastLan || (!hasDirectAlternatives && bestTier == 0) ||
                                         (!hasTier0 && !hasTier1 && bestTier == 2))
                                     {
                                         ackGraceDeadline = NowMillis();
@@ -1668,7 +1713,9 @@ namespace osmium
                                     }
                                     else if (ackGraceDeadline == 0)
                                     {
-                                        ackGraceDeadline = NowMillis() + 65;
+                                        // Give LAN/IPv6/IPv4 candidates a brief 120ms RTT-comparison window
+                                        // when Tailscale replies first so direct low-RTT routes can win immediately.
+                                        ackGraceDeadline = NowMillis() + ((bestTier == 0 && hasDirectAlternatives) ? 120ULL : 65ULL);
                                     }
                                 }
                             }
@@ -1725,45 +1772,88 @@ namespace osmium
         m_Route.store(RouteFromTier(bestTier));
         m_Connected.store(true);
 
-        if (m_Sock4 != INVALID_SOCKET && bestSock != m_Sock4)
+        // Retain ALL standby UDP sockets (m_Sock4, m_Sock6, m_SockTs) and deduplicated primary peer
+        // candidates for live background multi-tunnel RTT probing and seamless mid-session hot-switching.
+        m_ProbePaths.clear();
+        m_LastPathProbeTickMs = 0;
+        m_LastPathProbeSendMs = 0;
+        m_LastPathSwitchMs = NowMillis();
+        m_LastInterfaceCheckMs = m_LastPathSwitchMs;
+        m_PathProbeSeq = 0;
+        m_ActiveProbeRttMs = (bestRttMs != UINT32_MAX) ? bestRttMs : 0U;
+        m_ActiveProbePongMs = (bestRttMs != UINT32_MAX) ? m_LastPathSwitchMs : 0ULL;
+
+        auto addProbePath = [&](const sockaddr_storage& addr, int addrLen, const std::string& type, int tier)
         {
-            closesocket(m_Sock4);
-            m_Sock4 = INVALID_SOCKET;
-        }
-        if (m_Sock6 != INVALID_SOCKET && bestSock != m_Sock6)
+            if (addrLen <= 0) return;
+            for (const auto& existing : m_ProbePaths)
+            {
+                if (IsSameAddr(existing.addr, addr)) return;
+            }
+            ProbePathState ps{};
+            ps.addr = addr;
+            ps.addrLen = addrLen;
+            ps.type = type;
+            ps.tier = tier;
+            ps.route = RouteFromTier(tier);
+            ps.candidateId = static_cast<uint32_t>(m_ProbePaths.size() + 1);
+            if (IsSameAddr(addr, bestPeer) && bestRttMs != UINT32_MAX)
+            {
+                ps.smoothedRttMs = static_cast<double>(bestRttMs);
+                ps.lastRttMs = bestRttMs;
+                ps.lastPongMs = m_LastPathSwitchMs;
+                ps.probeSuccessCount = 1;
+            }
+            m_ProbePaths.push_back(std::move(ps));
+        };
+
+        addProbePath(bestPeer, bestPeerLen,
+                     bestTier == 0 ? "ts4" : (bestTier == 1 ? "lan4" : (bestTier == 2 ? "pub6" : "srflx")),
+                     bestTier);
+        for (size_t i = 0; i < primaryCandCount && m_ProbePaths.size() < 12; ++i)
         {
-            closesocket(m_Sock6);
-            m_Sock6 = INVALID_SOCKET;
-        }
-        if (m_SockTs != INVALID_SOCKET && bestSock != m_SockTs)
-        {
-            closesocket(m_SockTs);
-            m_SockTs = INVALID_SOCKET;
-            m_LocalPortTs = 0;
-            m_TailscaleBindIp4 = 0;
+            const auto& c = peerCandidates[i];
+            if (c.type == "loopback") continue;
+            addProbePath(c.addr, c.addrLen, c.type, c.tier);
         }
 
-        u_long nonBlocking = 1;
-        ioctlsocket(bestSock, FIONBIO, &nonBlocking);
-        // Keep DSCP at default Best-Effort (0x00 / WMM AC_BE). Marking high-bitrate
-        // video UDP sockets with EF (0xB8 / WMM AC_VO) disables A-MPDU aggregation
-        // and triggers AP voice-queue policing/drops on Wi-Fi LAN & P2P links.
-        int tos = 0;
-        if (m_PeerDirectAddr.ss_family == AF_INET6)
+        auto configureActiveOrStandbySock = [](SOCKET s, bool isV6)
         {
-            setsockopt(bestSock, IPPROTO_IPV6, IPV6_TCLASS, reinterpret_cast<const char*>(&tos), sizeof(tos));
+            if (s == INVALID_SOCKET) return;
+            u_long nonBlocking = 1;
+            ioctlsocket(s, FIONBIO, &nonBlocking);
+            // Keep DSCP at default Best-Effort (0x00 / WMM AC_BE). Marking high-bitrate
+            // video UDP sockets with EF (0xB8 / WMM AC_VO) disables A-MPDU aggregation
+            // and triggers AP voice-queue policing/drops on Wi-Fi LAN & P2P links.
+            int tos = 0;
+            if (isV6)
+            {
+                setsockopt(s, IPPROTO_IPV6, IPV6_TCLASS, reinterpret_cast<const char*>(&tos), sizeof(tos));
+            }
+            else
+            {
+                setsockopt(s, IPPROTO_IP, IP_TOS, reinterpret_cast<const char*>(&tos), sizeof(tos));
+            }
+        };
+        configureActiveOrStandbySock(m_Sock4, false);
+        configureActiveOrStandbySock(m_Sock6, true);
+        configureActiveOrStandbySock(m_SockTs, false);
+
+        if (m_ProbePaths.size() <= 1)
+        {
+            if (connect(bestSock, reinterpret_cast<const sockaddr*>(&m_PeerDirectAddr), m_PeerDirectAddrLen) == 0)
+            {
+                m_UdpConnected.store(true, std::memory_order_release);
+            }
+            else
+            {
+                m_UdpConnected.store(false, std::memory_order_release);
+            }
         }
         else
         {
-            setsockopt(bestSock, IPPROTO_IP, IP_TOS, reinterpret_cast<const char*>(&tos), sizeof(tos));
-        }
-
-        if (connect(bestSock, reinterpret_cast<const sockaddr*>(&m_PeerDirectAddr), m_PeerDirectAddrLen) == 0)
-        {
-            m_UdpConnected.store(true, std::memory_order_release);
-        }
-        else
-        {
+            // Keep multi-path UDP sockets unconnected so recvfrom/sendto can seamlessly probe all
+            // alternate tunnels and atomically hot-switch routes mid-session with zero packet loss.
             m_UdpConnected.store(false, std::memory_order_release);
         }
         m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
@@ -1779,7 +1869,10 @@ namespace osmium
                                      : (outTransportRoute == 1
                                             ? "LAN-IPv4 Direct"
                                             : (outTransportRoute == 2 ? "IPv6 Direct" : "IPv4 P2P Direct"));
-        OSM_LOG_INFO("%s established with %s", routeLabel, outActiveEndpoint.c_str());
+        OSM_LOG_INFO("%s established with %s (initRtt=%ums, standbyPaths=%zu)",
+                     routeLabel, outActiveEndpoint.c_str(),
+                     (bestRttMs == UINT32_MAX) ? 0U : bestRttMs,
+                     m_ProbePaths.size() > 0 ? (m_ProbePaths.size() - 1) : 0U);
         return true;
     }
 
@@ -1991,9 +2084,9 @@ namespace osmium
         const char* ptr = reinterpret_cast<const char*>(data);
         int iLen = static_cast<int>(len);
         int sent = sendto(sock, ptr, iLen, 0, reinterpret_cast<const sockaddr*>(&target), addrLen);
-        if (sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)
+        for (int retry = 0; retry < 4 && sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK; ++retry)
         {
-            Sleep(0);
+            SwitchToThread();
             sent = sendto(sock, ptr, iLen, 0, reinterpret_cast<const sockaddr*>(&target), addrLen);
         }
         if (sent != iLen)
@@ -2516,10 +2609,19 @@ namespace osmium
         bool needLaunch = false;
         {
             std::lock_guard<std::mutex> kl(m_KcpMutex);
-            const bool isTailscale =
+            bool hasTailscaleCandidate =
                 (m_Route.load(std::memory_order_relaxed) == static_cast<int32_t>(TransportRoute::Tailscale));
-            // Keep Tailscale inner UDP payloads comfortably below 1280B TUN / outer WireGuard IPv6 MTU.
-            const uint32_t kcpMtu = isTailscale ? 1080U : proto::kKcpMtu;
+            for (const auto& pp : m_ProbePaths)
+            {
+                if (pp.route == static_cast<int32_t>(TransportRoute::Tailscale))
+                {
+                    hasTailscaleCandidate = true;
+                    break;
+                }
+            }
+            // Keep Tailscale inner UDP payloads comfortably below 1280B TUN / outer WireGuard IPv6 MTU
+            // (and safe across live mid-session hot-switches between Tailscale and direct IPv4/IPv6).
+            const uint32_t kcpMtu = hasTailscaleCandidate ? 1080U : proto::kKcpMtu;
             if (!m_KcpCtrl)
             {
                 m_KcpCtrl = std::make_unique<kcp::KcpSession>(proto::kKcpConvControl);
@@ -3031,6 +3133,318 @@ namespace osmium
         }
     }
 
+    SOCKET OsmiumTransport::SocketForCandidateLocked(const sockaddr_storage& addr, int tier) const
+    {
+        if (addr.ss_family == AF_INET6)
+        {
+            return m_Sock6;
+        }
+        if (tier == 0 && m_SockTs != INVALID_SOCKET)
+        {
+            return m_SockTs;
+        }
+        return m_Sock4;
+    }
+
+    void OsmiumTransport::SwitchActivePath(
+        SOCKET newSock,
+        const sockaddr_storage& newPeer,
+        int newPeerLen,
+        int32_t newRoute,
+        const char* reason)
+    {
+        if (newSock == INVALID_SOCKET || newPeerLen <= 0 || m_Closed.load(std::memory_order_acquire)) return;
+
+        std::string oldEp;
+        std::string newEp;
+        int32_t oldRoute = m_Route.load(std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> sl(m_SendMutex);
+            std::lock_guard<std::mutex> pl(m_PeerAddrMutex);
+            oldEp = SockAddrToString(m_PeerDirectAddr);
+            newEp = SockAddrToString(newPeer);
+            if (m_ActiveSock.load(std::memory_order_relaxed) == newSock && oldEp == newEp)
+            {
+                return;
+            }
+            m_PeerDirectAddr = newPeer;
+            m_PeerDirectAddrLen = newPeerLen;
+            m_ActiveSock.store(newSock, std::memory_order_release);
+            m_UdpConnected.store(false, std::memory_order_release);
+            uint16_t port = (newSock == m_SockTs)
+                                ? m_LocalPortTs
+                                : ((newSock == m_Sock6) ? m_LocalPort6 : m_LocalPort4);
+            m_ActiveLocalPort.store(port, std::memory_order_relaxed);
+            m_Route.store(newRoute, std::memory_order_release);
+        }
+
+        m_LastPathSwitchMs = NowMillis();
+        m_PathMigrations.fetch_add(1, std::memory_order_relaxed);
+        for (auto& p : m_ProbePaths)
+        {
+            p.betterStreak = 0;
+            if (IsSameAddr(p.addr, newPeer) && p.lastRttMs > 0)
+            {
+                m_ActiveProbeRttMs = p.lastRttMs;
+                m_ActiveProbePongMs = p.lastPongMs;
+            }
+        }
+        OSM_LOG_INFO("OsmiumTransport hot-switched tunnel: route %d (%s) -> route %d (%s) [%s]",
+                     oldRoute, oldEp.c_str(), newRoute, newEp.c_str(), reason ? reason : "better-path");
+    }
+
+    void OsmiumTransport::MaybeRefreshStandbySockets(uint64_t nowMs)
+    {
+        if (nowMs - m_LastInterfaceCheckMs < 15000ULL) return;
+        m_LastInterfaceCheckMs = nowMs;
+        if (!m_PreferTailscale || m_SockTs != INVALID_SOCKET) return;
+
+        ULONG bufLen = 16384;
+        std::vector<uint8_t> buf(bufLen);
+        auto* addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+        ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        ULONG ret = GetAdaptersAddresses(AF_INET, flags, nullptr, addrs, &bufLen);
+        if (ret == ERROR_BUFFER_OVERFLOW)
+        {
+            buf.resize(bufLen);
+            addrs = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+            ret = GetAdaptersAddresses(AF_INET, flags, nullptr, addrs, &bufLen);
+        }
+        if (ret != NO_ERROR) return;
+
+        for (auto* cur = addrs; cur != nullptr; cur = cur->Next)
+        {
+            if (cur->OperStatus != IfOperStatusUp || !IsTailscaleAdapter(cur)) continue;
+            for (auto* ua = cur->FirstUnicastAddress; ua != nullptr; ua = ua->Next)
+            {
+                if (!ua->Address.lpSockaddr || ua->Address.lpSockaddr->sa_family != AF_INET) continue;
+                const auto* sa = reinterpret_cast<const sockaddr_in*>(ua->Address.lpSockaddr);
+                if (IsTailscaleIpv4(ntohl(sa->sin_addr.s_addr)) && EnsureTailscaleSocket(sa->sin_addr.s_addr))
+                {
+                    u_long nb = 1;
+                    ioctlsocket(m_SockTs, FIONBIO, &nb);
+                    OSM_LOG_INFO("OsmiumTransport discovered new Tailscale interface mid-session (localPort=%u)",
+                                 m_LocalPortTs);
+                    return;
+                }
+            }
+        }
+    }
+
+    void OsmiumTransport::HandlePathProbeWire(
+        SOCKET recvSock,
+        const sockaddr_storage& from,
+        int fromLen,
+        const uint8_t* buf,
+        int n)
+    {
+        if (n < 40 || memcmp(buf + 8, m_SessionToken, 16) != 0 || buf[6] == static_cast<uint8_t>(m_LocalRole))
+        {
+            return;
+        }
+        const auto wireType = static_cast<proto::WireMsgType>(buf[5]);
+        if (wireType == proto::WireMsgType::PathProbe)
+        {
+            uint8_t ack[40]{};
+            memcpy(ack, buf, 40);
+            ack[5] = static_cast<uint8_t>(proto::WireMsgType::PathProbeAck);
+            ack[6] = static_cast<uint8_t>(m_LocalRole);
+            RawSendTo(recvSock, from, fromLen, ack, sizeof(ack));
+            return;
+        }
+        if (wireType == proto::WireMsgType::PathProbeAck)
+        {
+            uint64_t sendTimeUs = 0;
+            uint32_t probeSeq = 0;
+            uint32_t candId = 0;
+            memcpy(&sendTimeUs, buf + 24, 8);
+            memcpy(&probeSeq, buf + 32, 4);
+            memcpy(&candId, buf + 36, 4);
+            (void)probeSeq;
+            const uint64_t nowUs = NowMicros();
+            if (sendTimeUs == 0 || nowUs < sendTimeUs) return;
+            const uint64_t rttUs = nowUs - sendTimeUs;
+            if (rttUs > 10000000ULL) return;
+            const double rttMs = std::max(0.5, static_cast<double>(rttUs) / 1000.0);
+            const uint32_t rttMsU32 = static_cast<uint32_t>(std::max<long>(1L, std::lround(rttMs)));
+            const uint64_t nowMs = NowMillis();
+
+            sockaddr_storage curPeer{};
+            {
+                std::lock_guard<std::mutex> pl(m_PeerAddrMutex);
+                curPeer = m_PeerDirectAddr;
+            }
+            if (IsSameAddr(curPeer, from))
+            {
+                m_ActiveProbeRttMs = rttMsU32;
+                m_ActiveProbePongMs = nowMs;
+            }
+            for (auto& p : m_ProbePaths)
+            {
+                if (p.candidateId == candId || IsSameAddr(p.addr, from))
+                {
+                    p.lastRttMs = rttMsU32;
+                    p.smoothedRttMs = (p.probeSuccessCount == 0) ? rttMs : (p.smoothedRttMs * 0.65 + rttMs * 0.35);
+                    p.lastPongMs = nowMs;
+                    p.probeSuccessCount++;
+                    break;
+                }
+            }
+        }
+    }
+
+    void OsmiumTransport::EvaluateBestPathAndSwitch(uint64_t nowMs)
+    {
+        if (m_LocalRole != proto::PeerRole::Client || m_ProbePaths.size() <= 1) return;
+
+        sockaddr_storage curPeer{};
+        {
+            std::lock_guard<std::mutex> pl(m_PeerAddrMutex);
+            curPeer = m_PeerDirectAddr;
+        }
+        const int32_t curRoute = m_Route.load(std::memory_order_relaxed);
+        const uint64_t lastAuthRx = m_LastAuthRxMs.load(std::memory_order_relaxed);
+        const uint64_t silentMs = (lastAuthRx > 0 && nowMs > lastAuthRx) ? (nowMs - lastAuthRx) : 0ULL;
+        const uint32_t lossX100 = m_RecentLossX100.load(std::memory_order_relaxed);
+
+        double curRttMs = 0.0;
+        if (m_ActiveProbePongMs > 0 && nowMs - m_ActiveProbePongMs <= 15000ULL && m_ActiveProbeRttMs > 0)
+        {
+            curRttMs = static_cast<double>(m_ActiveProbeRttMs);
+        }
+        else if (GetLastRttMs() > 0)
+        {
+            curRttMs = static_cast<double>(GetLastRttMs());
+        }
+
+        const bool activeSilentFailover = (silentMs >= 2500ULL);
+        const bool activeDegraded = (lossX100 >= 300U); // >= 3.0% packet loss
+        const bool switchCooldownOk = (m_LastPathSwitchMs == 0 || (nowMs - m_LastPathSwitchMs) >= 12000ULL);
+
+        ProbePathState* bestWinner = nullptr;
+        const char* winReason = nullptr;
+
+        for (auto& p : m_ProbePaths)
+        {
+            if (IsSameAddr(p.addr, curPeer))
+            {
+                p.betterStreak = 0;
+                continue;
+            }
+            const bool freshPong = (p.lastPongMs > 0 && nowMs >= p.lastPongMs && (nowMs - p.lastPongMs) <= 8000ULL);
+            if (!freshPong)
+            {
+                p.betterStreak = 0;
+                continue;
+            }
+
+            SOCKET candSock = SocketForCandidateLocked(p.addr, p.tier);
+            if (candSock == INVALID_SOCKET)
+            {
+                p.betterStreak = 0;
+                continue;
+            }
+
+            if (activeSilentFailover && (nowMs - p.lastPongMs) <= 4000ULL)
+            {
+                if (!bestWinner || p.smoothedRttMs < bestWinner->smoothedRttMs)
+                {
+                    bestWinner = &p;
+                    winReason = "active-path-silent-failover";
+                }
+                continue;
+            }
+
+            const bool clearlyFaster =
+                (curRttMs > 0.0 && (p.smoothedRttMs + 12.0 <= curRttMs) && (p.smoothedRttMs <= curRttMs * 0.78));
+            const bool lanUpgrade =
+                (p.route == static_cast<int32_t>(TransportRoute::LanIPv4) &&
+                 curRoute != static_cast<int32_t>(TransportRoute::LanIPv4) &&
+                 (curRttMs <= 0.0 || p.smoothedRttMs <= curRttMs + 2.0));
+            const bool lossRecoveryUpgrade =
+                (activeDegraded && (curRttMs <= 0.0 || p.smoothedRttMs <= curRttMs + 5.0));
+
+            if (clearlyFaster || lanUpgrade || lossRecoveryUpgrade)
+            {
+                p.betterStreak = std::min<uint32_t>(p.betterStreak + 1U, 10U);
+                if (switchCooldownOk && p.betterStreak >= 3U)
+                {
+                    if (!bestWinner || p.smoothedRttMs < bestWinner->smoothedRttMs)
+                    {
+                        bestWinner = &p;
+                        winReason = lanUpgrade
+                                        ? "lan-tunnel-discovered"
+                                        : (lossRecoveryUpgrade ? "active-loss-recovery" : "lower-rtt-tunnel");
+                    }
+                }
+            }
+            else
+            {
+                p.betterStreak = 0;
+            }
+        }
+
+        if (bestWinner)
+        {
+            SOCKET newSock = SocketForCandidateLocked(bestWinner->addr, bestWinner->tier);
+            if (newSock != INVALID_SOCKET)
+            {
+                char reasonBuf[96]{};
+                snprintf(reasonBuf, sizeof(reasonBuf), "%s, curRtt=%.0fms->newRtt=%.0fms",
+                         winReason ? winReason : "better", curRttMs, bestWinner->smoothedRttMs);
+                SwitchActivePath(newSock, bestWinner->addr, bestWinner->addrLen, bestWinner->route, reasonBuf);
+            }
+        }
+    }
+
+    void OsmiumTransport::MaybeProbeAlternatePaths(uint64_t nowMs)
+    {
+        if (m_RelayMode.load(std::memory_order_acquire) || m_ProbePaths.size() <= 1 ||
+            !m_Connected.load(std::memory_order_acquire) || m_Closed.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        if (nowMs - m_LastPathProbeTickMs < 500ULL) return;
+        m_LastPathProbeTickMs = nowMs;
+
+        MaybeRefreshStandbySockets(nowMs);
+
+        // Both Host & Client send probes periodically to keep NAT pinholes open on standby routes;
+        // Client evaluates RTT comparisons and initiates seamless hot-switches while Host mirrors.
+        const uint32_t curRtt = GetLastRttMs();
+        const uint32_t lossX100 = m_RecentLossX100.load(std::memory_order_relaxed);
+        const uint64_t lastAuthRx = m_LastAuthRxMs.load(std::memory_order_relaxed);
+        const uint64_t silentMs = (lastAuthRx > 0 && nowMs > lastAuthRx) ? (nowMs - lastAuthRx) : 0ULL;
+        const uint64_t probeIntervalMs =
+            (silentMs >= 1500ULL) ? 1000ULL : ((curRtt >= 55U || lossX100 >= 50U) ? 2000ULL : 5000ULL);
+
+        if (m_LastPathProbeSendMs == 0 || (nowMs - m_LastPathProbeSendMs) >= probeIntervalMs)
+        {
+            m_LastPathProbeSendMs = nowMs;
+            const uint32_t seq = ++m_PathProbeSeq;
+            const uint64_t sendUs = NowMicros();
+
+            for (auto& p : m_ProbePaths)
+            {
+                SOCKET s = SocketForCandidateLocked(p.addr, p.tier);
+                if (s == INVALID_SOCKET) continue;
+                uint8_t pkt[40]{};
+                memcpy(pkt, proto::kMagic, 4);
+                pkt[4] = proto::kVersion;
+                pkt[5] = static_cast<uint8_t>(proto::WireMsgType::PathProbe);
+                pkt[6] = static_cast<uint8_t>(m_LocalRole);
+                memcpy(pkt + 8, m_SessionToken, 16);
+                memcpy(pkt + 24, &sendUs, 8);
+                memcpy(pkt + 32, &seq, 4);
+                memcpy(pkt + 36, &p.candidateId, 4);
+                RawSendTo(s, p.addr, p.addrLen, pkt, sizeof(pkt));
+                p.lastSentMs = nowMs;
+            }
+        }
+
+        EvaluateBestPathAndSwitch(nowMs);
+    }
+
     int OsmiumTransport::ReceiveEncrypted(std::vector<uint8_t>& outPlaintext, int timeoutMs)
     {
         if (m_Closed.load()) return -1;
@@ -3117,82 +3531,26 @@ namespace osmium
             return -1;
         }
 
-        const SOCKET activeSock = m_ActiveSock.load(std::memory_order_acquire);
-        if (activeSock == INVALID_SOCKET) return -1;
-
         const bool nonBlocking = (timeoutMs <= 0);
         uint64_t deadline = 0;
-        OpenPathForMigrationIfSilent(activeSock, NowMillis());
-        const bool udpConn = m_UdpConnected.load(std::memory_order_acquire);
-        while (!m_Closed.load())
         {
-            uint8_t buf[4096];
-            sockaddr_storage from{};
-            int fromLen = sizeof(from);
-            int n = udpConn
-                        ? recv(activeSock, reinterpret_cast<char*>(buf), sizeof(buf), 0)
-                        : recvfrom(activeSock, reinterpret_cast<char*>(buf), sizeof(buf), 0,
-                                   reinterpret_cast<sockaddr*>(&from), &fromLen);
+            const uint64_t nowMs = NowMillis();
+            SOCKET curActive = m_ActiveSock.load(std::memory_order_acquire);
+            if (curActive == INVALID_SOCKET) return -1;
+            OpenPathForMigrationIfSilent(curActive, nowMs);
+            MaybeProbeAlternatePaths(nowMs);
+        }
 
-            if (n < 0)
+        auto processWirePacket = [&](SOCKET pktSock, const sockaddr_storage& from, int fromLen,
+                                     const uint8_t* buf, int n, bool wasConnected) -> int
+        {
+            if (n < 8 || memcmp(buf, proto::kMagic, 4) != 0) return 0;
+            const auto wireType = static_cast<proto::WireMsgType>(buf[5]);
+            if (wireType == proto::WireMsgType::PathProbe || wireType == proto::WireMsgType::PathProbeAck)
             {
-                int wsaErr = WSAGetLastError();
-                if (wsaErr != WSAEWOULDBLOCK)
-                {
-                    m_LastRxErr.store(wsaErr, std::memory_order_relaxed);
-                    const uint64_t cnt = m_RxErrCount.fetch_add(1, std::memory_order_relaxed) + 1;
-                    if (cnt <= 5 || (cnt % 200) == 0)
-                    {
-                        OSM_LOG_WARN("OsmiumTransport UDP recv error (count=%llu, wsa=%d, closed=%d)",
-                                     cnt, wsaErr, m_Closed.load() ? 1 : 0);
-                    }
-                    return m_Closed.load() ? -1 : 0;
-                }
-                // Kernel socket buffer is momentarily drained (end of incoming UDP burst):
-                // flush any trailing batched KCP Aux ACKs immediately with 0ms timer delay!
-                if (m_KcpActive.load(std::memory_order_acquire))
-                {
-                    std::vector<std::vector<uint8_t>> tailAcks;
-                    {
-                        std::lock_guard<std::mutex> kl(m_KcpMutex);
-                        if (m_KcpAux && m_KcpAux->AckCount() > 0)
-                        {
-                            m_KcpAux->Flush(static_cast<uint32_t>(NowMillis()), tailAcks, 160U);
-                        }
-                    }
-                    if (!tailAcks.empty())
-                    {
-                        SendKcpSegments(tailAcks);
-                    }
-                }
-                if (nonBlocking) return 0;
-
-                const uint64_t now = NowMillis();
-                if (deadline == 0) deadline = now + static_cast<uint64_t>(timeoutMs);
-                if (now >= deadline) return 0;
-
-                uint64_t remMs = deadline - now;
-                fd_set rfds;
-                FD_ZERO(&rfds);
-                FD_SET(activeSock, &rfds);
-                timeval tv{};
-                tv.tv_sec = static_cast<long>(remMs / 1000);
-                tv.tv_usec = static_cast<long>((remMs % 1000) * 1000);
-
-                int sel = select(0, &rfds, nullptr, nullptr, &tv);
-                if (sel == 0) return 0;
-                if (sel < 0) return m_Closed.load() ? -1 : 0;
-                continue;
+                HandlePathProbeWire(pktSock, from, fromLen, buf, n);
+                return 0;
             }
-
-            if (n == 0)
-            {
-                if (m_Closed.load()) return -1;
-                continue;
-            }
-            if (n < 8 || memcmp(buf, proto::kMagic, 4) != 0) continue;
-
-            auto wireType = static_cast<proto::WireMsgType>(buf[5]);
             if (wireType == proto::WireMsgType::Punch)
             {
                 if (n >= 24 && memcmp(buf + 8, m_SessionToken, 16) == 0 && buf[6] != static_cast<uint8_t>(m_LocalRole))
@@ -3203,20 +3561,20 @@ namespace osmium
                     ack[5] = static_cast<uint8_t>(proto::WireMsgType::PunchAck);
                     ack[6] = static_cast<uint8_t>(m_LocalRole);
                     memcpy(ack + 8, m_SessionToken, 16);
-                    if (udpConn)
+                    if (wasConnected)
                     {
-                        send(activeSock, reinterpret_cast<const char*>(ack), sizeof(ack), 0);
+                        send(pktSock, reinterpret_cast<const char*>(ack), sizeof(ack), 0);
                     }
                     else
                     {
-                        RawSendTo(activeSock, from, fromLen, ack, sizeof(ack));
+                        RawSendTo(pktSock, from, fromLen, ack, sizeof(ack));
                     }
                 }
-                continue;
+                return 0;
             }
             if (wireType == proto::WireMsgType::PunchAck)
             {
-                continue;
+                return 0;
             }
 
             bool decoded = false;
@@ -3228,28 +3586,146 @@ namespace osmium
             {
                 decoded = UnframePlaintext(buf, static_cast<size_t>(n), outPlaintext);
             }
-            if (decoded)
+            if (!decoded) return 0;
+
+            m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
+            if (!wasConnected && fromLen > 0)
             {
-                m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
-                if (!udpConn && !m_UdpConnected.load(std::memory_order_acquire))
+                const SOCKET curAct = m_ActiveSock.load(std::memory_order_acquire);
+                sockaddr_storage curPeer{};
                 {
-                    AdoptPeerAddress(activeSock, from, fromLen, m_EncryptionEnabled.load(std::memory_order_acquire));
+                    std::lock_guard<std::mutex> pl(m_PeerAddrMutex);
+                    curPeer = m_PeerDirectAddr;
                 }
-                if (outPlaintext.size() > sizeof(proto::AppPacketHeader) &&
-                    static_cast<proto::AppPacketType>(outPlaintext[0]) == proto::AppPacketType::KcpSegment)
+                if (pktSock != curAct || !IsSameAddr(curPeer, from))
                 {
-                    std::vector<uint8_t> kcpRaw = std::move(outPlaintext);
-                    if (HandleIncomingKcpSegment(
-                        kcpRaw.data() + sizeof(proto::AppPacketHeader),
-                        kcpRaw.size() - sizeof(proto::AppPacketHeader),
-                        outPlaintext))
+                    if (m_EncryptionEnabled.load(std::memory_order_acquire))
                     {
-                        return static_cast<int>(outPlaintext.size());
+                        const int newTier = ClassifySockAddrTier(from, m_PreferTailscale);
+                        SwitchActivePath(pktSock, from, fromLen, RouteFromTier(newTier), "peer-initiated-hot-switch");
                     }
-                    continue;
                 }
-                return static_cast<int>(outPlaintext.size());
+                else if (m_ProbePaths.size() <= 1 && !m_UdpConnected.load(std::memory_order_acquire))
+                {
+                    AdoptPeerAddress(pktSock, from, fromLen, m_EncryptionEnabled.load(std::memory_order_acquire));
+                }
             }
+
+            if (outPlaintext.size() > sizeof(proto::AppPacketHeader) &&
+                static_cast<proto::AppPacketType>(outPlaintext[0]) == proto::AppPacketType::KcpSegment)
+            {
+                std::vector<uint8_t> kcpRaw = std::move(outPlaintext);
+                if (HandleIncomingKcpSegment(
+                    kcpRaw.data() + sizeof(proto::AppPacketHeader),
+                    kcpRaw.size() - sizeof(proto::AppPacketHeader),
+                    outPlaintext))
+                {
+                    return static_cast<int>(outPlaintext.size());
+                }
+                return 0;
+            }
+            return static_cast<int>(outPlaintext.size());
+        };
+
+        while (!m_Closed.load())
+        {
+            const SOCKET activeSock = m_ActiveSock.load(std::memory_order_acquire);
+            if (activeSock == INVALID_SOCKET) return -1;
+            const bool udpConn = m_UdpConnected.load(std::memory_order_acquire);
+
+            uint8_t buf[4096];
+            sockaddr_storage from{};
+            int fromLen = sizeof(from);
+            int n = udpConn
+                        ? recv(activeSock, reinterpret_cast<char*>(buf), sizeof(buf), 0)
+                        : recvfrom(activeSock, reinterpret_cast<char*>(buf), sizeof(buf), 0,
+                                   reinterpret_cast<sockaddr*>(&from), &fromLen);
+
+            if (n > 0)
+            {
+                int delivered = processWirePacket(activeSock, from, fromLen, buf, n, udpConn);
+                if (delivered > 0) return delivered;
+                continue;
+            }
+
+            if (n == 0)
+            {
+                if (m_Closed.load()) return -1;
+                continue;
+            }
+
+            // n < 0
+            int wsaErr = WSAGetLastError();
+            if (wsaErr != WSAEWOULDBLOCK)
+            {
+                m_LastRxErr.store(wsaErr, std::memory_order_relaxed);
+                const uint64_t cnt = m_RxErrCount.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (cnt <= 5 || (cnt % 200) == 0)
+                {
+                    OSM_LOG_WARN("OsmiumTransport UDP recv error (count=%llu, wsa=%d, closed=%d)",
+                                 cnt, wsaErr, m_Closed.load() ? 1 : 0);
+                }
+                return m_Closed.load() ? -1 : 0;
+            }
+
+            // Active socket drained: drain any standby sockets (PathProbe/PathProbeAck or peer hot-switch!)
+            SOCKET standbySocks[3] = {m_Sock4, m_Sock6, m_SockTs};
+            bool drainedStandby = false;
+            for (SOCKET ss : standbySocks)
+            {
+                if (ss == INVALID_SOCKET || ss == activeSock) continue;
+                for (int k = 0; k < 16; ++k)
+                {
+                    sockaddr_storage sFrom{};
+                    int sFromLen = sizeof(sFrom);
+                    int sn = recvfrom(ss, reinterpret_cast<char*>(buf), sizeof(buf), 0,
+                                      reinterpret_cast<sockaddr*>(&sFrom), &sFromLen);
+                    if (sn <= 0) break;
+                    drainedStandby = true;
+                    int delivered = processWirePacket(ss, sFrom, sFromLen, buf, sn, false);
+                    if (delivered > 0) return delivered;
+                }
+            }
+            if (drainedStandby) continue;
+
+            // Kernel socket buffer is momentarily drained (end of incoming UDP burst):
+            // flush any trailing batched KCP Aux ACKs immediately with 0ms timer delay!
+            if (m_KcpActive.load(std::memory_order_acquire))
+            {
+                std::vector<std::vector<uint8_t>> tailAcks;
+                {
+                    std::lock_guard<std::mutex> kl(m_KcpMutex);
+                    if (m_KcpAux && m_KcpAux->AckCount() > 0)
+                    {
+                        m_KcpAux->Flush(static_cast<uint32_t>(NowMillis()), tailAcks, 160U);
+                    }
+                }
+                if (!tailAcks.empty())
+                {
+                    SendKcpSegments(tailAcks);
+                }
+            }
+            if (nonBlocking) return 0;
+
+            const uint64_t now = NowMillis();
+            MaybeProbeAlternatePaths(now);
+            if (deadline == 0) deadline = now + static_cast<uint64_t>(timeoutMs);
+            if (now >= deadline) return 0;
+
+            uint64_t remMs = deadline - now;
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(activeSock, &rfds);
+            if (m_Sock4 != INVALID_SOCKET && m_Sock4 != activeSock) FD_SET(m_Sock4, &rfds);
+            if (m_Sock6 != INVALID_SOCKET && m_Sock6 != activeSock) FD_SET(m_Sock6, &rfds);
+            if (m_SockTs != INVALID_SOCKET && m_SockTs != activeSock) FD_SET(m_SockTs, &rfds);
+            timeval tv{};
+            tv.tv_sec = static_cast<long>(remMs / 1000);
+            tv.tv_usec = static_cast<long>((remMs % 1000) * 1000);
+
+            int sel = select(0, &rfds, nullptr, nullptr, &tv);
+            if (sel == 0) return 0;
+            if (sel < 0) return m_Closed.load() ? -1 : 0;
         }
 
         return -1;

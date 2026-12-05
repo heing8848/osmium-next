@@ -91,6 +91,8 @@ namespace osmium
         LONG m_LastAbsDy = 0;
         bool m_LastAbsVirtualDesk = false;
         bool m_LoggedFirstMove = false;
+        bool m_LoggedFirstRelMove = false;
+        bool m_LoggedFirstButton = false;
         bool m_LoggedSendErr = false;
 
         bool m_AllowAgentForwarding = true;

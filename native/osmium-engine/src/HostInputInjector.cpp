@@ -493,6 +493,11 @@ namespace osmium
         if (pkt.isDown)
         {
             const HeldInputRoute route = RouteMouseButton(pkt, HeldInputRoute::None);
+            if (!m_LoggedFirstButton)
+            {
+                m_LoggedFirstButton = true;
+                OSM_LOG_INFO("Host mouse button active (btn=%u, route=%d)", pkt.button, static_cast<int>(route));
+            }
             std::lock_guard<std::mutex> lock(m_HeldMutex);
             m_HeldButtons[idx] = route;
             return;
@@ -707,6 +712,11 @@ namespace osmium
             if (m_VirtualDevices && m_VirtualDevices->HasActiveHidConsumer())
             {
                 m_VirtualDevices->PushMouseDelta(dx, dy);
+                if (!m_LoggedFirstRelMove)
+                {
+                    m_LoggedFirstRelMove = true;
+                    OSM_LOG_INFO("Host mouse relative input active (abs=0, path=USBIP-HID-Col01)");
+                }
                 if (confineRel)
                 {
                     RECT disp{};

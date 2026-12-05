@@ -1274,6 +1274,14 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
         }
 
         m_VideoContext->VideoProcessorSetStreamAutoProcessingMode(m_Vp.Get(), 0, FALSE);
+        // Explicitly disable hidden GPU driver post-processing filters (Intel/NVIDIA VSR,
+        // edge enhancement, noise reduction, anamorphic scaling) so AI-Off mode is 100% raw native output.
+        m_VideoContext->VideoProcessorSetStreamFilter(
+            m_Vp.Get(), 0, D3D11_VIDEO_PROCESSOR_FILTER_NOISE_REDUCTION, FALSE, 0);
+        m_VideoContext->VideoProcessorSetStreamFilter(
+            m_Vp.Get(), 0, D3D11_VIDEO_PROCESSOR_FILTER_EDGE_ENHANCEMENT, FALSE, 0);
+        m_VideoContext->VideoProcessorSetStreamFilter(
+            m_Vp.Get(), 0, D3D11_VIDEO_PROCESSOR_FILTER_ANAMORPHIC_SCALING, FALSE, 0);
 
         ComPtr<ID3D11VideoContext1> vc1;
         if (SUCCEEDED(m_VideoContext.As(&vc1)))
@@ -1326,20 +1334,51 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
         std::lock_guard<std::mutex> lock(m_RenderMutex);
         OsmiumVideoEnhanceConfig clean{};
         clean.engineMode = std::clamp<int32_t>(cfg.engineMode, 0, 2);
-        clean.upscaleMode = std::clamp<int32_t>(cfg.upscaleMode, 0, 1);
-        clean.sharpenStrength = std::clamp<int32_t>(cfg.sharpenStrength, 0, 100);
-        clean.clarityBoost = std::clamp<int32_t>(cfg.clarityBoost, 0, 100);
-        clean.denoiseStrength = std::clamp<int32_t>(cfg.denoiseStrength, 0, 100);
-        clean.frameInterpMode = std::clamp<int32_t>(cfg.frameInterpMode, 0, 1);
+        if (clean.engineMode == 0)
+        {
+            clean.upscaleMode = 0;
+            clean.sharpenStrength = 0;
+            clean.clarityBoost = 0;
+            clean.denoiseStrength = 0;
+            clean.frameInterpMode = 0;
+        }
+        else
+        {
+            clean.upscaleMode = std::clamp<int32_t>(cfg.upscaleMode, 0, 1);
+            clean.sharpenStrength = std::clamp<int32_t>(cfg.sharpenStrength, 0, 100);
+            clean.clarityBoost = std::clamp<int32_t>(cfg.clarityBoost, 0, 100);
+            clean.denoiseStrength = std::clamp<int32_t>(cfg.denoiseStrength, 0, 100);
+            clean.frameInterpMode = std::clamp<int32_t>(cfg.frameInterpMode, 0, 1);
+        }
 
         const bool modeChanged = (clean.engineMode != m_EnhanceCfg.engineMode);
         m_EnhanceCfg = clean;
         m_EnhanceEngineMode.store(clean.engineMode, std::memory_order_release);
-        if (modeChanged)
+        if (modeChanged || clean.engineMode == 0)
         {
             m_EnhancePrevValid = false;
             m_CpuPrevValid = false;
             m_InterpPendingForFrame = false;
+        }
+        if (clean.engineMode == 0)
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                m_EnhanceVpOutView[i].Reset();
+                m_EnhanceSrv[i].Reset();
+                m_EnhanceTex[i].Reset();
+            }
+            m_EnhanceW = 0;
+            m_EnhanceH = 0;
+            m_EnhanceFmt = DXGI_FORMAT_UNKNOWN;
+            m_CpuWorkBuf.clear();
+            m_CpuWorkBuf.shrink_to_fit();
+            m_CpuOutBuf.clear();
+            m_CpuOutBuf.shrink_to_fit();
+            m_CpuPrevBuf.clear();
+            m_CpuPrevBuf.shrink_to_fit();
+            m_CpuBufW = 0;
+            m_CpuBufH = 0;
         }
         OSM_LOG_INFO("ClientVideoDecoder enhance config updated: engine=%d upscale=%d sharpen=%d clarity=%d denoise=%d interp=%d",
                      clean.engineMode, clean.upscaleMode, clean.sharpenStrength, clean.clarityBoost,

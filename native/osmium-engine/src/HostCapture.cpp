@@ -454,6 +454,8 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         m_DxgiPointerSeen = false;
         m_DxgiPointerVisible = false;
         m_DxgiPointerHasShape = false;
+        m_DxgiPointerTransparent = false;
+        HostSystemAgent::NotifyDxgiPointerState(false, true, false);
         m_DxgiPointerX = 0;
         m_DxgiPointerY = 0;
         m_DxgiPointerW = 0;
@@ -693,6 +695,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
 
         if (frameInfo.PointerShapeBufferSize == 0)
         {
+            HostSystemAgent::NotifyDxgiPointerState(true, m_DxgiPointerVisible, m_DxgiPointerTransparent);
             return;
         }
 
@@ -811,10 +814,22 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             return;
         }
 
+        bool allTransparent = true;
+        for (size_t i = 0; i < pixelCount; ++i)
+        {
+            if ((m_DxgiPointerBlack[i] & 0x00FFFFFFU) != 0U ||
+                (m_DxgiPointerWhite[i] & 0x00FFFFFFU) != 0x00FFFFFFU)
+            {
+                allTransparent = false;
+                break;
+            }
+        }
+        m_DxgiPointerTransparent = allTransparent;
         m_DxgiPointerW = curW;
         m_DxgiPointerH = curH;
         m_DxgiPointerHasShape = true;
         ++m_DxgiPointerShapeGen;
+        HostSystemAgent::NotifyDxgiPointerState(true, m_DxgiPointerVisible, m_DxgiPointerTransparent);
     }
 
     bool HostCapture::RefreshMonitorBoundsForGdi()
@@ -1505,7 +1520,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         // when DWM already composites software cursors into the desktop surface.
         if (m_DxgiPointerSeen && (!m_DxgiPointerVisible || m_DxgiPointerHasShape))
         {
-            cursorVisible = m_DxgiPointerVisible && m_DxgiPointerHasShape;
+            cursorVisible = m_DxgiPointerVisible && m_DxgiPointerHasShape && !m_DxgiPointerTransparent;
             if (cursorVisible)
             {
                 drawX = m_DxgiPointerX;
@@ -1588,6 +1603,22 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                         DrawIconEx(m_CursorWhiteDc, 0, 0, ci.hCursor, 0, 0, aniStep, nullptr, DI_NORMAL);
                         GdiFlush();
 
+                        bool gdiAllTransparent = true;
+                        for (int y = 0; y < curH && gdiAllTransparent; ++y)
+                        {
+                            const uint32_t* bRow = m_CursorBlackBits + static_cast<size_t>(y) * stride;
+                            const uint32_t* wRow = m_CursorWhiteBits + static_cast<size_t>(y) * stride;
+                            for (int x = 0; x < curW; ++x)
+                            {
+                                if ((bRow[x] & 0x00FFFFFFU) != 0U || (wRow[x] & 0x00FFFFFFU) != 0x00FFFFFFU)
+                                {
+                                    gdiAllTransparent = false;
+                                    break;
+                                }
+                            }
+                        }
+                        nv12.uploadedGdiTransparent = gdiAllTransparent;
+
                         const size_t tightCount = static_cast<size_t>(curW) * static_cast<size_t>(curH);
                         bool pixelsChanged = handleChanged || aniAdvanced ||
                             m_CursorPrevBlack.size() != tightCount || m_CursorPrevWhite.size() != tightCount;
@@ -1637,7 +1668,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
 
                     drawX = cx - nv12.uploadedHotX;
                     drawY = cy - nv12.uploadedHotY;
-                    cursorVisible = true;
+                    cursorVisible = !nv12.uploadedGdiTransparent;
                 }
             }
         }

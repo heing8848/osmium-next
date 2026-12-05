@@ -67,7 +67,11 @@ public sealed partial class RemoteSessionWindow : Window
 
     private void VideoInputSurface_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
+        _pointerInVideoSurface = true;
+        _pointerInTopBar = false;
+        EnsureChildHwndsSubclassed();
         UpdateCachedVideoSurfaceBounds();
+        UpdateLocalVideoCursorVisibility();
         if (_clientHandle == IntPtr.Zero || _isCursorCaptured || _isClosed || _remoteSessionEnded ||
             _openFlyoutCount > 0) return;
         var pt = e.GetCurrentPoint(VideoInputSurface);
@@ -76,6 +80,74 @@ public sealed partial class RemoteSessionWindow : Window
     }
 
     private volatile int _xamlPressedButtonsMask;
+
+    // Unified click forwarder (mirrors UU Remote's normal-mouse click delivery while preserving
+    // sub-millisecond RawInput latency when physical mice fire WM_INPUT):
+    // - Physical USB/BT mouse in 3D mode: WM_INPUT delivers button down/up immediately; XAML/Win32
+    //   sees the same press within <=25ms and is cleanly deduplicated.
+    // - Precision Touchpad / clickpad / pen / touch (e.g. Surface Book): HID Digitizer does NOT
+    //   emit RIM_TYPEMOUSE button flags, so XAML/Win32 delivers 100% of clicks in 3D mode!
+    private void SendClientMouseButtonUnified(byte btn, bool isDown, bool fromRawInput)
+    {
+        if (btn < 1 || btn > 5) return;
+        IntPtr handle = Volatile.Read(ref _clientHandle);
+        if (handle == IntPtr.Zero || _isClosed || _remoteSessionEnded) return;
+
+        int bit = 1 << (btn - 1);
+        long nowMs = Environment.TickCount64;
+
+        if (fromRawInput)
+        {
+            if (isDown)
+            {
+                Volatile.Write(ref _lastRawBtnDownTickMs[btn], nowMs);
+                _rawPressedButtonsMask |= bit;
+                NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 1);
+            }
+            else
+            {
+                _rawPressedButtonsMask &= ~bit;
+                _xamlPressedButtonsMask &= ~bit;
+                NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 0);
+            }
+            return;
+        }
+
+        if (isDown)
+        {
+            if (_isCursorCaptured)
+            {
+                if ((_rawPressedButtonsMask & bit) != 0 ||
+                    (nowMs - Volatile.Read(ref _lastRawBtnDownTickMs[btn])) <= 25)
+                {
+                    return;
+                }
+
+                lock (_mousePacerLock)
+                {
+                    if (_clientHandle != IntPtr.Zero && !_isClosed && !_remoteSessionEnded)
+                    {
+                        FlushPendingMouseLocked(_clientHandle, Stopwatch.GetTimestamp());
+                    }
+                }
+            }
+
+            if ((_xamlPressedButtonsMask & bit) != 0) return;
+            _xamlPressedButtonsMask |= bit;
+            NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 1);
+        }
+        else
+        {
+            _xamlPressedButtonsMask &= ~bit;
+            if ((_rawPressedButtonsMask & bit) != 0)
+            {
+                // RawInput still owns the down state; let RawInput UP release unless this was a
+                // mismatched Win32/touchpad release.
+                return;
+            }
+            NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 0);
+        }
+    }
 
     private void VideoInputSurface_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
@@ -91,6 +163,8 @@ public sealed partial class RemoteSessionWindow : Window
             _openFlyoutCount = 0;
         }
 
+        _pointerInVideoSurface = true;
+        _pointerInTopBar = false;
         _isWindowFocused = true;
         VideoInputSurface.Focus(FocusState.Programmatic);
         UpdateCachedVideoSurfaceBounds();
@@ -104,13 +178,7 @@ public sealed partial class RemoteSessionWindow : Window
             return;
         }
 
-        bool wasCapturedBefore = _isCursorCaptured;
         SyncKeyboardHookAndCursorCapture();
-
-        // If cursor was ALREADY captured before this press, WM_INPUT (RawInput) already forwarded
-        // this button down. If capture just engaged inside SyncKeyboardHookAndCursorCapture above,
-        // WM_INPUT fired while uncaptured, so we MUST NOT swallow this press!
-        if (wasCapturedBefore) return;
 
         var pt = e.GetCurrentPoint(VideoInputSurface);
         if (!_isCursorCaptured)
@@ -122,8 +190,7 @@ public sealed partial class RemoteSessionWindow : Window
         byte btn = PressedButtonOf(pt.Properties.PointerUpdateKind);
         if (btn != 0)
         {
-            _xamlPressedButtonsMask |= (1 << (btn - 1));
-            NativeMethods.Osmium_ClientSendMouseButton(_clientHandle, btn, 1);
+            SendClientMouseButtonUnified(btn, isDown: true, fromRawInput: false);
             if (!_isCursorCaptured)
             {
                 VideoInputSurface.CapturePointer(e.Pointer);
@@ -144,13 +211,10 @@ public sealed partial class RemoteSessionWindow : Window
             SendAbsoluteMouseImmediate(nx, ny, force: true);
         }
 
-        // Still forward the release when cursor capture engaged mid-drag: the press went out
-        // through XAML, and the engine ignores ups for buttons it never sent down.
         byte btn = ReleasedButtonOf(pt.Properties.PointerUpdateKind);
         if (btn != 0)
         {
-            _xamlPressedButtonsMask &= ~(1 << (btn - 1));
-            NativeMethods.Osmium_ClientSendMouseButton(_clientHandle, btn, 0);
+            SendClientMouseButtonUnified(btn, isDown: false, fromRawInput: false);
             try
             {
                 VideoInputSurface.ReleasePointerCapture(e.Pointer);
@@ -186,21 +250,20 @@ public sealed partial class RemoteSessionWindow : Window
     private void VideoInputSurface_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
         // WinUI raises PointerPressed/PointerReleased only for the first press and last release;
-        // pressing or releasing another button while one is held arrives as PointerMoved.
-        if (_clientHandle != IntPtr.Zero && !_isCursorCaptured && !_isClosed && !_remoteSessionEnded)
+        // pressing or releasing another button while one is held (e.g. RMB aim + LMB fire)
+        // arrives as PointerMoved — handle in BOTH captured 3D mode and uncaptured desktop mode!
+        if (_clientHandle != IntPtr.Zero && !_isClosed && !_remoteSessionEnded)
         {
             var kind = e.GetCurrentPoint(VideoInputSurface).Properties.PointerUpdateKind;
             byte released = ReleasedButtonOf(kind);
             byte pressed = PressedButtonOf(kind);
             if (released != 0)
             {
-                _xamlPressedButtonsMask &= ~(1 << (released - 1));
-                NativeMethods.Osmium_ClientSendMouseButton(_clientHandle, released, 0);
+                SendClientMouseButtonUnified(released, isDown: false, fromRawInput: false);
             }
             else if (pressed != 0 && _openFlyoutCount == 0)
             {
-                _xamlPressedButtonsMask |= (1 << (pressed - 1));
-                NativeMethods.Osmium_ClientSendMouseButton(_clientHandle, pressed, 1);
+                SendClientMouseButtonUnified(pressed, isDown: true, fromRawInput: false);
             }
         }
 
@@ -233,7 +296,13 @@ public sealed partial class RemoteSessionWindow : Window
 
     private void VideoInputSurface_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        if (_clientHandle == IntPtr.Zero || _isCursorCaptured) return;
+        if (_clientHandle == IntPtr.Zero || _remoteSessionEnded) return;
+        if (_isCursorCaptured &&
+            (Environment.TickCount64 - Volatile.Read(ref _lastRawWheelTickMs)) <= 25)
+        {
+            e.Handled = true;
+            return;
+        }
         var pt = e.GetCurrentPoint(VideoInputSurface);
         short delta = (short)pt.Properties.MouseWheelDelta;
         if (pt.Properties.IsHorizontalMouseWheel)
@@ -262,6 +331,8 @@ public sealed partial class RemoteSessionWindow : Window
 
     private void VideoInputSurface_PointerExited(object sender, PointerRoutedEventArgs e)
     {
+        _pointerInVideoSurface = false;
+        UpdateLocalVideoCursorVisibility();
     }
 
     private bool IsTextInputFocused()
@@ -417,12 +488,14 @@ public sealed partial class RemoteSessionWindow : Window
         if (!_isWindowFocused)
         {
             ReleaseCursorCapture(manualPause: false);
+            UpdateLocalVideoCursorVisibility();
             SetLowLevelKeyboardHook(false);
             ReleaseHeldRemoteInput(includeKeys: true);
         }
         else
         {
             SyncKeyboardHookAndCursorCapture();
+            UpdateLocalVideoCursorVisibility();
             OnSessionWindowActivatedForClipboard();
         }
     }
@@ -432,6 +505,7 @@ public sealed partial class RemoteSessionWindow : Window
     private void ReleaseHeldRemoteInput(bool includeKeys)
     {
         _xamlPressedButtonsMask = 0;
+        _rawPressedButtonsMask = 0;
         IntPtr handle = _clientHandle;
         if (handle == IntPtr.Zero || _remoteSessionEnded) return;
         NativeMethods.Osmium_ClientReleaseHeldInput(handle, includeKeys ? 1 : 0);
@@ -659,6 +733,10 @@ public sealed partial class RemoteSessionWindow : Window
                 Target = _hwnd
             };
             _rawInputRegistered = RegisterRawInputDevices([rid], 1, (uint)Marshal.SizeOf<RawInputDevice>());
+            if (!_rawInputRegistered)
+            {
+                App.Engine.Logging.Warn($"RegisterRawInputDevices failed (err={Marshal.GetLastWin32Error()})");
+            }
         }
 
         AttachClipboardListener();
@@ -711,12 +789,13 @@ public sealed partial class RemoteSessionWindow : Window
         {
             if (blank)
             {
-                if (_blankCursor == IntPtr.Zero) return;
                 foreach (IntPtr h in _ownedSubclassedHwnds)
                 {
                     if (!IsWindow(h)) continue;
-                    IntPtr prev = SetClassLongPtr(h, GclpHCursor, _blankCursor);
-                    if (prev != _blankCursor && !_savedClassCursors.ContainsKey(h))
+                    // Set NULL class cursor (matching UU Remote's SetCursor(NULL) discipline) so
+                    // Windows never repaints IDC_ARROW on mouse moves before WM_SETCURSOR runs.
+                    IntPtr prev = SetClassLongPtr(h, GclpHCursor, IntPtr.Zero);
+                    if (prev != IntPtr.Zero && !_savedClassCursors.ContainsKey(h))
                     {
                         _savedClassCursors[h] = prev;
                     }
@@ -880,9 +959,28 @@ public sealed partial class RemoteSessionWindow : Window
                 {
                     if (msg == WmSetCursor)
                     {
-                        IntPtr blank = win._blankCursor;
-                        if (blank != IntPtr.Zero) SetCursor(blank);
+                        SetCursor(IntPtr.Zero);
                         return new IntPtr(1);
+                    }
+
+                    // Win32 mouse-button fallback during 3D cursor lock (mirrors UU Remote's
+                    // normal-window click handling): guarantees clicks from Precision Touchpads,
+                    // clickpads, pens, and any WinUI child bridge reach the host with 0ms delay
+                    // while deduplicating against WM_INPUT & XAML PointerPressed.
+                    if (msg == WmLButtonDown) win.SendClientMouseButtonUnified(1, isDown: true, fromRawInput: false);
+                    else if (msg == WmLButtonUp) win.SendClientMouseButtonUnified(1, isDown: false, fromRawInput: false);
+                    else if (msg == WmRButtonDown) win.SendClientMouseButtonUnified(3, isDown: true, fromRawInput: false);
+                    else if (msg == WmRButtonUp) win.SendClientMouseButtonUnified(3, isDown: false, fromRawInput: false);
+                    else if (msg == WmMButtonDown) win.SendClientMouseButtonUnified(2, isDown: true, fromRawInput: false);
+                    else if (msg == WmMButtonUp) win.SendClientMouseButtonUnified(2, isDown: false, fromRawInput: false);
+                    else if (msg == WmXButtonDown || msg == WmXButtonUp)
+                    {
+                        uint xBtn = (((uint)wParam.ToInt64()) >> 16) & 0xFFFFU;
+                        byte btn = xBtn == 1 ? (byte)4 : (xBtn == 2 ? (byte)5 : (byte)0);
+                        if (btn != 0)
+                        {
+                            win.SendClientMouseButtonUnified(btn, isDown: msg == WmXButtonDown, fromRawInput: false);
+                        }
                     }
 
                     if (msg == WmMouseMove || msg == WmPointerUpdate || msg == WmPointerEnter || msg == WmMouseActivate)
@@ -893,10 +991,17 @@ public sealed partial class RemoteSessionWindow : Window
                         }
 
                         IntPtr res = CallWindowProc(entry.PrevWndProc, hwnd, msg, wParam, lParam);
-                        IntPtr blank = win._blankCursor;
-                        if (blank != IntPtr.Zero) SetCursor(blank);
+                        SetCursor(IntPtr.Zero);
                         return res;
                     }
+                }
+                else if (msg == WmSetCursor && win.ShouldHideUncapturedLocalCursor(lParam))
+                {
+                    // In Smart Mode / Host-Rendered Cursor modes, hide the local client arrow
+                    // strictly over the video surface so only the remote/game cursor is visible
+                    // ("融入游戏中", matching UU Remote's controlled_mouse behavior).
+                    SetCursor(IntPtr.Zero);
+                    return new IntPtr(1);
                 }
             }
 

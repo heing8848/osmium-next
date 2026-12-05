@@ -37,19 +37,65 @@ public sealed partial class RemoteSessionWindow : Window
         {
             _winUiBlankCursor = InputDesktopResourceCursor.CreateFromModule("OsmiumEngine.dll", 101);
         }
-        catch
+        catch (Exception ex1)
         {
             try
             {
                 string dllPath = Path.Combine(AppContext.BaseDirectory, "OsmiumEngine.dll");
                 _winUiBlankCursor = InputDesktopResourceCursor.CreateFromModule(dllPath, 101);
             }
-            catch
+            catch (Exception ex2)
             {
+                if (!_loggedBlankCursorError)
+                {
+                    _loggedBlankCursorError = true;
+                    App.Engine.Logging.Warn($"InputDesktopResourceCursor.CreateFromModule(101) failed: {ex1.Message} | {ex2.Message}");
+                }
             }
         }
 
         return _winUiBlankCursor;
+    }
+
+    private bool ShouldHideUncapturedLocalCursor(IntPtr wmSetCursorLParam)
+    {
+        // Only hide inside the client video area (HTCLIENT = 1) so window resize borders remain normal.
+        if ((((uint)wmSetCursorLParam.ToInt64()) & 0xFFFFU) != 1U) return false;
+        if (_mouseMode == 0 || !_firstVideoFrameSeen || !_isWindowFocused || _remoteSessionEnded ||
+            _openFlyoutCount > 0 || _pointerInTopBar || IsWindowMinimizedOrHidden())
+        {
+            return false;
+        }
+        return TrySampleCurrentCursorNorm(out _, out _);
+    }
+
+    private void UpdateLocalVideoCursorVisibility()
+    {
+        if (_isClosed) return;
+        bool hideOverVideo =
+            _isCursorCaptured ||
+            (_mouseMode != 0 &&
+             _firstVideoFrameSeen &&
+             _pointerInVideoSurface &&
+             !_pointerInTopBar &&
+             _openFlyoutCount == 0 &&
+             _isWindowFocused &&
+             !_remoteSessionEnded &&
+             !IsWindowMinimizedOrHidden());
+
+        InputCursor? target = hideOverVideo ? EnsureWinUiBlankCursor() : null;
+        VideoInputSurface.CustomCursor = target;
+        VideoStageGrid.CustomCursor = target;
+
+        if (hideOverVideo)
+        {
+            SetCursor(IntPtr.Zero);
+        }
+        else if (!_isCursorCaptured)
+        {
+            IntPtr arrow = LoadCursor(IntPtr.Zero, (IntPtr)IdcArrow);
+            if (arrow != IntPtr.Zero) SetCursor(arrow);
+        }
     }
 
     private void EngageCursorCapture()
@@ -64,6 +110,27 @@ public sealed partial class RemoteSessionWindow : Window
             if (VideoInputSurface.ActualWidth < 16 || VideoInputSurface.ActualHeight < 16) return;
 
             EnsureChildHwndsSubclassed();
+            if (!_rawInputRegistered)
+            {
+                var rid = new RawInputDevice
+                {
+                    UsagePage = 0x01,
+                    Usage = 0x02,
+                    Flags = RidevInputSink,
+                    Target = _hwnd
+                };
+                _rawInputRegistered = RegisterRawInputDevices([rid], 1, (uint)Marshal.SizeOf<RawInputDevice>());
+            }
+
+            _pointerInTopBar = false;
+            _pointerInVideoSurface = true;
+            if (_isFullscreen && AppTitleBar.Visibility == Visibility.Visible)
+            {
+                _fullscreenBarHideTimer.Stop();
+                AppTitleBar.Visibility = Visibility.Collapsed;
+                UpdateTitleBarPassthroughRegions();
+            }
+
             UpdateCachedVideoSurfaceBounds();
 
             float scale = (float)VideoInputSurface.XamlRoot.RasterizationScale;
@@ -85,6 +152,7 @@ public sealed partial class RemoteSessionWindow : Window
             if (blankUi != null)
             {
                 RootSessionGrid.CustomCursor = blankUi;
+                VideoStageGrid.CustomCursor = blankUi;
                 VideoInputSurface.CustomCursor = blankUi;
             }
 
@@ -97,10 +165,7 @@ public sealed partial class RemoteSessionWindow : Window
             _isCursorCaptured = true;
 
             SetBlankClassCursors(true);
-            if (_blankCursor != IntPtr.Zero)
-            {
-                SetCursor(_blankCursor);
-            }
+            SetCursor(IntPtr.Zero);
 
             if (!_cursorHidden)
             {
@@ -114,7 +179,7 @@ public sealed partial class RemoteSessionWindow : Window
 
             // Avoid 1x1 ClipCursor trap which breaks Precision Touchpads (e.g., Surface Book)
             // and some high-DPI mouse drivers. Instead, clip to a comfortable centered safe box
-            // strictly inside VideoInputSurface and silently recenter whenever cursor drifts >24px.
+            // strictly inside VideoInputSurface and silently recenter whenever cursor drifts.
             int halfW = Math.Clamp(widthPx / 4, 24, 160);
             int halfH = Math.Clamp(heightPx / 4, 24, 160);
             int clipLeft = Math.Max(topLeft.X + 4, cx - halfW);
@@ -142,18 +207,20 @@ public sealed partial class RemoteSessionWindow : Window
                 return;
             }
 
-            if (_blankCursor != IntPtr.Zero)
-            {
-                SetCursor(_blankCursor);
-            }
+            // Match UU Remote (GameViewer.exe): immediately call SetCursor(NULL) after ClipCursor+SetCursorPos.
+            SetCursor(IntPtr.Zero);
+
+            App.Engine.Logging.Info(
+                $"3D cursor capture engaged (mode={_mouseMode}, rawReg={_rawInputRegistered}, winUiBlank={blankUi != null}, clip=[{clipLeft},{clipTop},{clipRight},{clipBottom}])");
 
             UpdateMouseModeStatusLabel();
             ShowTopToast(_hostStatus.VirtualMouseHardware
                 ? "游戏视角已锁定（硬件 HID 相对鼠标 · 按 Ctrl+Alt+Shift+M 解锁）"
                 : LocalizationService.GetString("Session_ToastCursorCaptured"));
         }
-        catch
+        catch (Exception ex)
         {
+            App.Engine.Logging.Warn($"EngageCursorCapture failed: {ex.Message}");
             ReleaseCursorCapture(manualPause: false);
         }
     }
@@ -203,8 +270,8 @@ public sealed partial class RemoteSessionWindow : Window
         if (manualPause) _userPausedVirtualCapture = true;
 
         ReleaseCursorCaptureWin32();
-        VideoInputSurface.CustomCursor = null;
         RootSessionGrid.CustomCursor = null;
+        UpdateLocalVideoCursorVisibility();
         UpdateMouseModeStatusLabel();
     }
 
@@ -596,15 +663,18 @@ public sealed partial class RemoteSessionWindow : Window
         if (AiEnhanceEngineOffItem == null) return;
         var st = App.Engine.SettingsService.Settings;
         int engine = Math.Clamp(st.ClientEnhanceEngine, 0, 2);
-        AiEnhanceEngineOffItem.IsChecked = engine == 0;
+        bool enabled = engine != 0;
+        AiEnhanceEngineOffItem.IsChecked = !enabled;
         AiEnhanceEngineGpuItem.IsChecked = engine == 1;
         AiEnhanceEngineCpuItem.IsChecked = engine == 2;
 
-        AiEnhanceUpscaleItem.IsChecked = st.ClientEnhanceUpscale;
-        AiEnhanceFrameInterpItem.IsChecked = st.ClientEnhanceFrameInterp != 0;
-        AiEnhanceDenoiseItem.IsChecked = st.ClientEnhanceDenoise > 0;
+        // When AI enhancement is OFF, show all sub-toggles unchecked so the menu truthfully reflects
+        // zero active post-processing and unchecking a sub-item can never silently re-enable GPU AI.
+        AiEnhanceUpscaleItem.IsChecked = enabled && st.ClientEnhanceUpscale;
+        AiEnhanceFrameInterpItem.IsChecked = enabled && st.ClientEnhanceFrameInterp != 0;
+        AiEnhanceDenoiseItem.IsChecked = enabled && st.ClientEnhanceDenoise > 0;
 
-        int sh = Math.Clamp(st.ClientEnhanceSharpen, 0, 100);
+        int sh = enabled ? Math.Clamp(st.ClientEnhanceSharpen, 0, 100) : 0;
         AiSharpen0Item.IsChecked = sh < 15;
         AiSharpen30Item.IsChecked = sh >= 15 && sh < 45;
         AiSharpen55Item.IsChecked = sh >= 45 && sh < 70;
@@ -616,15 +686,26 @@ public sealed partial class RemoteSessionWindow : Window
         IntPtr h = Volatile.Read(ref _clientHandle);
         if (h == IntPtr.Zero || _isClosed || _remoteSessionEnded) return;
         var st = App.Engine.SettingsService.Settings;
-        var cfg = new OsmiumVideoEnhanceConfig
-        {
-            EngineMode = Math.Clamp(st.ClientEnhanceEngine, 0, 2),
-            UpscaleMode = st.ClientEnhanceUpscale ? 1 : 0,
-            SharpenStrength = Math.Clamp(st.ClientEnhanceSharpen, 0, 100),
-            ClarityBoost = Math.Clamp(st.ClientEnhanceClarity, 0, 100),
-            DenoiseStrength = Math.Clamp(st.ClientEnhanceDenoise, 0, 100),
-            FrameInterpMode = st.ClientEnhanceFrameInterp != 0 ? 1 : 0
-        };
+        int mode = Math.Clamp(st.ClientEnhanceEngine, 0, 2);
+        var cfg = mode == 0
+            ? new OsmiumVideoEnhanceConfig
+            {
+                EngineMode = 0,
+                UpscaleMode = 0,
+                SharpenStrength = 0,
+                ClarityBoost = 0,
+                DenoiseStrength = 0,
+                FrameInterpMode = 0
+            }
+            : new OsmiumVideoEnhanceConfig
+            {
+                EngineMode = mode,
+                UpscaleMode = st.ClientEnhanceUpscale ? 1 : 0,
+                SharpenStrength = Math.Clamp(st.ClientEnhanceSharpen, 0, 100),
+                ClarityBoost = Math.Clamp(st.ClientEnhanceClarity, 0, 100),
+                DenoiseStrength = Math.Clamp(st.ClientEnhanceDenoise, 0, 100),
+                FrameInterpMode = st.ClientEnhanceFrameInterp != 0 ? 1 : 0
+            };
         try
         {
             NativeMethods.Osmium_ClientSetVideoEnhance(h, in cfg);
@@ -641,6 +722,8 @@ public sealed partial class RemoteSessionWindow : Window
         {
             var st = App.Engine.SettingsService.Settings;
             st.ClientEnhanceEngine = Math.Clamp(mode, 0, 2);
+            _isUpdatingUi = true;
+            try { SyncAiEnhanceMenuFromSettings(); } finally { _isUpdatingUi = false; }
             App.Engine.SettingsService.SaveSettings();
             ApplyClientVideoEnhanceToNative();
             UpdateOsdDisplay();
@@ -648,7 +731,7 @@ public sealed partial class RemoteSessionWindow : Window
             {
                 1 => "已开启本地 GPU AI 画质增强（超分 / CAS锐化 / 光流平滑）",
                 2 => "已切换为本地 CPU 软件画质增强模式",
-                _ => "已关闭本地 AI 画质增强（恢复原生直出）"
+                _ => "已彻底关闭本地 AI 画质增强（原生画面直出，零后处理）"
             });
         }
     }
@@ -657,23 +740,51 @@ public sealed partial class RemoteSessionWindow : Window
     {
         if (_isUpdatingUi) return;
         var st = App.Engine.SettingsService.Settings;
-        st.ClientEnhanceUpscale = AiEnhanceUpscaleItem.IsChecked;
-        st.ClientEnhanceFrameInterp = AiEnhanceFrameInterpItem.IsChecked ? 1 : 0;
-        st.ClientEnhanceDenoise = AiEnhanceDenoiseItem.IsChecked ? 35 : 0;
-        if (st.ClientEnhanceEngine == 0 &&
-            (st.ClientEnhanceUpscale || st.ClientEnhanceFrameInterp != 0 || st.ClientEnhanceDenoise > 0))
+        bool turnedOnClickedItem = sender is ToggleMenuFlyoutItem { IsChecked: true };
+
+        if (st.ClientEnhanceEngine == 0 && !turnedOnClickedItem)
         {
-            st.ClientEnhanceEngine = 1; // Auto-enable GPU acceleration when user toggles a feature on
+            // Never silently re-enable GPU AI when user unchecks a sub-item while AI is Off.
             _isUpdatingUi = true;
             try { SyncAiEnhanceMenuFromSettings(); } finally { _isUpdatingUi = false; }
+            return;
         }
 
+        if (st.ClientEnhanceEngine == 0 && turnedOnClickedItem)
+        {
+            // User explicitly turned a feature ON from Off state: enable GPU engine with only what is checked.
+            st.ClientEnhanceEngine = 1;
+            st.ClientEnhanceUpscale = AiEnhanceUpscaleItem.IsChecked;
+            st.ClientEnhanceFrameInterp = AiEnhanceFrameInterpItem.IsChecked ? 1 : 0;
+            st.ClientEnhanceDenoise = AiEnhanceDenoiseItem.IsChecked ? 35 : 0;
+            if (!AiEnhanceUpscaleItem.IsChecked && st.ClientEnhanceSharpen > 0 && AiSharpen0Item.IsChecked)
+            {
+                st.ClientEnhanceSharpen = 0;
+                st.ClientEnhanceClarity = 0;
+            }
+        }
+        else
+        {
+            st.ClientEnhanceUpscale = AiEnhanceUpscaleItem.IsChecked;
+            st.ClientEnhanceFrameInterp = AiEnhanceFrameInterpItem.IsChecked ? 1 : 0;
+            st.ClientEnhanceDenoise = AiEnhanceDenoiseItem.IsChecked ? 35 : 0;
+            if (!st.ClientEnhanceUpscale && st.ClientEnhanceFrameInterp == 0 &&
+                st.ClientEnhanceDenoise == 0 && st.ClientEnhanceSharpen == 0 && st.ClientEnhanceClarity == 0)
+            {
+                st.ClientEnhanceEngine = 0;
+            }
+        }
+
+        _isUpdatingUi = true;
+        try { SyncAiEnhanceMenuFromSettings(); } finally { _isUpdatingUi = false; }
         App.Engine.SettingsService.SaveSettings();
         ApplyClientVideoEnhanceToNative();
         UpdateOsdDisplay();
-        ShowTopToast(st.ClientEnhanceFrameInterp != 0
-            ? "已启用 2x 光流插帧平滑与 AI 画质增强"
-            : "已更新本地 AI 画质增强选项");
+        ShowTopToast(st.ClientEnhanceEngine == 0
+            ? "已彻底关闭本地 AI 画质增强（原生画面直出）"
+            : (st.ClientEnhanceFrameInterp != 0
+                ? "已启用 2x 光流插帧平滑与 AI 画质增强"
+                : "已更新本地 AI 画质增强选项"));
     }
 
     private void AiEnhanceSharpen_Click(object sender, RoutedEventArgs e)
@@ -687,9 +798,13 @@ public sealed partial class RemoteSessionWindow : Window
             if (val > 0 && st.ClientEnhanceEngine == 0)
             {
                 st.ClientEnhanceEngine = 1;
-                _isUpdatingUi = true;
-                try { SyncAiEnhanceMenuFromSettings(); } finally { _isUpdatingUi = false; }
             }
+            else if (val == 0 && !st.ClientEnhanceUpscale && st.ClientEnhanceFrameInterp == 0 && st.ClientEnhanceDenoise == 0)
+            {
+                st.ClientEnhanceEngine = 0;
+            }
+            _isUpdatingUi = true;
+            try { SyncAiEnhanceMenuFromSettings(); } finally { _isUpdatingUi = false; }
 
             App.Engine.SettingsService.SaveSettings();
             ApplyClientVideoEnhanceToNative();
@@ -985,6 +1100,7 @@ public sealed partial class RemoteSessionWindow : Window
             App.Engine.SettingsService.SaveSettings();
             NativeMethods.Osmium_ClientSetMouseMode(_clientHandle, 2, 0);
             ReleaseCursorCapture(manualPause: _hostStatus.SmartFullscreenEngaged);
+            UpdateLocalVideoCursorVisibility();
             ShowTopToast("已切回智能游戏鼠标（进 3D 游戏自动锁定 · 桌面绝对定位）");
         }
         else
@@ -1023,6 +1139,7 @@ public sealed partial class RemoteSessionWindow : Window
         App.Engine.SettingsService.SaveSettings();
 
         NativeMethods.Osmium_ClientSetMouseMode(_clientHandle, _mouseMode, _mouseMode == 0 ? 1 : 0);
+        UpdateLocalVideoCursorVisibility();
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!_isClosed)
@@ -1318,6 +1435,8 @@ public sealed partial class RemoteSessionWindow : Window
     {
         if (!_isFullscreen) return;
         _pointerInTopBar = true;
+        _pointerInVideoSurface = false;
+        UpdateLocalVideoCursorVisibility();
         _fullscreenBarHideTimer.Stop();
         AppTitleBar.Visibility = Visibility.Visible;
         UpdateTitleBarPassthroughRegions();
@@ -1326,12 +1445,15 @@ public sealed partial class RemoteSessionWindow : Window
     private void AppTitleBar_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
         _pointerInTopBar = true;
+        _pointerInVideoSurface = false;
+        UpdateLocalVideoCursorVisibility();
         _fullscreenBarHideTimer.Stop();
     }
 
     private void AppTitleBar_PointerExited(object sender, PointerRoutedEventArgs e)
     {
         _pointerInTopBar = false;
+        UpdateLocalVideoCursorVisibility();
         if (_isFullscreen && _openFlyoutCount == 0)
         {
             _fullscreenBarHideTimer.Stop();

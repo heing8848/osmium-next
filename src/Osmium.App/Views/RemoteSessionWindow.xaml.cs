@@ -52,6 +52,16 @@ public sealed partial class RemoteSessionWindow : Window
     private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
     private const uint WmMouseMove = 0x0200;
+    private const uint WmLButtonDown = 0x0201;
+    private const uint WmLButtonUp = 0x0202;
+    private const uint WmRButtonDown = 0x0204;
+    private const uint WmRButtonUp = 0x0205;
+    private const uint WmMButtonDown = 0x0207;
+    private const uint WmMButtonUp = 0x0208;
+    private const uint WmMouseWheel = 0x020A;
+    private const uint WmXButtonDown = 0x020B;
+    private const uint WmXButtonUp = 0x020C;
+    private const uint WmMouseHWheel = 0x020E;
     private const uint WmDisplayChange = 0x007E;
     private const uint WmDpiChanged = 0x02E0;
     private const uint WmParentNotify = 0x0210;
@@ -117,6 +127,11 @@ public sealed partial class RemoteSessionWindow : Window
     private bool _isUpdatingUi;
     private volatile int _openFlyoutCount;
     private volatile bool _pointerInTopBar;
+    private volatile bool _pointerInVideoSurface;
+    private volatile int _rawPressedButtonsMask;
+    private readonly long[] _lastRawBtnDownTickMs = new long[6];
+    private long _lastRawWheelTickMs;
+    private bool _loggedBlankCursorError;
 
     private OsmiumClientStartedDelegate? _startedDel;
     private OsmiumClientStatsDelegate? _statsDel;
@@ -692,6 +707,7 @@ public sealed partial class RemoteSessionWindow : Window
             {
                 if (_isClosed || _remoteSessionEnded) return;
                 _firstVideoFrameSeen = true;
+                UpdateLocalVideoCursorVisibility();
                 NotifyClientReadyForMutualConfirm();
                 if (w > 0 && h > 0)
                 {
@@ -740,6 +756,7 @@ public sealed partial class RemoteSessionWindow : Window
                 if (!_firstVideoFrameSeen && copy.RenderedFrames > 0)
                 {
                     _firstVideoFrameSeen = true;
+                    UpdateLocalVideoCursorVisibility();
                     NotifyClientReadyForMutualConfirm();
                     WaitingProgressRing.IsActive = false;
                     WaitingProgressRing.Visibility = Visibility.Collapsed;

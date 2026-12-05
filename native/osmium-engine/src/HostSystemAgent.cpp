@@ -753,6 +753,11 @@ namespace osmium
 
             bool smoothedLocked = false;
             int unlockStreak = 0;
+
+            uint64_t lastDxgiUpdateMs = 0;
+            bool dxgiSeen = false;
+            bool dxgiVisible = true;
+            bool dxgiTransparent = false;
         };
 
         SmartCursorDetectorState& GetSmartCursorDetectorState()
@@ -886,6 +891,16 @@ namespace osmium
         st.lastInjectTargetY = screenY;
     }
 
+    void HostSystemAgent::NotifyDxgiPointerState(bool seen, bool visible, bool transparent)
+    {
+        auto& st = GetSmartCursorDetectorState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        st.lastDxgiUpdateMs = NowMillis();
+        st.dxgiSeen = seen;
+        st.dxgiVisible = visible;
+        st.dxgiTransparent = transparent;
+    }
+
     void HostSystemAgent::ResetSmartCursorDetector()
     {
         auto& st = GetSmartCursorDetectorState();
@@ -900,6 +915,10 @@ namespace osmium
         st.freeMoveStreak = 0;
         st.smoothedLocked = false;
         st.unlockStreak = 0;
+        st.lastDxgiUpdateMs = 0;
+        st.dxgiSeen = false;
+        st.dxgiVisible = true;
+        st.dxgiTransparent = false;
     }
 
     bool HostSystemAgent::IsSmartFullscreenOrCursorLocked(RECT targetDisplayRect)
@@ -918,9 +937,9 @@ namespace osmium
             }
             if (st.smoothedLocked)
             {
-                // 2-tick hysteresis (~100ms at 50ms poll) prevents 1-frame cursor swap flicker
-                // during game transitions without feeling sluggish when opening pause menus.
-                if (++st.unlockStreak >= 2)
+                // 6-tick hysteresis (~300ms at 50ms poll) prevents game cursor-lock drops during
+                // frame hitches or brief cursor swaps while still unlocking promptly for pause menus.
+                if (++st.unlockStreak >= 6)
                 {
                     st.smoothedLocked = false;
                     st.unlockStreak = 0;
@@ -957,6 +976,62 @@ namespace osmium
                 _wcsicmp(cls, L"Shell_TrayWnd") != 0 &&
                 _wcsicmp(cls, L"Shell_SecondaryTrayWnd") != 0 &&
                 _wcsicmp(cls, L"Windows.UI.Core.CoreWindow") != 0;
+        }
+
+        // Signal 0: Native DXGI Desktop Duplication hardware pointer visibility / transparency.
+        // Many DX11/DX12/Vulkan/Unity/Unreal 3D games hide the hardware cursor at DWM level
+        // (DXGI PointerPosition.Visible == FALSE or 100% transparent shape) while GDI GetCursorInfo
+        // lags or still reports CURSOR_SHOWING. Guard !dxgiVisible against Windows "hide pointer
+        // while typing" by requiring either recent mouse motion (which immediately un-vanishes
+        // typing cursors in desktop apps) OR active D3D fullscreen / confined cursor.
+        if (fgIsNonShell)
+        {
+            bool dxgiSeen = false;
+            bool dxgiVisible = true;
+            bool dxgiTransparent = false;
+            uint64_t dxgiAgeMs = UINT64_MAX;
+            uint64_t injectAgeMs = UINT64_MAX;
+            {
+                std::lock_guard<std::mutex> lock(st.mutex);
+                dxgiSeen = st.dxgiSeen;
+                dxgiVisible = st.dxgiVisible;
+                dxgiTransparent = st.dxgiTransparent;
+                if (st.lastDxgiUpdateMs != 0 && nowMs >= st.lastDxgiUpdateMs)
+                {
+                    dxgiAgeMs = nowMs - st.lastDxgiUpdateMs;
+                }
+                if (st.lastInjectMs != 0 && nowMs >= st.lastInjectMs)
+                {
+                    injectAgeMs = nowMs - st.lastInjectMs;
+                }
+            }
+            if (dxgiSeen && dxgiAgeMs <= 4000ULL)
+            {
+                if (dxgiTransparent)
+                {
+                    return finalizeLock(true);
+                }
+                if (!dxgiVisible)
+                {
+                    QUERY_USER_NOTIFICATION_STATE quns = QUNS_NOT_PRESENT;
+                    const bool d3dFullscreen =
+                        SUCCEEDED(SHQueryUserNotificationState(&quns)) && quns == QUNS_RUNNING_D3D_FULL_SCREEN;
+                    RECT fgClip{};
+                    bool hasNonScreenClip = false;
+                    if (GetClipCursor(&fgClip))
+                    {
+                        const int cw = fgClip.right - fgClip.left;
+                        const int ch = fgClip.bottom - fgClip.top;
+                        const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                        const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                        hasNonScreenClip = (cw > 0 && ch > 0 && (cw < vw - 4 || ch < vh - 4));
+                    }
+                    if (injectAgeMs <= 2500ULL || d3dFullscreen || hasNonScreenClip)
+                    {
+                        return finalizeLock(true);
+                    }
+                }
+            }
         }
 
         // Note: Do NOT blindly lock to 3D relative camera on QUNS_RUNNING_D3D_FULL_SCREEN alone —
@@ -1030,8 +1105,8 @@ namespace osmium
                 POINT cur{};
                 if (GetCursorPos(&cur))
                 {
-                    const bool nearWinCenter = (std::abs(cur.x - winCx) <= 4 && std::abs(cur.y - winCy) <= 4);
-                    const bool nearDispCenter = (std::abs(cur.x - dispCx) <= 4 && std::abs(cur.y - dispCy) <= 4);
+                    const bool nearWinCenter = (std::abs(cur.x - winCx) <= 12 && std::abs(cur.y - winCy) <= 12);
+                    const bool nearDispCenter = (std::abs(cur.x - dispCx) <= 12 && std::abs(cur.y - dispCy) <= 12);
                     const bool nearAnyCenter = nearWinCenter || nearDispCenter;
 
                     std::lock_guard<std::mutex> lock(st.mutex);
@@ -1073,7 +1148,7 @@ namespace osmium
                         const LONG distDisp = std::abs(cur.x - dispCx) + std::abs(cur.y - dispCy);
                         if (std::min(distWin, distDisp) > 48)
                         {
-                            if (++st.freeMoveStreak >= 2)
+                            if (++st.freeMoveStreak >= 4)
                             {
                                 st.centerWarpLocked = false;
                                 st.warpStreak = 0;

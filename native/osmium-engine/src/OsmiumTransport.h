@@ -142,6 +142,12 @@ namespace osmium
         // authenticated (AEAD-verified, replay-checked) packet arrives from.
         void OpenPathForMigrationIfSilent(SOCKET sock, uint64_t nowMs);
         void AdoptPeerAddress(SOCKET sock, const sockaddr_storage& from, int fromLen, bool allowChange);
+        SOCKET SocketForCandidateLocked(const sockaddr_storage& addr, int tier) const;
+        void MaybeProbeAlternatePaths(uint64_t nowMs);
+        void MaybeRefreshStandbySockets(uint64_t nowMs);
+        void HandlePathProbeWire(SOCKET recvSock, const sockaddr_storage& from, int fromLen, const uint8_t* buf, int n);
+        void SwitchActivePath(SOCKET newSock, const sockaddr_storage& newPeer, int newPeerLen, int32_t newRoute, const char* reason);
+        void EvaluateBestPathAndSwitch(uint64_t nowMs);
         bool EncryptFrameWithEncKey(const uint8_t* plain, size_t plainLen, uint8_t* outWire, size_t& outWireLen);
         bool FramePlaintext(const uint8_t* plain, size_t plainLen, uint8_t* outWire, size_t& outWireLen);
         bool DecryptFrame(const uint8_t* wire, size_t wireLen, std::vector<uint8_t>& outPlain);
@@ -156,6 +162,31 @@ namespace osmium
         void KcpPumpLoop();
 
         bool EnsureTailscaleSocket(uint32_t ipNetOrder);
+
+        struct ProbePathState
+        {
+            sockaddr_storage addr{};
+            int addrLen = 0;
+            std::string type;
+            int tier = 3;
+            int32_t route = 0;
+            uint32_t candidateId = 0;
+            double smoothedRttMs = 0.0;
+            uint32_t lastRttMs = 0;
+            uint64_t lastSentMs = 0;
+            uint64_t lastPongMs = 0;
+            uint32_t betterStreak = 0;
+            uint32_t probeSuccessCount = 0;
+        };
+
+        std::vector<ProbePathState> m_ProbePaths;
+        uint64_t m_LastPathProbeTickMs = 0;
+        uint64_t m_LastPathProbeSendMs = 0;
+        uint64_t m_LastPathSwitchMs = 0;
+        uint64_t m_LastInterfaceCheckMs = 0;
+        uint32_t m_PathProbeSeq = 0;
+        uint32_t m_ActiveProbeRttMs = 0;
+        uint64_t m_ActiveProbePongMs = 0;
 
         SOCKET m_Sock4 = INVALID_SOCKET;
         SOCKET m_Sock6 = INVALID_SOCKET;
