@@ -220,11 +220,17 @@ namespace osmium
             return IPv4Class::Public;
         }
 
+        bool IsTailscaleIpv6(const in6_addr& a6)
+        {
+            return a6.u.Byte[0] == 0xFD && a6.u.Byte[1] == 0x7A &&
+                   a6.u.Byte[2] == 0x11 && a6.u.Byte[3] == 0x5C &&
+                   a6.u.Byte[4] == 0xA1 && a6.u.Byte[5] == 0xE0;
+        }
+
         bool IsPublicDynamicIPv6(const in6_addr& a6)
         {
             // Allow Tailscale IPv6 ULA prefix (fd7a:115c:a1e0::/48) as direct peer IPv6
-            if (a6.u.Byte[0] == 0xFD && a6.u.Byte[1] == 0x7A &&
-                a6.u.Byte[2] == 0x11 && a6.u.Byte[3] == 0x5C)
+            if (IsTailscaleIpv6(a6))
             {
                 return true;
             }
@@ -259,6 +265,8 @@ namespace osmium
             }
             if (ss.ss_family == AF_INET6)
             {
+                const auto& a6 = reinterpret_cast<const sockaddr_in6*>(&ss)->sin6_addr;
+                if (preferTailscale && IsTailscaleIpv6(a6)) return 0;
                 return 2;
             }
             return 3;
@@ -3355,6 +3363,16 @@ namespace osmium
                 continue;
             }
 
+            // Tailscale IPv4 (100.64/10) and Tailscale IPv6 (fd7a:115c:a1e0::/48) ride the exact
+            // same WireGuard tunnel: never ping-pong proactively between two route-5 Tailscale
+            // candidates on minor jitter unless the active path goes silent.
+            if (p.route == static_cast<int32_t>(TransportRoute::Tailscale) &&
+                curRoute == static_cast<int32_t>(TransportRoute::Tailscale))
+            {
+                p.betterStreak = 0;
+                continue;
+            }
+
             const bool clearlyFaster =
                 (curRttMs > 0.0 && (p.smoothedRttMs + 12.0 <= curRttMs) && (p.smoothedRttMs <= curRttMs * 0.78));
             const bool lanUpgrade =
@@ -3426,6 +3444,7 @@ namespace osmium
 
             for (auto& p : m_ProbePaths)
             {
+                if (p.unreachableUntilMs > nowMs) continue;
                 SOCKET s = SocketForCandidateLocked(p.addr, p.tier);
                 if (s == INVALID_SOCKET) continue;
                 uint8_t pkt[40]{};
@@ -3437,7 +3456,16 @@ namespace osmium
                 memcpy(pkt + 24, &sendUs, 8);
                 memcpy(pkt + 32, &seq, 4);
                 memcpy(pkt + 36, &p.candidateId, 4);
-                RawSendTo(s, p.addr, p.addrLen, pkt, sizeof(pkt));
+                if (!RawSendTo(s, p.addr, p.addrLen, pkt, sizeof(pkt)))
+                {
+                    const int wsa = m_LastTxErr.load(std::memory_order_relaxed);
+                    if (wsa == WSAENETUNREACH || wsa == WSAEHOSTUNREACH || wsa == WSAEADDRNOTAVAIL)
+                    {
+                        // Back off unreachable candidates (e.g. non-routable global IPv6) for 60s
+                        // to eliminate continuous WSAENETUNREACH (10051) log spam.
+                        p.unreachableUntilMs = nowMs + 60000ULL;
+                    }
+                }
                 p.lastSentMs = nowMs;
             }
         }

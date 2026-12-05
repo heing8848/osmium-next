@@ -258,10 +258,11 @@ public sealed partial class RemoteSessionWindow : Window
         int cy = _captureCenterY;
         if (cx == 0 && cy == 0) return;
         if (!GetCursorPos(out var cur)) return;
-        int driftLimitX = Math.Clamp(_captureSafeHalfW / 2, 12, 40);
-        int driftLimitY = Math.Clamp(_captureSafeHalfH / 2, 12, 40);
+        int driftLimitX = Math.Clamp(_captureSafeHalfW / 2, 10, 20);
+        int driftLimitY = Math.Clamp(_captureSafeHalfH / 2, 10, 20);
         if (Math.Abs(cur.X - cx) >= driftLimitX || Math.Abs(cur.Y - cy) >= driftLimitY)
         {
+            _hasPrevRawAbs = false;
             SetCursorPos(cx, cy);
         }
     }
@@ -520,14 +521,18 @@ public sealed partial class RemoteSessionWindow : Window
         IntPtr handle = Interlocked.Exchange(ref _clientHandle, IntPtr.Zero);
         if (handle != IntPtr.Zero)
         {
+            NativeMethods.Osmium_ClientSetCursorCallback(handle, null);
             _launchArgs.OnClientHandleReady?.Invoke(IntPtr.Zero);
             NativeMethods.Osmium_StopClientEmbedded(handle);
         }
 
+        _remoteCursorCache.Clear();
+        _remoteCursorLru.Clear();
         _startedDel = null;
         _statsDel = null;
         _endedDel = null;
         _statusJsonDel = null;
+        _cursorDel = null;
         _auxDataDel = null;
         _logDel = null;
         _wndProcDel = null;

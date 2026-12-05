@@ -1,11 +1,11 @@
 {
-  "version": "next-2.3",
-  "buildNumber": 32,
+  "version": "next-2.4",
+  "buildNumber": 33,
   "releasedAt": "2026-12-06",
-  "notes": "Osmium next-2.3 3D游戏键鼠与光标融合重构 + 多隧道实时探测热切换 + AI关闭彻底直出（Windows 强烈推荐升级）：\n1. 对齐 UU 远程底层机制，彻底修复 3D 游戏鼠标点按无反应与白色系统光标全程悬浮问题：\n   - 客户端重写 3D 锁鼠状态下的点击与滚轮管线：移除此前吞掉全部 XAML/触控板点击的提前返回，统一融合 WM_INPUT 原始鼠标、Win32 鼠标消息与 WinUI 指针/精准触控板点击并配合引擎层防重去抖，彻底解决 3D 模式下点按无反应（含 Surface Book 精准触控板与物理鼠标）；\n   - 光标隐藏改为 UU 同款 `SetCursor(NULL)` + 窗口类空光标 + 全层级 `CursorLockGrid`（含 `VideoStageGrid`），并在智能鼠标/主机渲染光标模式下自动隐藏本地客户端白色箭头，使鼠标真正融入游戏画面（移到顶部栏、弹窗或切出窗口时立即恢复）；\n   - 被控端新增 DXGI 桌面复制硬件光标可见性与全透明光标位图双重检测（接入智能 3D 锁鼠，且自动过滤全透明游戏光标防止残影），同时放宽 DPI 缩放中心回正容差并加固防抖滞后。\n2. 新增多隧道实时对比与不断连无缝热切换（LAN IPv4 / Tailscale / 公网 IPv6 / IPv4 P2P）：\n   - 建连阶段新增 RTT 感知竞速（Tailscale 命中后给予 120ms 窗口让局域网与直连 IPv6/IPv4 比对实测延迟，避免慢速 DERP 抢占更快直连）；\n   - 会话期间保留全部备用 UDP 套接字与候选隧道，每 2–5 秒发送轻量认证探测包持续比对延迟，每 15 秒扫描新上线网卡；一旦发现延迟更低（低 >=12ms 且 >=22%）或局域网新隧道/主链路劣化，客户端自动无缝热切换隧道、被控端随首个认证包自动跟随，全程零断连、零黑屏、不断音。\n3. 彻底修复「关闭 AI 增强后画面仍像在渲染/处理」的双重根因：\n   - 修复 AI 菜单关闭后子项仍显示勾选、且取消勾选子项会反向静默重新开启 GPU AI 的交互陷阱；关闭时清零全部增强参数并释放 GPU/CPU 增强纹理与缓冲；\n   - 在 `ID3D11VideoProcessor` 显式关闭驱动级降噪/边缘锐化/变形缩放滤镜，阻止 Intel/NVIDIA 显卡驱动暗中介入后处理；\n   - 修复高延迟但 `0%` 丢包链路上客户端偶发重排触发误判 `Emergency IDR shrink`、导致主机每 10 秒反复在原画与 `960x640` 模糊低清之间来回拉锯的问题。",
+  "notes": "Osmium next-2.4 对标 UU 远程独立光标流 + 3D 自由视角无限旋转与点按彻底修复 + Tailscale 双栈热切换稳态 + 更新检测修复（双端强烈建议升级）：\n1. 全新独立光标流（HostCursorShape 0x43），彻底复刻 UU 远程「3D 隐藏 + ALT 呼出游戏定制光标」体验：\n   - 被控端改用双底色（纯黑+纯白 32bpp DIB）`DrawIconEx` 精准提取真实 BGRA 游戏定制光标（支持透明像素阈值 `alpha <= 16`、反色 XOR 光标描边与 48 槽哈希 LRU + RLE 压缩，60Hz 零延迟随控制信道直传）；\n   - 主控端新增独立 `RemoteCursorLayer` 硬件叠加层，本地白色箭头在会话中自动隐藏：进入 3D 自由视角后光标彻底消失；按下游戏 ALT/菜单键呼出定制光标时，在 2 帧（约 32ms）内极速解锁、瞬间将本地鼠标复位到游戏释放坐标并直接渲染游戏定制光标；普通桌面下被控端不再把光标烘焙进视频流，消除双光标与延迟。\n2. 彻底修复 3D 自由视角点击无反应与触边卡死（无限 360° 旋转）：\n   - 自动将旧版残留的「主控端鼠标模式 (0)」配置迁移升级为「智能模式 (2)」，解决老配置锁死在绝对坐标模式导致不进 3D 锁鼠、触边卡死、白标常驻的根因；\n   - 进入 3D 锁鼠立即清空残留绝对坐标缓存，消除点击前误插一帧旧绝对坐标的竞态，同时在 `HostInputInjector` 跳过 3D 锁鼠下的 `GetCursorPos` 6ms 死等；\n   - 补齐 `WM_*BUTTONDBLCLK` 双击消息在 3D 锁鼠下的按下转发，连点攻击不再丢键；收紧 3D 中心回正阈值（20px）并重置触控板绝对基准，防止 Surface 精准触控板回正跳变。\n3. 修复 Tailscale IPv4 (`100.64/10`) 与 Tailscale IPv6 (`fd7a:115c:a1e0::/48`) 误判为不同隧道导致的反复热切换抖动，以及不可达公网 IPv6 地址导致的 `wsa=10051` 日志刷屏（加入 60 秒退避）。\n4. 修复检查更新误报「已是最新版本」：优先请求带时间戳防缓存的 `ghfast.top` / `raw.githubusercontent.com` 并增加 GitHub Releases API 兜底与系统代理自动回退，不再因 jsDelivr 边缘缓存陈旧而提前终止。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.3/Osmium-next-2.3-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.3/Osmium-next-2.3-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.4/Osmium-next-2.4-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.4/Osmium-next-2.4-Windows-Setup.exe"
   },
   "android": {
     "versionCode": 31,

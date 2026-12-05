@@ -421,22 +421,31 @@ namespace osmium
         {
             // Ensure a freshly pushed Col02 absolute hardware move has landed in win32k before
             // Col01 fires button-down (prevents any sub-millisecond cross-collection thread race).
-            if (pkt.isDown != 0)
+            // Never spin when in 3D/relative mode (where the game constantly re-centers the cursor).
+            if (pkt.isDown != 0 && !m_UseVirtualMouse.load(std::memory_order_relaxed))
             {
-                const uint64_t lastAbsMs = m_LastHidAbsMoveMs.load(std::memory_order_relaxed);
-                if (lastAbsMs != 0 && (NowMillis() - lastAbsMs) <= 15ULL)
+                RECT disp{};
                 {
-                    const int32_t tx = m_LastHidAbsTargetX.load(std::memory_order_relaxed);
-                    const int32_t ty = m_LastHidAbsTargetY.load(std::memory_order_relaxed);
-                    for (int waitIter = 0; waitIter < 6; ++waitIter)
+                    std::lock_guard<std::mutex> lock(m_RectMutex);
+                    disp = m_DisplayRect;
+                }
+                if (!HostSystemAgent::IsSmartFullscreenOrCursorLocked(disp))
+                {
+                    const uint64_t lastAbsMs = m_LastHidAbsMoveMs.load(std::memory_order_relaxed);
+                    if (lastAbsMs != 0 && (NowMillis() - lastAbsMs) <= 15ULL)
                     {
-                        POINT cur{};
-                        if (!GetCursorPos(&cur) ||
-                            (std::abs(cur.x - tx) <= 6 && std::abs(cur.y - ty) <= 6))
+                        const int32_t tx = m_LastHidAbsTargetX.load(std::memory_order_relaxed);
+                        const int32_t ty = m_LastHidAbsTargetY.load(std::memory_order_relaxed);
+                        for (int waitIter = 0; waitIter < 6; ++waitIter)
                         {
-                            break;
+                            POINT cur{};
+                            if (!GetCursorPos(&cur) ||
+                                (std::abs(cur.x - tx) <= 6 && std::abs(cur.y - ty) <= 6))
+                            {
+                                break;
+                            }
+                            Sleep(1);
                         }
-                        Sleep(1);
                     }
                 }
             }

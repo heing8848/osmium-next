@@ -71,10 +71,11 @@ public sealed partial class RemoteSessionWindow : Window
         _pointerInTopBar = false;
         EnsureChildHwndsSubclassed();
         UpdateCachedVideoSurfaceBounds();
+        var pt = e.GetCurrentPoint(VideoInputSurface);
+        PositionRemoteCursorOverlay(pt.Position);
         UpdateLocalVideoCursorVisibility();
         if (_clientHandle == IntPtr.Zero || _isCursorCaptured || _isClosed || _remoteSessionEnded ||
             _openFlyoutCount > 0) return;
-        var pt = e.GetCurrentPoint(VideoInputSurface);
         var (nx, ny) = ComputeNormalizedVideoCoords(pt.Position);
         SendAbsoluteMouseImmediate(nx, ny);
     }
@@ -102,6 +103,11 @@ public sealed partial class RemoteSessionWindow : Window
             {
                 Volatile.Write(ref _lastRawBtnDownTickMs[btn], nowMs);
                 _rawPressedButtonsMask |= bit;
+                if (_isCursorCaptured && !_loggedFirst3DClick)
+                {
+                    _loggedFirst3DClick = true;
+                    App.Engine.Logging.Info($"3D mouse click sent (btn={btn}, src=raw_input)");
+                }
                 NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 1);
             }
             else
@@ -134,6 +140,11 @@ public sealed partial class RemoteSessionWindow : Window
 
             if ((_xamlPressedButtonsMask & bit) != 0) return;
             _xamlPressedButtonsMask |= bit;
+            if (_isCursorCaptured && !_loggedFirst3DClick)
+            {
+                _loggedFirst3DClick = true;
+                App.Engine.Logging.Info($"3D mouse click sent (btn={btn}, src=win32_xaml)");
+            }
             NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 1);
         }
         else
@@ -267,6 +278,12 @@ public sealed partial class RemoteSessionWindow : Window
             }
         }
 
+        var ptCur = e.GetCurrentPoint(VideoInputSurface);
+        if (!_isCursorCaptured)
+        {
+            PositionRemoteCursorOverlay(ptCur.Position);
+        }
+
         if (_clientHandle == IntPtr.Zero || _isCursorCaptured || _isClosed || _remoteSessionEnded ||
             _openFlyoutCount > 0) return;
         if (!_isWindowFocused)
@@ -289,8 +306,7 @@ public sealed partial class RemoteSessionWindow : Window
             return;
         }
 
-        var pt = e.GetCurrentPoint(VideoInputSurface);
-        var (cx, cy) = ComputeNormalizedVideoCoords(pt.Position);
+        var (cx, cy) = ComputeNormalizedVideoCoords(ptCur.Position);
         SendAbsoluteMouseImmediate(cx, cy);
     }
 
@@ -964,22 +980,21 @@ public sealed partial class RemoteSessionWindow : Window
                     }
 
                     // Win32 mouse-button fallback during 3D cursor lock (mirrors UU Remote's
-                    // normal-window click handling): guarantees clicks from Precision Touchpads,
-                    // clickpads, pens, and any WinUI child bridge reach the host with 0ms delay
-                    // while deduplicating against WM_INPUT & XAML PointerPressed.
-                    if (msg == WmLButtonDown) win.SendClientMouseButtonUnified(1, isDown: true, fromRawInput: false);
+                    // normal-window click handling): includes DBLCLK messages so rapid melee/fire
+                    // clicks from Precision Touchpads, clickpads, and mice NEVER drop in 3D games!
+                    if (msg == WmLButtonDown || msg == WmLButtonDblClk) win.SendClientMouseButtonUnified(1, isDown: true, fromRawInput: false);
                     else if (msg == WmLButtonUp) win.SendClientMouseButtonUnified(1, isDown: false, fromRawInput: false);
-                    else if (msg == WmRButtonDown) win.SendClientMouseButtonUnified(3, isDown: true, fromRawInput: false);
+                    else if (msg == WmRButtonDown || msg == WmRButtonDblClk) win.SendClientMouseButtonUnified(3, isDown: true, fromRawInput: false);
                     else if (msg == WmRButtonUp) win.SendClientMouseButtonUnified(3, isDown: false, fromRawInput: false);
-                    else if (msg == WmMButtonDown) win.SendClientMouseButtonUnified(2, isDown: true, fromRawInput: false);
+                    else if (msg == WmMButtonDown || msg == WmMButtonDblClk) win.SendClientMouseButtonUnified(2, isDown: true, fromRawInput: false);
                     else if (msg == WmMButtonUp) win.SendClientMouseButtonUnified(2, isDown: false, fromRawInput: false);
-                    else if (msg == WmXButtonDown || msg == WmXButtonUp)
+                    else if (msg == WmXButtonDown || msg == WmXButtonDblClk || msg == WmXButtonUp)
                     {
                         uint xBtn = (((uint)wParam.ToInt64()) >> 16) & 0xFFFFU;
                         byte btn = xBtn == 1 ? (byte)4 : (xBtn == 2 ? (byte)5 : (byte)0);
                         if (btn != 0)
                         {
-                            win.SendClientMouseButtonUnified(btn, isDown: msg == WmXButtonDown, fromRawInput: false);
+                            win.SendClientMouseButtonUnified(btn, isDown: msg != WmXButtonUp, fromRawInput: false);
                         }
                     }
 

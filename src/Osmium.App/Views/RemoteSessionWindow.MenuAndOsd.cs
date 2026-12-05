@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Text.Json;
 using Microsoft.UI;
@@ -12,6 +13,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Media.Imaging;
 using ShapesPath = Microsoft.UI.Xaml.Shapes.Path;
 using Osmium.App.Helpers;
 using Osmium.App.Services;
@@ -61,7 +63,8 @@ public sealed partial class RemoteSessionWindow : Window
     {
         // Only hide inside the client video area (HTCLIENT = 1) so window resize borders remain normal.
         if ((((uint)wmSetCursorLParam.ToInt64()) & 0xFFFFU) != 1U) return false;
-        if (_mouseMode == 0 || !_firstVideoFrameSeen || !_isWindowFocused || _remoteSessionEnded ||
+        bool useRemoteOrHostCursor = _hasRemoteCursorStream ? !_remoteCursorUseVideo : (_mouseMode != 0);
+        if (!useRemoteOrHostCursor || !_firstVideoFrameSeen || !_isWindowFocused || _remoteSessionEnded ||
             _openFlyoutCount > 0 || _pointerInTopBar || IsWindowMinimizedOrHidden())
         {
             return false;
@@ -69,25 +72,229 @@ public sealed partial class RemoteSessionWindow : Window
         return TrySampleCurrentCursorNorm(out _, out _);
     }
 
+    private (double vpX, double vpY, double vpW, double vpH) ComputeVideoViewportDip()
+    {
+        double vw = Math.Max(1.0, VideoInputSurface.ActualWidth);
+        double vh = Math.Max(1.0, VideoInputSurface.ActualHeight);
+        int srcW = _latestStats.VideoWidth > 0 ? _latestStats.VideoWidth : Math.Max(1, _hostStatus.StreamWidth);
+        int srcH = _latestStats.VideoHeight > 0 ? _latestStats.VideoHeight : Math.Max(1, _hostStatus.StreamHeight);
+        if (srcW <= 0 || srcH <= 0)
+        {
+            return (0.0, 0.0, vw, vh);
+        }
+
+        double srcAspect = (double)srcW / srcH;
+        double dstAspect = vw / vh;
+        if (srcAspect > dstAspect)
+        {
+            double vpW = vw;
+            double vpH = vw / srcAspect;
+            return (0.0, (vh - vpH) * 0.5, vpW, vpH);
+        }
+        else
+        {
+            double vpH = vh;
+            double vpW = vh * srcAspect;
+            return ((vw - vpW) * 0.5, 0.0, vpW, vpH);
+        }
+    }
+
+    private Point MapNormToSurfaceDip(float normX, float normY)
+    {
+        var (vpX, vpY, vpW, vpH) = ComputeVideoViewportDip();
+        double lx = vpX + Math.Clamp(normX, 0f, 1f) * vpW;
+        double ly = vpY + Math.Clamp(normY, 0f, 1f) * vpH;
+        return new Point(lx, ly);
+    }
+
+    private void WarpLocalCursorToNorm(float normX, float normY)
+    {
+        if (_hwnd == IntPtr.Zero || _isClosed || VideoInputSurface.XamlRoot == null) return;
+        try
+        {
+            Point dip = MapNormToSurfaceDip(normX, normY);
+            _lastPointerSurfaceDip = dip;
+            _hasLastPointerSurfaceDip = true;
+
+            float scale = (float)VideoInputSurface.XamlRoot.RasterizationScale;
+            var surfOrigin = VideoInputSurface.TransformToVisual(null).TransformPoint(new Point(0, 0));
+            var pt = new NativePoint
+            {
+                X = (int)Math.Round((surfOrigin.X + dip.X) * scale),
+                Y = (int)Math.Round((surfOrigin.Y + dip.Y) * scale)
+            };
+            ClientToScreen(_hwnd, ref pt);
+            SetCursorPos(pt.X, pt.Y);
+        }
+        catch
+        {
+        }
+    }
+
+    private void PositionRemoteCursorOverlay(Point surfaceDip)
+    {
+        _lastPointerSurfaceDip = surfaceDip;
+        _hasLastPointerSurfaceDip = true;
+        if (!_hasRemoteCursorStream || !_remoteCursorVisible || _remoteCursorUseVideo || _isCursorCaptured ||
+            _remoteCursorW <= 0 || _remoteCursorH <= 0)
+        {
+            return;
+        }
+
+        var (_, _, vpW, vpH) = ComputeVideoViewportDip();
+        double scaleX = vpW / Math.Max(1.0, _remoteCursorHostDispW);
+        double scaleY = vpH / Math.Max(1.0, _remoteCursorHostDispH);
+        double natW = _remoteCursorNativeW > 0 ? _remoteCursorNativeW : _remoteCursorW;
+        double natH = _remoteCursorNativeH > 0 ? _remoteCursorNativeH : _remoteCursorH;
+        double drawW = Math.Clamp(natW * scaleX, 12.0, 96.0);
+        double drawH = Math.Clamp(natH * scaleY, 12.0, 96.0);
+        double hotDipX = _remoteCursorHotX * drawW / Math.Max(1.0, _remoteCursorW);
+        double hotDipY = _remoteCursorHotY * drawH / Math.Max(1.0, _remoteCursorH);
+
+        RemoteCursorImage.Width = drawW;
+        RemoteCursorImage.Height = drawH;
+        RemoteCursorTranslate.X = surfaceDip.X - hotDipX;
+        RemoteCursorTranslate.Y = surfaceDip.Y - hotDipY;
+    }
+
+    private void ApplyRemoteCursorUpdate(OsmiumRemoteCursorInfo info, byte[]? pixels)
+    {
+        if (_isClosed || _remoteSessionEnded) return;
+
+        bool wasStreamActive = _hasRemoteCursorStream;
+        bool wasCaptured = _isCursorCaptured;
+        bool prevLocked = _remoteCursorLocked3D;
+
+        _hasRemoteCursorStream = true;
+        _remoteCursorVisible = info.Visible != 0;
+        _remoteCursorUseVideo = info.UseVideoCursor != 0;
+        _remoteCursorLocked3D = info.Locked3D != 0;
+        if (info.HostDispW > 0) _remoteCursorHostDispW = info.HostDispW;
+        if (info.HostDispH > 0) _remoteCursorHostDispH = info.HostDispH;
+
+        if (!wasStreamActive)
+        {
+            App.Engine.Logging.Info(
+                $"Remote cursor stream active (visible={info.Visible}, locked3D={info.Locked3D}, shape=0x{info.ShapeHash:X8}, {info.Width}x{info.Height})");
+        }
+
+        if (pixels != null && info.Width > 0 && info.Height > 0 && info.ShapeHash != 0)
+        {
+            try
+            {
+                var wb = new WriteableBitmap(info.Width, info.Height);
+                using (var stream = wb.PixelBuffer.AsStream())
+                {
+                    stream.Write(pixels, 0, pixels.Length);
+                }
+                wb.Invalidate();
+
+                var entry = new CachedRemoteCursorBitmap
+                {
+                    Bitmap = wb,
+                    Width = info.Width,
+                    Height = info.Height,
+                    HotX = info.HotX,
+                    HotY = info.HotY,
+                    NativeWidth = info.NativeWidth > 0 ? info.NativeWidth : info.Width,
+                    NativeHeight = info.NativeHeight > 0 ? info.NativeHeight : info.Height
+                };
+
+                _remoteCursorCache[info.ShapeHash] = entry;
+                _remoteCursorLru.Remove(info.ShapeHash);
+                _remoteCursorLru.Add(info.ShapeHash);
+                while (_remoteCursorLru.Count > 48)
+                {
+                    uint oldest = _remoteCursorLru[0];
+                    _remoteCursorLru.RemoveAt(0);
+                    _remoteCursorCache.Remove(oldest);
+                }
+            }
+            catch (Exception ex)
+            {
+                App.Engine.Logging.Warn($"Remote cursor WriteableBitmap creation failed: {ex.Message}");
+            }
+        }
+
+        if (_remoteCursorVisible && info.ShapeHash != 0 &&
+            _remoteCursorCache.TryGetValue(info.ShapeHash, out var cached))
+        {
+            _remoteCursorLru.Remove(info.ShapeHash);
+            _remoteCursorLru.Add(info.ShapeHash);
+            _activeRemoteCursorHash = info.ShapeHash;
+            _remoteCursorW = cached.Width;
+            _remoteCursorH = cached.Height;
+            _remoteCursorHotX = cached.HotX;
+            _remoteCursorHotY = cached.HotY;
+            _remoteCursorNativeW = cached.NativeWidth;
+            _remoteCursorNativeH = cached.NativeHeight;
+            if (!ReferenceEquals(RemoteCursorImage.Source, cached.Bitmap))
+            {
+                RemoteCursorImage.Source = cached.Bitmap;
+            }
+        }
+
+        _hostStatus.SmartFullscreenEngaged = _remoteCursorLocked3D;
+
+        if (_remoteCursorLocked3D != prevLocked || ShouldCaptureCursorNow != _isCursorCaptured)
+        {
+            SyncKeyboardHookAndCursorCapture();
+        }
+
+        // Mirror UU Remote (GameViewer.exe::sub_1406690b0): when exiting 3D free-look capture
+        // (e.g. user pressed ALT / ESC in game to reveal the custom game cursor), immediately warp
+        // the local pointer to the game's reported (normX, normY) so the custom cursor appears
+        // right where the game placed it!
+        if (wasCaptured && !_isCursorCaptured && _remoteCursorVisible && !_remoteCursorUseVideo &&
+            _isWindowFocused && !IsWindowMinimizedOrHidden())
+        {
+            WarpLocalCursorToNorm(info.NormX, info.NormY);
+        }
+
+        if (_hasLastPointerSurfaceDip)
+        {
+            PositionRemoteCursorOverlay(_lastPointerSurfaceDip);
+        }
+        else if (_remoteCursorVisible)
+        {
+            PositionRemoteCursorOverlay(MapNormToSurfaceDip(info.NormX, info.NormY));
+        }
+
+        UpdateLocalVideoCursorVisibility();
+        UpdateMouseModeToolbarButtonVisual();
+    }
+
     private void UpdateLocalVideoCursorVisibility()
     {
         if (_isClosed) return;
-        bool hideOverVideo =
-            _isCursorCaptured ||
-            (_mouseMode != 0 &&
-             _firstVideoFrameSeen &&
-             _pointerInVideoSurface &&
-             !_pointerInTopBar &&
-             _openFlyoutCount == 0 &&
-             _isWindowFocused &&
-             !_remoteSessionEnded &&
-             !IsWindowMinimizedOrHidden());
+        bool useRemoteOrHostCursor = _hasRemoteCursorStream ? !_remoteCursorUseVideo : (_mouseMode != 0);
+        bool overActiveVideo =
+            _firstVideoFrameSeen &&
+            _pointerInVideoSurface &&
+            !_pointerInTopBar &&
+            _openFlyoutCount == 0 &&
+            _isWindowFocused &&
+            !_remoteSessionEnded &&
+            !IsWindowMinimizedOrHidden();
 
-        InputCursor? target = hideOverVideo ? EnsureWinUiBlankCursor() : null;
+        bool hideLocalOsArrow = _isCursorCaptured || (useRemoteOrHostCursor && overActiveVideo);
+
+        InputCursor? target = hideLocalOsArrow ? EnsureWinUiBlankCursor() : null;
         VideoInputSurface.CustomCursor = target;
         VideoStageGrid.CustomCursor = target;
 
-        if (hideOverVideo)
+        bool showRemoteCustomOverlay =
+            _hasRemoteCursorStream &&
+            _remoteCursorVisible &&
+            !_remoteCursorUseVideo &&
+            !_isCursorCaptured &&
+            overActiveVideo &&
+            RemoteCursorImage.Source != null &&
+            _remoteCursorW > 0 && _remoteCursorH > 0;
+
+        RemoteCursorImage.Visibility = showRemoteCustomOverlay ? Visibility.Visible : Visibility.Collapsed;
+
+        if (hideLocalOsArrow)
         {
             SetCursor(IntPtr.Zero);
         }
@@ -163,6 +370,12 @@ public sealed partial class RemoteSessionWindow : Window
 
             _hasPrevRawAbs = false;
             _isCursorCaptured = true;
+            RemoteCursorImage.Visibility = Visibility.Collapsed;
+            IntPtr capHandle = Volatile.Read(ref _clientHandle);
+            if (capHandle != IntPtr.Zero)
+            {
+                NativeMethods.Osmium_ClientSetCursorCaptured(capHandle, 1);
+            }
 
             SetBlankClassCursors(true);
             SetCursor(IntPtr.Zero);
@@ -177,11 +390,11 @@ public sealed partial class RemoteSessionWindow : Window
                 _cursorHidden = true;
             }
 
-            // Avoid 1x1 ClipCursor trap which breaks Precision Touchpads (e.g., Surface Book)
-            // and some high-DPI mouse drivers. Instead, clip to a comfortable centered safe box
-            // strictly inside VideoInputSurface and silently recenter whenever cursor drifts.
-            int halfW = Math.Clamp(widthPx / 4, 24, 160);
-            int halfH = Math.Clamp(heightPx / 4, 24, 160);
+            // Clip to a centered safe box strictly inside VideoInputSurface and recenter on
+            // >=20px drift: gives infinite 360-degree camera rotation via WM_INPUT deltas while
+            // staying 100% compatible with Surface Book Precision Touchpads and high-DPI mice.
+            int halfW = Math.Clamp(widthPx / 6, 24, 96);
+            int halfH = Math.Clamp(heightPx / 6, 24, 96);
             int clipLeft = Math.Max(topLeft.X + 4, cx - halfW);
             int clipTop = Math.Max(topLeft.Y + 4, cy - halfH);
             int clipRight = Math.Min(topLeft.X + widthPx - 4, cx + halfW);
@@ -234,6 +447,11 @@ public sealed partial class RemoteSessionWindow : Window
         {
             ClipCursor(IntPtr.Zero);
             _isCursorCaptured = false;
+            IntPtr capHandle = Volatile.Read(ref _clientHandle);
+            if (capHandle != IntPtr.Zero)
+            {
+                NativeMethods.Osmium_ClientSetCursorCaptured(capHandle, 0);
+            }
         }
 
         lock (_mousePacerLock)

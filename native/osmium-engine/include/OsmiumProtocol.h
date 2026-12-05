@@ -64,6 +64,7 @@ namespace osmium::proto
         AuxData = 0x40,
         InputStateSync = 0x41,
         ControlVirtualDisplay = 0x42,
+        HostCursorShape = 0x43,
         KcpSegment = 0x50
     };
 
@@ -87,7 +88,14 @@ namespace osmium::proto
     // kAppFlagHasActionSeq on other packet types.
     constexpr uint8_t kPeerCapVideoFec = 0x80;
     constexpr uint8_t kPeerCapInputStateSync = 0x40;
-    constexpr uint8_t kLocalPeerCaps = kPeerCapVideoFec | kPeerCapInputStateSync;
+    constexpr uint8_t kPeerCapCursorStream = 0x20;
+    constexpr uint8_t kLocalPeerCaps = kPeerCapVideoFec | kPeerCapInputStateSync | kPeerCapCursorStream;
+
+    constexpr uint8_t kCursorFlagVisible = 0x01;
+    constexpr uint8_t kCursorFlagHasImage = 0x02;
+    constexpr uint8_t kCursorFlagLocked3D = 0x04;
+    constexpr uint8_t kCursorFlagUseVideoCursor = 0x08;
+    constexpr uint8_t kCursorFlagRleCompressed = 0x10;
 
     // AudioFrameHeader::hdr.flags bits (protocol v2, independent audio transport)
     constexpr uint8_t kAudioFlagStreamStart = 0x01;
@@ -426,6 +434,28 @@ namespace osmium::proto
         float h;
     };
 
+    // Real-time host cursor shape & visibility stream (mirrors UU Remote's cursor_state_sender):
+    // carries visibility, 3D-lock state, normalized host cursor coordinates, and optional
+    // premultiplied BGRA (or RLE-compressed BGRA) pixel data for zero-latency custom game cursors.
+    struct HostCursorShapeHeader
+    {
+        AppPacketHeader hdr;
+        uint8_t cursorFlags;
+        uint8_t reserved2;
+        uint16_t width;
+        uint16_t height;
+        int16_t hotX;
+        int16_t hotY;
+        uint16_t nativeWidth;
+        uint16_t nativeHeight;
+        uint16_t hostDispW;
+        uint16_t hostDispH;
+        uint32_t shapeHash;
+        float normX;
+        float normY;
+        uint32_t payloadBytes;
+    };
+
 #pragma pack(pop)
 
     constexpr size_t kMaxVideoChunkPayload = 1240;
@@ -466,6 +496,7 @@ namespace osmium::proto
         case AppPacketType::ControlFeedback:
         case AppPacketType::HostTextFocus:
         case AppPacketType::HostStatusJson:
+        case AppPacketType::HostCursorShape:
             return kKcpConvControl;
 
         // Latency-critical, idempotent video recovery packets bypass KCP so a single lost

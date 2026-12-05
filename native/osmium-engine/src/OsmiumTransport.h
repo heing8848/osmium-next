@@ -175,6 +175,7 @@ namespace osmium
             uint32_t lastRttMs = 0;
             uint64_t lastSentMs = 0;
             uint64_t lastPongMs = 0;
+            uint64_t unreachableUntilMs = 0;
             uint32_t betterStreak = 0;
             uint32_t probeSuccessCount = 0;
         };

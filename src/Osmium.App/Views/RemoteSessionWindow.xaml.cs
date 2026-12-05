@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Text.Json;
 using Microsoft.UI;
@@ -12,6 +13,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
+using Microsoft.UI.Xaml.Media.Imaging;
 using ShapesPath = Microsoft.UI.Xaml.Shapes.Path;
 using Osmium.App.Helpers;
 using Osmium.App.Services;
@@ -54,13 +56,17 @@ public sealed partial class RemoteSessionWindow : Window
     private const uint WmMouseMove = 0x0200;
     private const uint WmLButtonDown = 0x0201;
     private const uint WmLButtonUp = 0x0202;
+    private const uint WmLButtonDblClk = 0x0203;
     private const uint WmRButtonDown = 0x0204;
     private const uint WmRButtonUp = 0x0205;
+    private const uint WmRButtonDblClk = 0x0206;
     private const uint WmMButtonDown = 0x0207;
     private const uint WmMButtonUp = 0x0208;
+    private const uint WmMButtonDblClk = 0x0209;
     private const uint WmMouseWheel = 0x020A;
     private const uint WmXButtonDown = 0x020B;
     private const uint WmXButtonUp = 0x020C;
+    private const uint WmXButtonDblClk = 0x020D;
     private const uint WmMouseHWheel = 0x020E;
     private const uint WmDisplayChange = 0x007E;
     private const uint WmDpiChanged = 0x02E0;
@@ -137,7 +143,38 @@ public sealed partial class RemoteSessionWindow : Window
     private OsmiumClientStatsDelegate? _statsDel;
     private OsmiumClientEndedDelegate? _endedDel;
     private OsmiumClientStatusJsonDelegate? _statusJsonDel;
+    private OsmiumClientCursorDelegate? _cursorDel;
     private OsmiumLogDelegate? _logDel;
+
+    private sealed class CachedRemoteCursorBitmap
+    {
+        public required WriteableBitmap Bitmap { get; init; }
+        public int Width { get; init; }
+        public int Height { get; init; }
+        public int HotX { get; init; }
+        public int HotY { get; init; }
+        public int NativeWidth { get; init; }
+        public int NativeHeight { get; init; }
+    }
+
+    private readonly Dictionary<uint, CachedRemoteCursorBitmap> _remoteCursorCache = new();
+    private readonly List<uint> _remoteCursorLru = [];
+    private volatile bool _hasRemoteCursorStream;
+    private volatile bool _remoteCursorVisible;
+    private volatile bool _remoteCursorUseVideo;
+    private volatile bool _remoteCursorLocked3D;
+    private uint _activeRemoteCursorHash;
+    private int _remoteCursorW;
+    private int _remoteCursorH;
+    private int _remoteCursorHotX;
+    private int _remoteCursorHotY;
+    private int _remoteCursorNativeW;
+    private int _remoteCursorNativeH;
+    private int _remoteCursorHostDispW = 1920;
+    private int _remoteCursorHostDispH = 1080;
+    private Point _lastPointerSurfaceDip;
+    private bool _hasLastPointerSurfaceDip;
+    private bool _loggedFirst3DClick;
 
     private readonly object _subclassLock = new();
     private readonly List<IntPtr> _ownedSubclassedHwnds = [];
@@ -819,6 +856,21 @@ public sealed partial class RemoteSessionWindow : Window
         }
 
         _clientHandle = handle;
+        _cursorDel = (in OsmiumRemoteCursorInfo info) =>
+        {
+            if (_isClosed || _remoteSessionEnded) return;
+            OsmiumRemoteCursorInfo copy = info;
+            byte[]? pixels = null;
+            if (copy.HasImage != 0 && copy.BgraPixels != IntPtr.Zero && copy.BgraBytes > 0 &&
+                copy.Width > 0 && copy.Height > 0 && copy.BgraBytes == copy.Width * copy.Height * 4)
+            {
+                pixels = new byte[copy.BgraBytes];
+                Marshal.Copy(copy.BgraPixels, pixels, 0, copy.BgraBytes);
+            }
+            DispatcherQueue.TryEnqueue(() => ApplyRemoteCursorUpdate(copy, pixels));
+        };
+        NativeMethods.Osmium_ClientSetCursorCallback(_clientHandle, _cursorDel);
+
         _launchArgs.OnClientHandleReady?.Invoke(handle);
         ApplyClientVideoEnhanceToNative();
         StartAuxTransferAfterSessionReady();
@@ -864,6 +916,14 @@ public sealed partial class RemoteSessionWindow : Window
                 {
                     dto.ActiveDisplayIndex = _pendingDisplaySwitchIndex;
                 }
+            }
+
+            // When real-time cursor streaming (60Hz HostCursorShape) is active, keep its instant
+            // locked3D flag authoritative so an older queued HostStatusJson never reverts a
+            // fresh 3D-lock or ALT-reveal transition.
+            if (_hasRemoteCursorStream)
+            {
+                dto.SmartFullscreenEngaged = _remoteCursorLocked3D;
             }
 
             _hostStatus = dto;

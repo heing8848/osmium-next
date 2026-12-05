@@ -3,9 +3,31 @@
 #include "OsmiumCommon.h"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace osmium
 {
+    struct HostCursorSnapshot
+    {
+        bool visible = true;
+        bool locked3D = false;
+        bool useVideoCursor = false;
+        bool hasImage = false;
+        uint16_t width = 0;
+        uint16_t height = 0;
+        int16_t hotX = 0;
+        int16_t hotY = 0;
+        uint16_t nativeWidth = 0;
+        uint16_t nativeHeight = 0;
+        uint16_t hostDispW = 0;
+        uint16_t hostDispH = 0;
+        uint32_t shapeHash = 0;
+        float normX = 0.5f;
+        float normY = 0.5f;
+        std::string lockReason;
+        std::string fgProcessName;
+        std::vector<uint8_t> bgraPixels; // width * height * 4 premultiplied BGRA (only populated when image changed or requested)
+    };
     constexpr uint32_t kAgentInputMagic = 0x494D534Fu; // 'OSMI'
 
     enum class AgentInputOp : uint8_t
@@ -38,6 +60,9 @@ namespace osmium
         static bool IsNonDefaultInputDesktop();
         static bool IsSessionLocked();
         static bool IsSmartFullscreenOrCursorLocked(RECT targetDisplayRect);
+        static bool CaptureHostCursorSnapshot(RECT targetDisplayRect,
+                                              uint32_t lastSentShapeHash,
+                                              HostCursorSnapshot& outSnap);
         static void NotifyInjectedMouseMove(bool isAbsolute, int32_t dx, int32_t dy, int32_t screenX, int32_t screenY);
         static void NotifyDxgiPointerState(bool seen, bool visible, bool transparent);
         static void ResetSmartCursorDetector();

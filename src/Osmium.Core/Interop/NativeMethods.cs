@@ -334,6 +334,31 @@ public delegate void OsmiumClientStatsDelegate(in OsmiumClientStats stats);
 public delegate void OsmiumClientEndedDelegate(int reasonCode,
     [MarshalAs(UnmanagedType.LPUTF8Str)] string reasonMessage);
 
+[StructLayout(LayoutKind.Sequential, Pack = 8)]
+public struct OsmiumRemoteCursorInfo
+{
+    public int Visible;
+    public int Locked3D;
+    public int UseVideoCursor;
+    public int HasImage;
+    public int Width;
+    public int Height;
+    public int HotX;
+    public int HotY;
+    public int NativeWidth;
+    public int NativeHeight;
+    public int HostDispW;
+    public int HostDispH;
+    public uint ShapeHash;
+    public float NormX;
+    public float NormY;
+    public IntPtr BgraPixels;
+    public int BgraBytes;
+}
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+public delegate void OsmiumClientCursorDelegate(in OsmiumRemoteCursorInfo info);
+
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 public delegate void OsmiumClientStatusJsonDelegate([MarshalAs(UnmanagedType.LPUTF8Str)] string statusJson);
 
@@ -606,6 +631,12 @@ public static class NativeMethods
         int bitrateKbps,
         int enableHdr,
         int enableYuv444);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void Osmium_ClientSetCursorCallback(IntPtr clientHandle, OsmiumClientCursorDelegate? callback);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void Osmium_ClientSetCursorCaptured(IntPtr clientHandle, int captured);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void Osmium_ClientSetMouseMode(IntPtr clientHandle, int mouseMode, int hideHostCursor);

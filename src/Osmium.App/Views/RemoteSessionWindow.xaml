@@ -35,6 +35,20 @@
                                      PointerWheelChanged="VideoInputSurface_PointerWheelChanged"
                                      PointerExited="VideoInputSurface_PointerExited" />
 
+            <Canvas x:Name="RemoteCursorLayer"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch"
+                    IsHitTestVisible="False">
+                <Image x:Name="RemoteCursorImage"
+                       Stretch="Fill"
+                       Visibility="Collapsed"
+                       IsHitTestVisible="False">
+                    <Image.RenderTransform>
+                        <TranslateTransform x:Name="RemoteCursorTranslate" />
+                    </Image.RenderTransform>
+                </Image>
+            </Canvas>
+
             <Border x:Name="WaitingVideoOverlay"
                     Background="#CC0B0D12"
                     IsHitTestVisible="False">

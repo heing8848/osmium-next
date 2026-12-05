@@ -154,6 +154,19 @@ public sealed class SettingsService
                 Settings.SettingsSchemaVersion = 6;
             }
 
+            if (Settings.SettingsSchemaVersion < 7)
+            {
+                // Migrate legacy ControllerMouse (mode=0) profiles to SmartMode (mode=2) so
+                // 3D free-look games automatically hide the white arrow, engage infinite relative
+                // camera capture, and stream custom game cursors when holding ALT.
+                if (Settings.PreferredMouseMode == RemoteMouseMode.ControllerMouse)
+                {
+                    Settings.PreferredMouseMode = RemoteMouseMode.SmartMode;
+                }
+
+                Settings.SettingsSchemaVersion = 7;
+            }
+
             // Always auto-migrate retired official preview server (osmium.fufu.skin -> api.osmiumremote.org)
             // while preserving custom self-hosted signaling servers.
             Settings.Network.SignalingServerUrl =

@@ -362,6 +362,32 @@ OSMIUM_API void Osmium_ClientUpdateVideoParams(
     int32_t bitrateKbps,
     int32_t enableHdr,
     int32_t enableYuv444);
+typedef struct OsmiumRemoteCursorInfo
+{
+    int32_t visible;
+    int32_t locked3D;
+    int32_t useVideoCursor;
+    int32_t hasImage;
+    int32_t width;
+    int32_t height;
+    int32_t hotX;
+    int32_t hotY;
+    int32_t nativeWidth;
+    int32_t nativeHeight;
+    int32_t hostDispW;
+    int32_t hostDispH;
+    uint32_t shapeHash;
+    float normX;
+    float normY;
+    const uint8_t* bgraPixels;
+    int32_t bgraBytes;
+} OsmiumRemoteCursorInfo;
+
+typedef void (*OsmiumClientCursorCallback)(const OsmiumRemoteCursorInfo* info);
+
+OSMIUM_API void Osmium_ClientSetCursorCallback(void* clientHandle, OsmiumClientCursorCallback callback);
+OSMIUM_API void Osmium_ClientSetCursorCaptured(void* clientHandle, int32_t captured);
+
 OSMIUM_API void Osmium_ClientSetMouseMode(void* clientHandle, int32_t mouseMode, int32_t hideHostCursor);
 OSMIUM_API void Osmium_ClientSetVirtualAudio(
     void* clientHandle,

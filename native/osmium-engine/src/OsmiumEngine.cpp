@@ -326,6 +326,8 @@ namespace
         std::atomic<uint64_t> idrReqBurstWindowStartMs{0};
         std::atomic<bool> emergencyIdrShrinkPending{false};
         std::atomic<bool> clientSupportsFec{false};
+        std::atomic<bool> clientSupportsCursorStream{false};
+        std::atomic<bool> secureDesktopVideoCursor{false};
         std::atomic<uint32_t> clientFeedbackRttMs{0};
         std::atomic<uint32_t> clientFeedbackLossPermille{0};
         std::atomic<uint64_t> clientFeedbackSeq{0};
@@ -628,6 +630,100 @@ namespace
         if (SUCCEEDED(hrCom)) CoUninitialize();
     }
 
+    // Compact lossless 32-bit BGRA pixel RLE for HostCursorShape packets:
+    //   tag bit 7 == 1: run of (tag & 0x7F) + 1 identical 4-byte pixels (5 bytes total)
+    //   tag bit 7 == 0: literal of (tag + 1) 4-byte pixels (1 + 4*count bytes)
+    bool EncodeCursorBgraRle(const uint8_t* src, size_t srcBytes, std::vector<uint8_t>& out)
+    {
+        out.clear();
+        if (!src || (srcBytes & 3U) != 0 || srcBytes == 0) return false;
+        const size_t pxCount = srcBytes / 4;
+        out.reserve(srcBytes / 2 + 16);
+        auto pxAt = [&](size_t i) -> uint32_t
+        {
+            uint32_t v = 0;
+            memcpy(&v, src + i * 4, 4);
+            return v;
+        };
+        size_t i = 0;
+        while (i < pxCount)
+        {
+            const uint32_t cur = pxAt(i);
+            size_t run = 1;
+            while (i + run < pxCount && run < 128 && pxAt(i + run) == cur)
+            {
+                ++run;
+            }
+            if (run >= 3)
+            {
+                out.push_back(static_cast<uint8_t>(0x80U | (run - 1)));
+                const uint8_t* p = src + i * 4;
+                out.insert(out.end(), p, p + 4);
+                i += run;
+            }
+            else
+            {
+                size_t litStart = i;
+                size_t litCount = 0;
+                while (i < pxCount && litCount < 128)
+                {
+                    if (i + 2 < pxCount && pxAt(i) == pxAt(i + 1) && pxAt(i) == pxAt(i + 2))
+                    {
+                        break;
+                    }
+                    ++i;
+                    ++litCount;
+                }
+                if (litCount == 0)
+                {
+                    litCount = 1;
+                    ++i;
+                }
+                out.push_back(static_cast<uint8_t>(litCount - 1));
+                const uint8_t* p = src + litStart * 4;
+                out.insert(out.end(), p, p + litCount * 4);
+            }
+            if (out.size() >= srcBytes)
+            {
+                out.clear();
+                return false;
+            }
+        }
+        return !out.empty() && out.size() < srcBytes;
+    }
+
+    bool DecodeCursorBgraRle(const uint8_t* src, size_t srcBytes, size_t expectedBytes, std::vector<uint8_t>& out)
+    {
+        out.clear();
+        if (!src || (expectedBytes & 3U) != 0 || expectedBytes == 0 || expectedBytes > 128 * 128 * 4) return false;
+        out.reserve(expectedBytes);
+        size_t pos = 0;
+        while (pos < srcBytes && out.size() < expectedBytes)
+        {
+            const uint8_t tag = src[pos++];
+            if ((tag & 0x80U) != 0)
+            {
+                const size_t count = static_cast<size_t>(tag & 0x7FU) + 1;
+                if (pos + 4 > srcBytes || out.size() + count * 4 > expectedBytes) return false;
+                const uint8_t* p = src + pos;
+                pos += 4;
+                for (size_t k = 0; k < count; ++k)
+                {
+                    out.insert(out.end(), p, p + 4);
+                }
+            }
+            else
+            {
+                const size_t count = static_cast<size_t>(tag) + 1;
+                const size_t bytes = count * 4;
+                if (pos + bytes > srcBytes || out.size() + bytes > expectedBytes) return false;
+                out.insert(out.end(), src + pos, src + pos + bytes);
+                pos += bytes;
+            }
+        }
+        return out.size() == expectedBytes;
+    }
+
     void ApplyHostMouseModeLocked(HostSessionContext* ctx)
     {
         bool engageVirtual = (ctx->mouseMode == 1) || (ctx->mouseMode == 2 && ctx->smartEngaged);
@@ -635,13 +731,21 @@ namespace
         ctx->virtualMouseRequested = engageVirtual;
         ctx->injector.SetVirtualMousePreferred(engageVirtual);
 
-        bool shouldCaptureCursor = engageVirtual ? true : !ctx->hideHostCursorInHostMode;
+        // When the connected client supports real-time cursor streaming (kPeerCapCursorStream),
+        // avoid baking the host cursor into the video stream (eliminating double-cursors and
+        // encode-roundtrip cursor lag — matching UU Remote's cursor_state_sender), EXCEPT on
+        // UAC/Winlogon secure desktops where GDI cursor capture is unavailable.
+        const bool streamCursor = ctx->clientSupportsCursorStream.load(std::memory_order_acquire);
+        const bool secureFallback = ctx->secureDesktopVideoCursor.load(std::memory_order_acquire);
+        bool shouldCaptureCursor = streamCursor
+                                       ? secureFallback
+                                       : (engageVirtual ? true : !ctx->hideHostCursorInHostMode);
         ctx->capture.SetCaptureCursor(shouldCaptureCursor);
         if (prevVirtual != engageVirtual)
         {
-            OSM_LOG_INFO("Host mouse mode applied: mode=%d, smartEngaged=%d, engageVirtual=%d, captureCursor=%d",
+            OSM_LOG_INFO("Host mouse mode applied: mode=%d, smartEngaged=%d, engageVirtual=%d, captureCursor=%d, cursorStream=%d",
                          ctx->mouseMode, ctx->smartEngaged ? 1 : 0, engageVirtual ? 1 : 0,
-                         shouldCaptureCursor ? 1 : 0);
+                         shouldCaptureCursor ? 1 : 0, streamCursor ? 1 : 0);
         }
     }
 
@@ -1313,6 +1417,16 @@ namespace
         std::vector<uint8_t> chunkBuf;
         chunkBuf.reserve(sizeof(proto::VideoChunkHeader) + proto::kMaxRelayVideoChunkPayload);
 
+        // Real-time host cursor stream state (UU Remote cursor_capture_module + cursor_state_sender model)
+        bool hasSentCursorOnce = false;
+        bool lastCursorVisible = false;
+        bool lastCursorLocked3D = false;
+        bool lastCursorUseVideo = false;
+        uint32_t lastCursorHash = 0;
+        std::vector<uint32_t> sentCursorHashes;
+        std::vector<uint8_t> cursorRleScratch;
+        std::vector<uint8_t> cursorPktScratch;
+
         NotifyHostStatusDirty(ctx, true, true);
         uint64_t nextFrameDeadlineUs = NowMicros();
 
@@ -1336,27 +1450,149 @@ namespace
 
             uint64_t nowMs = NowMillis();
 
-            // High-frequency (50ms / 20Hz) game cursor-lock detection (matching UU Remote's cursor_poll):
-            // runs across all mouse modes so both PC Smart Mode and Android auto-relative-camera mode
-            // react within 50ms of a 3D game hiding/clipping/recentering or installing a transparent cursor.
-            if (nowMs - lastSmartCursorTickMs >= 50)
+            // High-frequency (16ms / ~60Hz) unified cursor capture & 3D game-lock detection
+            // (matching UU Remote's cursor_poll + cursor_state_sender):
+            //  - Zero GDI cost (<5us) when HCURSOR handle hasn't changed.
+            //  - Streams custom game cursors (e.g. ALT-revealed HoYoverse/Unity cursors) and
+            //    instant hidden/3D-locked state transitions to kPeerCapCursorStream clients.
+            if (nowMs - lastSmartCursorTickMs >= 16)
             {
                 lastSmartCursorTickMs = nowMs;
-                const bool nextSmart = HostSystemAgent::IsSmartFullscreenOrCursorLocked(ctx->capture.GetDesktopRect());
+                HostCursorSnapshot curSnap;
+                HostSystemAgent::CaptureHostCursorSnapshot(
+                    ctx->capture.GetDesktopRect(),
+                    (hasSentCursorOnce && lastCursorVisible) ? lastCursorHash : 0,
+                    curSnap);
+
+                const bool nextSmart = curSnap.locked3D;
                 bool smartChanged = false;
+                bool secureCursorChanged = false;
                 {
                     std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                    const bool prevSecure = ctx->secureDesktopVideoCursor.exchange(
+                        curSnap.useVideoCursor, std::memory_order_acq_rel);
+                    secureCursorChanged = (prevSecure != curSnap.useVideoCursor);
                     if (nextSmart != ctx->smartEngaged)
                     {
                         ctx->smartEngaged = nextSmart;
-                        ApplyHostMouseModeLocked(ctx);
                         smartChanged = true;
+                    }
+                    if (smartChanged || secureCursorChanged)
+                    {
+                        ApplyHostMouseModeLocked(ctx);
                     }
                 }
                 if (smartChanged)
                 {
-                    OSM_LOG_INFO("Host smart game-cursor state changed -> %s", nextSmart ? "LOCKED" : "FREE");
+                    OSM_LOG_INFO(
+                        "Host smart game-cursor state changed -> %s (reason=%s, fg=%s, visible=%d, hash=0x%08X)",
+                        nextSmart ? "LOCKED" : "FREE",
+                        curSnap.lockReason.empty() ? "none" : curSnap.lockReason.c_str(),
+                        curSnap.fgProcessName.empty() ? "?" : curSnap.fgProcessName.c_str(),
+                        curSnap.visible ? 1 : 0,
+                        curSnap.shapeHash);
                     NotifyHostStatusDirty(ctx);
+                }
+
+                if (ctx->clientSupportsCursorStream.load(std::memory_order_acquire) && ctx->transport)
+                {
+                    const bool shapeChanged = curSnap.visible && (curSnap.shapeHash != lastCursorHash);
+                    const bool stateChanged = !hasSentCursorOnce ||
+                                              (curSnap.visible != lastCursorVisible) ||
+                                              (curSnap.locked3D != lastCursorLocked3D) ||
+                                              (curSnap.useVideoCursor != lastCursorUseVideo) ||
+                                              shapeChanged;
+                    if (stateChanged)
+                    {
+                        bool alreadyCachedOnClient = false;
+                        if (curSnap.visible && curSnap.shapeHash != 0)
+                        {
+                            alreadyCachedOnClient =
+                                std::find(sentCursorHashes.begin(), sentCursorHashes.end(), curSnap.shapeHash) !=
+                                sentCursorHashes.end();
+                        }
+
+                        const bool sendImage = curSnap.visible && !alreadyCachedOnClient &&
+                                               curSnap.width > 0 && curSnap.height > 0 &&
+                                               curSnap.bgraPixels.size() ==
+                                                   static_cast<size_t>(curSnap.width) * curSnap.height * 4;
+
+                        proto::HostCursorShapeHeader hdr{};
+                        uint8_t flags = 0;
+                        if (curSnap.visible) flags |= proto::kCursorFlagVisible;
+                        if (curSnap.locked3D) flags |= proto::kCursorFlagLocked3D;
+                        if (curSnap.useVideoCursor) flags |= proto::kCursorFlagUseVideoCursor;
+
+                        const uint8_t* payloadPtr = nullptr;
+                        size_t payloadLen = 0;
+                        if (sendImage)
+                        {
+                            flags |= proto::kCursorFlagHasImage;
+                            if (EncodeCursorBgraRle(curSnap.bgraPixels.data(), curSnap.bgraPixels.size(),
+                                                    cursorRleScratch))
+                            {
+                                flags |= proto::kCursorFlagRleCompressed;
+                                payloadPtr = cursorRleScratch.data();
+                                payloadLen = cursorRleScratch.size();
+                            }
+                            else
+                            {
+                                payloadPtr = curSnap.bgraPixels.data();
+                                payloadLen = curSnap.bgraPixels.size();
+                            }
+                        }
+
+                        hdr.cursorFlags = flags;
+                        hdr.width = curSnap.width;
+                        hdr.height = curSnap.height;
+                        hdr.hotX = curSnap.hotX;
+                        hdr.hotY = curSnap.hotY;
+                        hdr.nativeWidth = curSnap.nativeWidth;
+                        hdr.nativeHeight = curSnap.nativeHeight;
+                        hdr.hostDispW = curSnap.hostDispW;
+                        hdr.hostDispH = curSnap.hostDispH;
+                        hdr.shapeHash = curSnap.shapeHash;
+                        hdr.normX = curSnap.normX;
+                        hdr.normY = curSnap.normY;
+                        hdr.payloadBytes = static_cast<uint32_t>(payloadLen);
+
+                        cursorPktScratch.resize(sizeof(hdr) + payloadLen);
+                        memcpy(cursorPktScratch.data(), &hdr, sizeof(hdr));
+                        if (payloadLen > 0 && payloadPtr)
+                        {
+                            memcpy(cursorPktScratch.data() + sizeof(hdr), payloadPtr, payloadLen);
+                        }
+
+                        if (ctx->transport->SendEncrypted(proto::AppPacketType::HostCursorShape,
+                                                          cursorPktScratch.data(), cursorPktScratch.size()))
+                        {
+                            hasSentCursorOnce = true;
+                            lastCursorVisible = curSnap.visible;
+                            lastCursorLocked3D = curSnap.locked3D;
+                            lastCursorUseVideo = curSnap.useVideoCursor;
+                            if (curSnap.visible)
+                            {
+                                lastCursorHash = curSnap.shapeHash;
+                                if (curSnap.shapeHash != 0)
+                                {
+                                    auto it = std::find(sentCursorHashes.begin(), sentCursorHashes.end(), curSnap.shapeHash);
+                                    if (it != sentCursorHashes.end())
+                                    {
+                                        sentCursorHashes.erase(it);
+                                        sentCursorHashes.push_back(curSnap.shapeHash);
+                                    }
+                                    else if (sendImage)
+                                    {
+                                        if (sentCursorHashes.size() >= 48)
+                                        {
+                                            sentCursorHashes.erase(sentCursorHashes.begin());
+                                        }
+                                        sentCursorHashes.push_back(curSnap.shapeHash);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2658,12 +2894,21 @@ namespace
                     proto::ControlMouseModePayload))
                 {
                     const auto* p = reinterpret_cast<const proto::ControlMouseModePayload*>(plain.data());
+                    int32_t newMode = 0;
+                    bool hideHostCur = false;
+                    bool engageVirt = false;
                     {
                         std::lock_guard<std::mutex> lock(ctx->cfgMutex);
                         ctx->mouseMode = std::clamp(p->mouseMode, 0, 2);
                         ctx->hideHostCursorInHostMode = (p->hideHostCursor != 0);
                         ApplyHostMouseModeLocked(ctx);
+                        newMode = ctx->mouseMode;
+                        hideHostCur = ctx->hideHostCursorInHostMode;
+                        engageVirt = ctx->virtualMouseRequested;
                     }
+                    OSM_LOG_INFO("Host ControlMouseMode applied: mode=%d, hideHostCursor=%d, engageVirtual=%d, cursorStream=%d",
+                                 newMode, hideHostCur ? 1 : 0, engageVirt ? 1 : 0,
+                                 ctx->clientSupportsCursorStream.load(std::memory_order_relaxed) ? 1 : 0);
                     NotifyHostStatusDirty(ctx);
                 }
                 else if (type == proto::AppPacketType::ControlVirtualAudio && plain.size() >= sizeof(
@@ -3440,6 +3685,7 @@ namespace
         uint64_t nextInputSyncMs = 0;
         uint8_t inputSyncBurst = 0;
         std::atomic<bool> hasLastAbsMouse{false};
+        std::atomic<bool> cursorCaptured{false};
         std::atomic<float> lastAbsMouseX{0.5f};
         std::atomic<float> lastAbsMouseY{0.5f};
 
@@ -3482,11 +3728,19 @@ namespace
         SDL_Gamepad* gamepads[4]{};
         SDL_JoystickID gamepadIds[4]{};
 
+        struct PendingCursorUpdate
+        {
+            OsmiumRemoteCursorInfo info{};
+            std::vector<uint8_t> bgra;
+        };
+
+        std::atomic<OsmiumClientCursorCallback> cursorCallback{nullptr};
         std::mutex callbackMutex;
         std::condition_variable callbackCv;
         bool hasPendingStatusJson = false;
         std::string pendingStatusJson;
         std::deque<std::vector<uint8_t>> pendingAuxData;
+        std::deque<PendingCursorUpdate> pendingCursorUpdates;
 
         std::thread recvThread;
         std::thread audioRecvThread;
@@ -3619,18 +3873,29 @@ namespace
             bool hasStatus = false;
             std::vector<uint8_t> auxPkt;
             bool hasAux = false;
+            EmbeddedClientContext::PendingCursorUpdate cursorUpd;
+            bool hasCursor = false;
 
             {
                 std::unique_lock<std::mutex> lock(ctx->callbackMutex);
                 ctx->callbackCv.wait(lock, [ctx]
                 {
                     return ctx->stopFlag.load(std::memory_order_acquire) ||
+                        (!ctx->pendingCursorUpdates.empty() && ctx->cursorCallback.load(std::memory_order_acquire) != nullptr) ||
                         ctx->hasPendingStatusJson ||
                         !ctx->pendingAuxData.empty();
                 });
                 if (ctx->stopFlag.load(std::memory_order_acquire)) break;
 
-                if (ctx->hasPendingStatusJson)
+                // Prioritize cursor visibility / 3D-lock updates ahead of status JSON & file-transfer aux
+                // so ALT-reveal custom game cursors and 3D camera locks react in <1ms!
+                if (!ctx->pendingCursorUpdates.empty() && ctx->cursorCallback.load(std::memory_order_acquire) != nullptr)
+                {
+                    cursorUpd = std::move(ctx->pendingCursorUpdates.front());
+                    ctx->pendingCursorUpdates.pop_front();
+                    hasCursor = true;
+                }
+                else if (ctx->hasPendingStatusJson)
                 {
                     statusJson = std::move(ctx->pendingStatusJson);
                     ctx->pendingStatusJson.clear();
@@ -3645,6 +3910,16 @@ namespace
                 }
             }
 
+            if (hasCursor)
+            {
+                auto cb = ctx->cursorCallback.load(std::memory_order_acquire);
+                if (cb)
+                {
+                    cursorUpd.info.bgraPixels = cursorUpd.bgra.empty() ? nullptr : cursorUpd.bgra.data();
+                    cursorUpd.info.bgraBytes = static_cast<int32_t>(cursorUpd.bgra.size());
+                    cb(&cursorUpd.info);
+                }
+            }
             if (hasStatus && ctx->callbacks.onStatusJson)
             {
                 ctx->callbacks.onStatusJson(statusJson.c_str());
@@ -3895,6 +4170,60 @@ namespace
                                 static_cast<uint32_t>(std::min<uint64_t>(rttUs, UINT32_MAX)));
                         }
                     }
+                }
+                else if (type == proto::AppPacketType::HostCursorShape &&
+                         plain.size() >= sizeof(proto::HostCursorShapeHeader))
+                {
+                    const auto* ch = reinterpret_cast<const proto::HostCursorShapeHeader*>(plain.data());
+                    const size_t avail = plain.size() - sizeof(proto::HostCursorShapeHeader);
+                    const uint8_t flags = ch->cursorFlags;
+                    EmbeddedClientContext::PendingCursorUpdate upd;
+                    upd.info.visible = (flags & proto::kCursorFlagVisible) != 0 ? 1 : 0;
+                    upd.info.locked3D = (flags & proto::kCursorFlagLocked3D) != 0 ? 1 : 0;
+                    upd.info.useVideoCursor = (flags & proto::kCursorFlagUseVideoCursor) != 0 ? 1 : 0;
+                    upd.info.hasImage = 0;
+                    upd.info.width = ch->width;
+                    upd.info.height = ch->height;
+                    upd.info.hotX = ch->hotX;
+                    upd.info.hotY = ch->hotY;
+                    upd.info.nativeWidth = ch->nativeWidth;
+                    upd.info.nativeHeight = ch->nativeHeight;
+                    upd.info.hostDispW = ch->hostDispW;
+                    upd.info.hostDispH = ch->hostDispH;
+                    upd.info.shapeHash = ch->shapeHash;
+                    upd.info.normX = ch->normX;
+                    upd.info.normY = ch->normY;
+
+                    if ((flags & proto::kCursorFlagHasImage) != 0 &&
+                        ch->width > 0 && ch->height > 0 &&
+                        ch->width <= 128 && ch->height <= 128 &&
+                        ch->payloadBytes > 0 && ch->payloadBytes <= avail)
+                    {
+                        const uint8_t* payload = plain.data() + sizeof(proto::HostCursorShapeHeader);
+                        const size_t expectedBytes = static_cast<size_t>(ch->width) * ch->height * 4;
+                        if ((flags & proto::kCursorFlagRleCompressed) != 0)
+                        {
+                            if (DecodeCursorBgraRle(payload, ch->payloadBytes, expectedBytes, upd.bgra))
+                            {
+                                upd.info.hasImage = 1;
+                            }
+                        }
+                        else if (ch->payloadBytes == expectedBytes)
+                        {
+                            upd.bgra.assign(payload, payload + expectedBytes);
+                            upd.info.hasImage = 1;
+                        }
+                    }
+
+                    {
+                        std::lock_guard<std::mutex> lock(ctx->callbackMutex);
+                        if (ctx->pendingCursorUpdates.size() >= 32)
+                        {
+                            ctx->pendingCursorUpdates.pop_front();
+                        }
+                        ctx->pendingCursorUpdates.push_back(std::move(upd));
+                    }
+                    ctx->callbackCv.notify_one();
                 }
                 else if (type == proto::AppPacketType::AuxData && plain.size() > sizeof(proto::AppPacketHeader))
                 {
@@ -5424,6 +5753,7 @@ OSMIUM_API int32_t Osmium_StartHostSession(
     auto* ctx = new HostSessionContext();
     ctx->transport = static_cast<OsmiumTransport*>(transport);
     ctx->clientSupportsFec.store((ctx->transport->GetPeerCaps() & proto::kPeerCapVideoFec) != 0);
+    ctx->clientSupportsCursorStream.store((ctx->transport->GetPeerCaps() & proto::kPeerCapCursorStream) != 0);
     ctx->config = *config;
     if (config->preferredEncoderGpuId)
     {
@@ -5941,6 +6271,31 @@ OSMIUM_API void Osmium_ClientUpdateVideoParams(
     SendMustExecuteAction(ctx, proto::AppPacketType::ControlVideoParams, &pkt, sizeof(pkt));
 }
 
+OSMIUM_API void Osmium_ClientSetCursorCallback(void* clientHandle, OsmiumClientCursorCallback callback)
+{
+    if (!clientHandle) return;
+    auto* ctx = static_cast<EmbeddedClientContext*>(clientHandle);
+    ctx->cursorCallback.store(callback, std::memory_order_release);
+    if (callback)
+    {
+        ctx->callbackCv.notify_one();
+    }
+}
+
+OSMIUM_API void Osmium_ClientSetCursorCaptured(void* clientHandle, int32_t captured)
+{
+    if (!clientHandle) return;
+    auto* ctx = static_cast<EmbeddedClientContext*>(clientHandle);
+    const bool cap = (captured != 0);
+    ctx->cursorCaptured.store(cap, std::memory_order_release);
+    if (cap)
+    {
+        // Immediately invalidate cached absolute coordinate so clicking BEFORE moving the mouse
+        // in 3D free-look NEVER injects a pre-click abs=1 warp to an old desktop position!
+        ctx->hasLastAbsMouse.store(false, std::memory_order_release);
+    }
+}
+
 OSMIUM_API void Osmium_ClientSetMouseMode(void* clientHandle, int32_t mouseMode, int32_t hideHostCursor)
 {
     if (!clientHandle) return;
@@ -6122,9 +6477,12 @@ OSMIUM_API void Osmium_ClientSendMouseMove(void* clientHandle, int32_t isAbsolut
     if (!ctx->transport) return;
     if (isAbsolute)
     {
-        ctx->lastAbsMouseX.store(xOrDeltaX, std::memory_order_relaxed);
-        ctx->lastAbsMouseY.store(yOrDeltaY, std::memory_order_relaxed);
-        ctx->hasLastAbsMouse.store(true, std::memory_order_release);
+        if (!ctx->cursorCaptured.load(std::memory_order_acquire))
+        {
+            ctx->lastAbsMouseX.store(xOrDeltaX, std::memory_order_relaxed);
+            ctx->lastAbsMouseY.store(yOrDeltaY, std::memory_order_relaxed);
+            ctx->hasLastAbsMouse.store(true, std::memory_order_release);
+        }
     }
     else
     {
@@ -6160,7 +6518,8 @@ OSMIUM_API void Osmium_ClientSendMouseButton(void* clientHandle, uint8_t button,
             ScheduleInputSyncBurstLocked(ctx);
         }
     }
-    if (isDown && ctx->hasLastAbsMouse.load(std::memory_order_acquire))
+    if (isDown && !ctx->cursorCaptured.load(std::memory_order_acquire) &&
+        ctx->hasLastAbsMouse.load(std::memory_order_acquire))
     {
         // Ride the reliable KCP control channel (kAppFlagHasActionSeq) in strict FIFO order
         // right ahead of InputMouseButton on ALL routes (including CloudRelay) so clicks never
