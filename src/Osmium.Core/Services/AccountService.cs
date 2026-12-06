@@ -209,8 +209,20 @@ public sealed partial class AccountService : IDisposable
     public void UpdateSameAccountDevicesFromPush(IReadOnlyList<AccountDeviceDto> devices)
     {
         string myId = _settings.Identity.DeviceId;
+        long nowMs = Environment.TickCount64;
         var filtered = devices
             .Where(d => !string.IsNullOrWhiteSpace(d.DeviceId))
+            .Select(d =>
+            {
+                string norm = DeviceIdentity.NormalizeDeviceId(d.DeviceId);
+                if (!d.IsOnline &&
+                    _directOnlineSeenTickMs.TryGetValue(norm, out long seenMs) &&
+                    nowMs - seenMs < 45_000)
+                {
+                    d.IsOnline = true;
+                }
+                return d;
+            })
             .OrderByDescending(d => d.DeviceId == myId)
             .ThenByDescending(d => d.IsOnline)
             .ThenByDescending(d => d.LastActiveAt)
@@ -227,6 +239,94 @@ public sealed partial class AccountService : IDisposable
         }
 
         SameAccountDevicesChanged?.Invoke(filtered);
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _directOnlineSeenTickMs =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Merges zero-server LAN/Tailscale HMAC-verified same-account peers into <see cref="SameAccountDevices"/>
+    /// so devices stay visible and online even when cloud API / signaling returns 502.
+    /// </summary>
+    public void MergeDirectDiscoveredPeers(IReadOnlyList<Osmium.Core.Network.DirectDiscoveredPeer> peers)
+    {
+        if (!IsLoggedIn || peers == null || peers.Count == 0) return;
+
+        string myId = DeviceIdentity.NormalizeDeviceId(_settings.Identity.DeviceId);
+        long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long nowTick = Environment.TickCount64;
+        bool changed = false;
+        List<AccountDeviceDto> snapshot;
+
+        lock (_devicesLock)
+        {
+            var list = _sameAccountDevices.ToList();
+            foreach (var peer in peers)
+            {
+                if (!peer.SameAccountVerified) continue;
+                string normId = DeviceIdentity.NormalizeDeviceId(peer.DeviceId);
+                if (normId.Length < 6 || string.Equals(normId, myId, StringComparison.Ordinal)) continue;
+                _directOnlineSeenTickMs[normId] = nowTick;
+
+                var existing = list.FirstOrDefault(d =>
+                    string.Equals(DeviceIdentity.NormalizeDeviceId(d.DeviceId), normId, StringComparison.Ordinal));
+                if (existing != null)
+                {
+                    if (!existing.IsOnline) { existing.IsOnline = true; changed = true; }
+                    if (!string.IsNullOrWhiteSpace(peer.DeviceName) && string.IsNullOrWhiteSpace(existing.DeviceName))
+                    {
+                        existing.DeviceName = peer.DeviceName;
+                        changed = true;
+                    }
+                    if (!string.IsNullOrWhiteSpace(peer.OsVersion) &&
+                        !string.Equals(existing.OsVersion, peer.OsVersion, StringComparison.OrdinalIgnoreCase))
+                    {
+                        existing.OsVersion = peer.OsVersion;
+                        changed = true;
+                    }
+                    if (!string.IsNullOrWhiteSpace(peer.Ip) &&
+                        !string.Equals(existing.LastIp, peer.Ip, StringComparison.OrdinalIgnoreCase))
+                    {
+                        existing.LastIp = peer.Ip;
+                        changed = true;
+                    }
+                    if (existing.AllowRemote != peer.AllowRemote)
+                    {
+                        existing.AllowRemote = peer.AllowRemote;
+                        changed = true;
+                    }
+                    existing.LastActiveAt = Math.Max(existing.LastActiveAt, nowUnix);
+                }
+                else
+                {
+                    list.Add(new AccountDeviceDto
+                    {
+                        DeviceId = normId,
+                        DeviceName = string.IsNullOrWhiteSpace(peer.DeviceName) ? normId : peer.DeviceName,
+                        RawDeviceName = peer.DeviceName,
+                        OsVersion = string.IsNullOrWhiteSpace(peer.OsVersion) ? "Windows" : peer.OsVersion,
+                        LastIp = peer.Ip,
+                        IsOnline = true,
+                        AllowRemote = peer.AllowRemote,
+                        LastActiveAt = nowUnix
+                    });
+                    changed = true;
+                }
+            }
+
+            if (!changed) return;
+
+            list = list
+                .OrderByDescending(d => string.Equals(DeviceIdentity.NormalizeDeviceId(d.DeviceId), myId, StringComparison.Ordinal))
+                .ThenByDescending(d => d.IsOnline)
+                .ThenByDescending(d => d.LastActiveAt)
+                .ToList();
+            _sameAccountDevices = list;
+            snapshot = list;
+        }
+
+        SavePersistedSession();
+        SameAccountDevicesChanged?.Invoke(snapshot);
     }
 
     public AccountDeviceDto? FindPeerDevice(string deviceId)

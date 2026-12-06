@@ -574,6 +574,9 @@ public static class NativeMethods
     public static extern void Osmium_StopHostSession(IntPtr hostHandle);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void Osmium_StopHostSessionEx(IntPtr hostHandle, int keepVirtualDisplay);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int Osmium_AttachHostAudioTransport(IntPtr hostHandle, IntPtr audioTransport);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]

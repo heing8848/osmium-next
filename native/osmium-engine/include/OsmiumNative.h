@@ -321,6 +321,7 @@ OSMIUM_API int32_t Osmium_StartHostSession(
     void** outHostHandle);
 
 OSMIUM_API void Osmium_StopHostSession(void* hostHandle);
+OSMIUM_API void Osmium_StopHostSessionEx(void* hostHandle, int32_t keepVirtualDisplay);
 OSMIUM_API int32_t Osmium_AttachHostAudioTransport(void* hostHandle, void* audioTransport);
 OSMIUM_API void Osmium_HostAllowPrivacyScreen(void* hostHandle, const wchar_t* wallpaperPath);
 OSMIUM_API void Osmium_HostConfigurePrivacyScreen(

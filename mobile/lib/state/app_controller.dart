@@ -140,6 +140,9 @@ class AppController extends ChangeNotifier {
   bool get refreshingQuickLaunch => _refreshingQuickLaunch;
 
   static const String _notifHistoryPrefsKey = 'osmium_notification_history_v1';
+  static const String _cachedDevicesPrefsKey = 'osmium_cached_account_devices_v1';
+  final Map<String, int> _directOnlineSeenMs = <String, int>{};
+  bool _directDiscoveryInFlight = false;
   List<MirroredNotificationItem> _notifications = const [];
   List<MirroredNotificationItem> get notifications => _notifications;
   int get unreadNotificationCount =>
@@ -297,6 +300,7 @@ class AppController extends ChangeNotifier {
   StreamSubscription<(String, String?)>? _sigDeviceIdSub;
   StreamSubscription<IncomingQuickLaunchValidateReqEvent>? _sigValidateReqSub;
   StreamSubscription<IncomingNotifyPushEvent>? _sigNotifyPushSub;
+  StreamSubscription<DirectDiscoveredPeer>? _sigDirectPeerSub;
   StreamSubscription<Map<String, dynamic>>? _postedNotifSub;
   StreamSubscription<AccountSessionData?>? _acctSub;
   final Map<String, int> _recentNotifHashes = <String, int>{};
@@ -327,13 +331,19 @@ class AppController extends ChangeNotifier {
     await _loadNotificationHistory();
     _deviceWallpapers = Map.unmodifiable(await wallpaperStore.loadAll());
     _account = await accountService.initialize();
+    if (accountService.isLoggedIn) {
+      await _loadCachedAccountDevices();
+      if (_accountDevices.isEmpty) {
+        _seedDevicesFromSameAccountHistory();
+      }
+    }
     signaling.directSameAccountProvider = () {
       final acc = accountService.session;
       if (acc == null || acc.userId.isEmpty || acc.email.isEmpty) return null;
       return (userId: acc.userId, email: acc.email);
     };
     signaling.directNotificationHandler = _handleDirectNotification;
-    unawaited(signaling.loadDirectPeerCache());
+    await signaling.loadDirectPeerCache();
     unawaited(signaling.startDirectPeerListener());
     if (_settings.enableNotificationMirroring) {
       unawaited(platformBridge.setNotificationSyncKeepAlive(true));
@@ -368,10 +378,13 @@ class AppController extends ChangeNotifier {
     });
 
     _sigDevicesSub = signaling.accountDevicesStream.listen((devices) {
-      _accountDevices = devices
-          .where((d) => d.deviceId != _identity.deviceId)
-          .toList();
-      notifyListeners();
+      _applyCloudAccountDevices(devices);
+    });
+
+    _sigDirectPeerSub = signaling.directSameAccountPeerDiscoveredStream.listen((
+      peer,
+    ) {
+      _mergeDirectDiscoveredPeers([peer]);
     });
 
     _sigQuickLaunchSyncSub = signaling.quickLaunchSyncStream.listen((_) {
@@ -438,6 +451,8 @@ class AppController extends ChangeNotifier {
         }
       } else {
         _accountDevices = const [];
+        _directOnlineSeenMs.clear();
+        unawaited(_clearCachedAccountDevices());
         _quickLaunchApps = const [];
         _oauthBindings = null;
         _oauthBindingsLoading = false;
@@ -469,6 +484,15 @@ class AppController extends ChangeNotifier {
       if (!_appInForeground && !_settings.enableNotificationMirroring) return;
       if (!accountService.isLoggedIn) return;
       signaling.ensureAlive();
+      if (!signaling.isAccountAuthenticated &&
+          signaling.state == SignalingConnectionState.connected &&
+          DateTime.now().difference(_lastWsAuthRotateAt).inSeconds >= 25) {
+        unawaited(_ensureFreshLtokenForSignaling());
+      }
+      if (signaling.state != SignalingConnectionState.connected ||
+          !signaling.isAccountAuthenticated) {
+        unawaited(discoverDirectSameAccountPeers());
+      }
       if (_appInForeground && _activeTabIndex == 0) {
         unawaited(refreshAccountDevices(silent: true));
       }
@@ -478,6 +502,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     if (accountService.isLoggedIn) {
+      unawaited(discoverDirectSameAccountPeers());
       unawaited(_restoreAccount());
     } else if (_refreshingDevices) {
       _refreshingDevices = false;
@@ -555,6 +580,7 @@ class AppController extends ChangeNotifier {
     if (!_initialized) return;
     signaling.ensureAlive(forceProbe: true);
     if (!accountService.isLoggedIn) return;
+    unawaited(discoverDirectSameAccountPeers());
     final sess = accountService.session;
     if (sess == null || sess.isLtokenExpiringSoon || !signaling.isAccountAuthenticated) {
       await _ensureFreshLtokenForSignaling();
@@ -814,6 +840,183 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<void> _loadCachedAccountDevices() async {
+    final uid = accountService.session?.userId.trim() ?? '';
+    if (uid.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_cachedDevicesPrefsKey);
+      if (raw == null || raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      if ((decoded['userId'] ?? '').toString().trim() != uid) return;
+      final list = decoded['devices'];
+      if (list is! List) return;
+      final myId = DeviceIdentity.normalizeDeviceId(_identity.deviceId);
+      final parsed = list
+          .whereType<Map>()
+          .map((m) => AccountDeviceDto.fromJson(Map<String, dynamic>.from(m)))
+          .where((d) {
+            final norm = DeviceIdentity.normalizeDeviceId(d.deviceId);
+            return norm.length >= 6 && norm != myId;
+          })
+          // Cached devices start offline until live cloud sync or DirectPeer probe verifies online.
+          .map((d) => d.copyWith(isOnline: false))
+          .toList();
+      if (parsed.isNotEmpty) {
+        _accountDevices = parsed;
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveCachedAccountDevices() async {
+    final uid = accountService.session?.userId.trim() ?? '';
+    if (uid.isEmpty || _accountDevices.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _cachedDevicesPrefsKey,
+        jsonEncode({
+          'userId': uid,
+          'devices': _accountDevices.map((d) => d.toJson()).toList(),
+        }),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _clearCachedAccountDevices() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_cachedDevicesPrefsKey);
+    } catch (_) {}
+  }
+
+  void _seedDevicesFromSameAccountHistory() {
+    if (!accountService.isLoggedIn || _history.isEmpty) return;
+    final myId = DeviceIdentity.normalizeDeviceId(_identity.deviceId);
+    final seeded = <AccountDeviceDto>[];
+    final seen = <String>{};
+    for (final h in _history) {
+      if (!h.sameAccount) continue;
+      final norm = DeviceIdentity.normalizeDeviceId(h.deviceId);
+      if (norm.length < 6 || norm == myId || !seen.add(norm)) continue;
+      seeded.add(
+        AccountDeviceDto(
+          deviceId: norm,
+          deviceName: h.deviceName.trim().isNotEmpty ? h.deviceName.trim() : norm,
+          osVersion: 'Windows',
+          isOnline: false,
+          allowRemote: true,
+          lastActiveAt: h.lastConnectedAtMs ~/ 1000,
+        ),
+      );
+    }
+    if (seeded.isNotEmpty) {
+      _accountDevices = seeded;
+    }
+  }
+
+  void _applyCloudAccountDevices(List<AccountDeviceDto> devices) {
+    final myId = DeviceIdentity.normalizeDeviceId(_identity.deviceId);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final mapped = devices
+        .where((d) => DeviceIdentity.normalizeDeviceId(d.deviceId) != myId)
+        .map((d) {
+          final norm = DeviceIdentity.normalizeDeviceId(d.deviceId);
+          final directSeen = _directOnlineSeenMs[norm];
+          if (!d.isOnline && directSeen != null && nowMs - directSeen < 45000) {
+            return d.copyWith(isOnline: true);
+          }
+          return d;
+        })
+        .toList();
+    mapped.sort((a, b) {
+      if (a.isOnline != b.isOnline) return a.isOnline ? -1 : 1;
+      return b.lastActiveAt.compareTo(a.lastActiveAt);
+    });
+    _accountDevices = mapped;
+    unawaited(_saveCachedAccountDevices());
+    notifyListeners();
+  }
+
+  void _mergeDirectDiscoveredPeers(List<DirectDiscoveredPeer> peers) {
+    if (!accountService.isLoggedIn || peers.isEmpty) return;
+    final myId = DeviceIdentity.normalizeDeviceId(_identity.deviceId);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final nowUnix = nowMs ~/ 1000;
+    final list = List<AccountDeviceDto>.from(_accountDevices);
+    var changed = false;
+
+    for (final peer in peers) {
+      if (!peer.sameAccountVerified) continue;
+      final normId = DeviceIdentity.normalizeDeviceId(peer.deviceId);
+      if (normId.length < 6 || normId == myId) continue;
+      _directOnlineSeenMs[normId] = nowMs;
+
+      final idx = list.indexWhere(
+        (d) => DeviceIdentity.normalizeDeviceId(d.deviceId) == normId,
+      );
+      if (idx >= 0) {
+        final cur = list[idx];
+        final next = cur.copyWith(
+          isOnline: true,
+          deviceName: cur.deviceName.trim().isEmpty && peer.deviceName.isNotEmpty
+              ? peer.deviceName
+              : cur.deviceName,
+          osVersion: peer.osVersion.isNotEmpty ? peer.osVersion : cur.osVersion,
+          lastIp: peer.ip.isNotEmpty ? peer.ip : cur.lastIp,
+          allowRemote: peer.allowRemote,
+          lastActiveAt: max(cur.lastActiveAt, nowUnix),
+        );
+        if (next.isOnline != cur.isOnline ||
+            next.deviceName != cur.deviceName ||
+            next.osVersion != cur.osVersion ||
+            next.lastIp != cur.lastIp ||
+            next.allowRemote != cur.allowRemote) {
+          list[idx] = next;
+          changed = true;
+        }
+      } else {
+        list.add(
+          AccountDeviceDto(
+            deviceId: normId,
+            deviceName: peer.deviceName.isNotEmpty ? peer.deviceName : normId,
+            rawDeviceName: peer.deviceName,
+            osVersion: peer.osVersion.isNotEmpty ? peer.osVersion : 'Windows',
+            lastIp: peer.ip,
+            isOnline: true,
+            allowRemote: peer.allowRemote,
+            lastActiveAt: nowUnix,
+          ),
+        );
+        changed = true;
+      }
+    }
+
+    if (!changed) return;
+    list.sort((a, b) {
+      if (a.isOnline != b.isOnline) return a.isOnline ? -1 : 1;
+      return b.lastActiveAt.compareTo(a.lastActiveAt);
+    });
+    _accountDevices = list;
+    unawaited(_saveCachedAccountDevices());
+    notifyListeners();
+  }
+
+  Future<void> discoverDirectSameAccountPeers() async {
+    if (!accountService.isLoggedIn || _directDiscoveryInFlight) return;
+    _directDiscoveryInFlight = true;
+    try {
+      final found = await signaling.discoverDirectSameAccountPeers();
+      if (found.isNotEmpty) {
+        _mergeDirectDiscoveredPeers(found);
+      }
+    } catch (_) {
+    } finally {
+      _directDiscoveryInFlight = false;
+    }
+  }
+
   Future<void> refreshAccountDevices({bool silent = false}) async {
     if (!accountService.isLoggedIn) return;
     if (_devicesFetchInFlight) {
@@ -829,9 +1032,12 @@ class AppController extends ChangeNotifier {
     try {
       final res = await accountService.fetchDevices();
       if (res.ok && res.data != null) {
-        _accountDevices = res.data!
-            .where((d) => d.deviceId != _identity.deviceId)
-            .toList();
+        _applyCloudAccountDevices(res.data!);
+      }
+      if (!res.ok ||
+          signaling.state != SignalingConnectionState.connected ||
+          !signaling.isAccountAuthenticated) {
+        await discoverDirectSameAccountPeers();
       }
     } finally {
       _devicesFetchInFlight = false;
@@ -1977,6 +2183,7 @@ class AppController extends ChangeNotifier {
     _sigDeviceIdSub?.cancel();
     _sigValidateReqSub?.cancel();
     _sigNotifyPushSub?.cancel();
+    _sigDirectPeerSub?.cancel();
     signaling.directNotificationHandler = null;
     _postedNotifSub?.cancel();
     _acctSub?.cancel();

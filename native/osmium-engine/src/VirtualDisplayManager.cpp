@@ -2986,17 +2986,43 @@ namespace osmium
         bool needWriteRecoveryJournal = false;
         if (!m_HasSavedSnapshot)
         {
-            auto initial = CaptureCurrentMonitors();
-            m_OriginalPhysicalSnapshot.clear();
-            for (const auto& m : initial)
+            // During a same-account takeover, the prior session kept Root\MttVDD active and
+            // preserved the pre-session physical monitor snapshot in the recovery journal.
+            // Adopt that saved physical baseline first so we never overwrite it while MttVDD is active!
+            auto tryLoadSavedJournal = [](const std::wstring& path, std::vector<DisplayMonitorSnapshot>& outSaved) -> bool
             {
-                if (!m.isVirtual) m_OriginalPhysicalSnapshot.push_back(m);
+                if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+                std::ifstream jf(path, std::ios::binary);
+                if (!jf) return false;
+                std::string json((std::istreambuf_iterator<char>(jf)), std::istreambuf_iterator<char>());
+                jf.close();
+                outSaved = ParseSnapshotJson(json);
+                return !outSaved.empty();
+            };
+            std::vector<DisplayMonitorSnapshot> journalSaved;
+            if (tryLoadSavedJournal(GetRecoveryJournalPath(), journalSaved) ||
+                tryLoadSavedJournal(GetLegacyRecoveryJournalPath(), journalSaved))
+            {
+                m_OriginalPhysicalSnapshot = std::move(journalSaved);
+                m_HasSavedSnapshot = true;
+                needWriteRecoveryJournal = false;
+                OSM_LOG_INFO("Reused %zu physical display(s) from takeover recovery journal",
+                             m_OriginalPhysicalSnapshot.size());
             }
-            // If a lingering virtual display previously sat between physical displays (creating a gap),
-            // compact the snapshot now so Windows CCD never rejects the layout for disconnected islands.
-            NormalizePhysicalOrigin(m_OriginalPhysicalSnapshot);
-            m_HasSavedSnapshot = !m_OriginalPhysicalSnapshot.empty();
-            needWriteRecoveryJournal = m_HasSavedSnapshot;
+            else
+            {
+                auto initial = CaptureCurrentMonitors();
+                m_OriginalPhysicalSnapshot.clear();
+                for (const auto& m : initial)
+                {
+                    if (!m.isVirtual) m_OriginalPhysicalSnapshot.push_back(m);
+                }
+                // If a lingering virtual display previously sat between physical displays (creating a gap),
+                // compact the snapshot now so Windows CCD never rejects the layout for disconnected islands.
+                NormalizePhysicalOrigin(m_OriginalPhysicalSnapshot);
+                m_HasSavedSnapshot = !m_OriginalPhysicalSnapshot.empty();
+                needWriteRecoveryJournal = m_HasSavedSnapshot;
+            }
         }
 
         auto rollbackIfFreshFailure = [&]()
@@ -3143,6 +3169,13 @@ namespace osmium
     {
         if (!m_Active && !m_HasSavedSnapshot)
         {
+            // If a takeover session kept MttVDD alive from the prior session and never touched
+            // virtual display itself, restore the original physical topology from the journal now.
+            if (HasRecoveryJournal())
+            {
+                RecoverInterruptedTopologyOnStartup();
+                return;
+            }
             // Self-heal even if a prior attach failed or a stale MttVDD device remained enabled.
             bool mttRunning = false;
             if (DriverSetupHelper::IsDeviceInstalled(kMttVddHwId, &mttRunning) && mttRunning)

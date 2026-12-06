@@ -861,7 +861,8 @@ public sealed partial class P2PCoordinator : IDisposable
                                    !_account.IsLoggedIn;
         bool requireCloudAccount = !isExplicitIp && !loginFreeDirectOnly &&
                                    ((isDefaultSignalingServer && !_signaling.GuestControllerEnabled) || sameAccountConnect);
-        bool cloudOnlineNow = _signaling.State == SignalingConnectionState.Connected;
+        bool cloudOnlineNow = _signaling.IsCloudReadyForRequests;
+        bool forceDirectDueToCloudAuthFailure = false;
 
         if (requireCloudAccount)
         {
@@ -879,16 +880,29 @@ public sealed partial class P2PCoordinator : IDisposable
                 }
                 else if (!await _account.EnsureAuthenticatedAsync())
                 {
-                    return (false,
-                        Tr("Conn_AccountRequired", "Please sign in to an Osmium account before initiating remote control"));
+                    if (!_account.IsLoggedIn)
+                    {
+                        return (false,
+                            Tr("Conn_AccountRequired", "Please sign in to an Osmium account before initiating remote control"));
+                    }
+                    // Cloud API temporarily failed (e.g. 502) while local session is still valid:
+                    // fall back cleanly to zero-server DirectPeer instead of failing terminally.
+                    forceDirectDueToCloudAuthFailure = true;
                 }
 
-                if (!_account.IsLoggedIn || !_account.HasLtoken)
+                if (!_account.IsLoggedIn)
                 {
                     return (false, Tr("Acc_ErrAuthRequired", "Session expired; please sign in again"));
                 }
 
-                if (_signaling.IsDeviceIdRejectedForAuth(_account.BoundDeviceId) && !_signaling.IsAccountAuthenticated)
+                if (!_account.HasLtoken)
+                {
+                    forceDirectDueToCloudAuthFailure = true;
+                }
+
+                if (!forceDirectDueToCloudAuthFailure &&
+                    _signaling.IsDeviceIdRejectedForAuth(_account.BoundDeviceId) &&
+                    !_signaling.IsAccountAuthenticated)
                 {
                     return (false, Tr("Acc_ErrAuthRequired", "Session expired; please sign in again"));
                 }
@@ -918,7 +932,7 @@ public sealed partial class P2PCoordinator : IDisposable
         {
             bool curCaptchaRetried = captchaRetried;
             bool curAuthRetried = authRetried;
-            bool preferDirectFallback = loginFreeDirectOnly;
+            bool preferDirectFallback = loginFreeDirectOnly || forceDirectDueToCloudAuthFailure;
             string? peerNameHint = isExplicitIp ? null : _account.FindPeerDevice(normalizedTarget)?.DeviceName;
 
             for (int round = 1; !ct.IsCancellationRequested; round++)
@@ -926,26 +940,30 @@ public sealed partial class P2PCoordinator : IDisposable
                 byte[]? directSessionToken = null;
                 string effectiveTarget = normalizedTarget;
 
-                if (isExplicitIp || preferDirectFallback || _signaling.State != SignalingConnectionState.Connected)
+                if (isExplicitIp || preferDirectFallback || !_signaling.IsCloudReadyForRequests)
                 {
-                    if (!isExplicitIp && !preferDirectFallback)
+                    bool skipCloudWait = isExplicitIp || preferDirectFallback || _signaling.IsUpstreamGatewayError ||
+                                         _signaling.GetCachedDirectPeerIps(normalizedTarget).Count > 0;
+                    if (!skipCloudWait)
                     {
                         ClientStageUpdated?.Invoke($"信令重连中，准备开始第 {round} 轮连接...");
                         long waitEnd = Environment.TickCount64 + 2500;
-                        while (_signaling.State != SignalingConnectionState.Connected &&
+                        while (!_signaling.IsCloudReadyForRequests &&
                                Environment.TickCount64 < waitEnd && !ct.IsCancellationRequested)
                         {
                             await Task.Delay(250, ct);
                         }
                     }
 
-                    if (isExplicitIp || preferDirectFallback || _signaling.State != SignalingConnectionState.Connected)
+                    if (isExplicitIp || preferDirectFallback || !_signaling.IsCloudReadyForRequests)
                     {
                         ClientStageUpdated?.Invoke(isExplicitIp
                             ? $"正在直连目标地址 {normalizedTarget}..."
                             : (preferDirectFallback
-                                ? "云端提示目标离线或超时，正在探测 Tailscale / 局域网无中心直连..."
-                                : "云端信令暂不可用，正在探测 Tailscale / 局域网无中心直连..."));
+                                ? "云端暂不可用或目标离线，正在探测 Tailscale / 局域网无中心直连..."
+                                : (_signaling.IsUpstreamGatewayError
+                                    ? "官方信令服务器暂时异常（429/502），正在立即启用 Tailscale / 局域网无中心直连..."
+                                    : "云端信令暂不可用，正在探测 Tailscale / 局域网无中心直连...")));
 
                         byte[] probeToken = RandomNumberGenerator.GetBytes(16);
                         string probeSid = Convert.ToHexString(probeToken);
@@ -967,7 +985,7 @@ public sealed partial class P2PCoordinator : IDisposable
                             return (false,
                                 "未登录云账号，且未在局域网 / Tailscale 发现该设备。可直接输入对方局域网或 Tailscale IP（如 100.x.x.x）、配置自建信令服务器，或登录账号通过云端连接。");
                         }
-                        else if (preferDirectFallback && _signaling.State == SignalingConnectionState.Connected)
+                        else if (preferDirectFallback && _signaling.IsCloudReadyForRequests)
                         {
                             // DirectPeer fallback didn't find peer; continue normal cloud retry cleanly
                             preferDirectFallback = false;
@@ -1033,11 +1051,13 @@ public sealed partial class P2PCoordinator : IDisposable
                     return (roundRes.Success, roundRes.Message);
                 }
 
-                // If cloud signaling reported target offline or timed out, immediately try Tailscale/LAN
-                // zero-server direct signaling on the next round before waiting on cloud recovery.
+                // If cloud signaling reported target offline, disconnected, or timed out, immediately try
+                // Tailscale/LAN zero-server direct signaling on the next round before waiting on cloud recovery.
                 if (directSessionToken == null && !isExplicitIp &&
                     (roundRes.Message.Contains("离线", StringComparison.OrdinalIgnoreCase) ||
                      roundRes.Message.Contains("offline", StringComparison.OrdinalIgnoreCase) ||
+                     roundRes.Message.Contains("断开", StringComparison.OrdinalIgnoreCase) ||
+                     roundRes.Message.Contains("disconnected", StringComparison.OrdinalIgnoreCase) ||
                      roundRes.Message.Contains("超时", StringComparison.OrdinalIgnoreCase) ||
                      roundRes.Message.Contains("timed out", StringComparison.OrdinalIgnoreCase)))
                 {
@@ -1194,6 +1214,16 @@ public sealed partial class P2PCoordinator : IDisposable
                 new TaskCompletionSource<RelayFallbackEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var rejectTcs =
                 new TaskCompletionSource<ConnectRejectEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cloudLostTcs =
+                new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            void OnCloudStateChanged(SignalingConnectionState s, string _)
+            {
+                if (!isDirectSignaling && s != SignalingConnectionState.Connected)
+                {
+                    cloudLostTcs.TrySetResult(true);
+                }
+            }
 
             void OnChallenge(ConnectChallengeEventArgs c)
             {
@@ -1218,6 +1248,10 @@ public sealed partial class P2PCoordinator : IDisposable
                 if (r.SessionId == sessionId) rejectTcs.TrySetResult(r);
             }
 
+            if (!isDirectSignaling)
+            {
+                _signaling.StateChanged += OnCloudStateChanged;
+            }
             _signaling.ConnectChallengeReceived += OnChallenge;
             _signaling.BridgeReady += OnBridgeReady;
             _signaling.RelayFallbackReceived += OnRelayFallback;
@@ -1244,7 +1278,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     return ok != 0 && h != IntPtr.Zero ? (h, sb.ToString()) : (IntPtr.Zero, string.Empty);
                 });
 
-                await _signaling.SendConnectRequestAsync(
+                bool reqSent = await _signaling.SendConnectRequestAsync(
                     sessionId,
                     normalizedTarget,
                     clientPubB64,
@@ -1254,6 +1288,11 @@ public sealed partial class P2PCoordinator : IDisposable
                     sameAccountConnect,
                     viewOnly,
                     relayOnly);
+                if (!reqSent)
+                {
+                    ReleasePreTransportsForRetry();
+                    return FailRetry("信令连接已断开", 350);
+                }
 
                 (bool rejected, string rejectMsg) FormatReject(ConnectRejectEventArgs rej)
                 {
@@ -1360,7 +1399,14 @@ public sealed partial class P2PCoordinator : IDisposable
                     challengeTimeout.CancelAfter(TimeSpan.FromSeconds(15));
                     using var reg =
                         challengeTimeout.Token.Register(() => challengeTcs.TrySetCanceled(challengeTimeout.Token));
-                    var finished = await Task.WhenAny(challengeTcs.Task, rejectTcs.Task);
+                    var finished = isDirectSignaling
+                        ? await Task.WhenAny(challengeTcs.Task, rejectTcs.Task)
+                        : await Task.WhenAny(challengeTcs.Task, rejectTcs.Task, cloudLostTcs.Task);
+                    if (ReferenceEquals(finished, cloudLostTcs.Task))
+                    {
+                        ReleasePreTransportsForRetry();
+                        return FailRetry("信令连接已断开", 350);
+                    }
                     if (finished == rejectTcs.Task)
                     {
                         var rej = await rejectTcs.Task;
@@ -2340,6 +2386,10 @@ public sealed partial class P2PCoordinator : IDisposable
             {
                 if (aesKey != null) CryptographicOperations.ZeroMemory(aesKey);
                 if (authTag != null) CryptographicOperations.ZeroMemory(authTag);
+                if (!isDirectSignaling)
+                {
+                    _signaling.StateChanged -= OnCloudStateChanged;
+                }
                 _signaling.ConnectChallengeReceived -= OnChallenge;
                 _signaling.BridgeReady -= OnBridgeReady;
                 _signaling.RelayFallbackReceived -= OnRelayFallback;

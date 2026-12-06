@@ -512,7 +512,21 @@ function verifyCrossPlatformSourceInvariants(mode) {
       throw new Error('Android HomeShell must expose the 4 core tabs: 设备连接 / 跨设备通知 / 快速启动 / 设置');
     }
 
-    console.log('[PASS] Osmium IDD, Virtual Display, next-2.8, next-2.9 & next-2.10 invariants verified');
+    // next-2.11 DirectPeer round-1 isolation, fast takeover & zero-server same-account discovery invariants
+    if (!mobileCtrlDart.includes('if (!isDirectSignaling)') || !mobileCtrlDart.includes('directSessionClosedStream')) {
+      throw new Error('Mobile RemoteSessionController must isolate DirectPeer sessions from cloud signaling stateStream drops');
+    }
+    if (!winConnCs.includes('IsCloudReadyForRequests') || !winConnCs.includes('bool reqSent = await _signaling.SendConnectRequestAsync')) {
+      throw new Error('Windows P2PCoordinator must check IsCloudReadyForRequests and SendConnectRequestAsync boolean return');
+    }
+    if (!hostSessCs.includes('Osmium_StopHostSessionEx(handle, 1)') || !engineCpp.includes('Osmium_StopHostSessionEx')) {
+      throw new Error('Windows Host takeover must use fast Osmium_StopHostSessionEx(handle, 1) to avoid 21s MttVDD teardown timeout');
+    }
+    if (!winDirectPeer.includes('DiscoverDirectSameAccountPeersAsync') || !mobSigDart.includes('discoverDirectSameAccountPeers')) {
+      throw new Error('Both Windows and Android SignalingClient must support zero-server mutual HMAC DirectPeer same-account discovery');
+    }
+
+    console.log('[PASS] Osmium IDD, Virtual Display, next-2.8, next-2.9, next-2.10 & next-2.11 invariants verified');
   }
 }
 

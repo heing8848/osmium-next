@@ -874,6 +874,16 @@ public sealed partial class SignalingClient : IDisposable
 
     public bool IsAccountAuthenticated => _isTransportRegistered && _accountAuthenticated;
 
+    /// <summary>
+    /// True only when the cloud signaling WebSocket is actively open AND registered.
+    /// Unlike <see cref="State"/> (which stays Connected for up to 2 transient failures
+    /// before switching to Offline for UI stability), this immediately reflects a dropped socket.
+    /// </summary>
+    public bool IsCloudReadyForRequests =>
+        State == SignalingConnectionState.Connected &&
+        _isTransportRegistered &&
+        _ws?.State == WebSocketState.Open;
+
     public bool IsDeviceIdRejectedForAuth(string? deviceId)
     {
         string normalized = DeviceIdentity.NormalizeDeviceId(deviceId);
@@ -1254,7 +1264,7 @@ public sealed partial class SignalingClient : IDisposable
         });
     }
 
-    public async Task SendConnectRequestAsync(
+    public async Task<bool> SendConnectRequestAsync(
         string sessionId,
         string targetDeviceId,
         string clientPublicKeyBase64,
@@ -1267,14 +1277,13 @@ public sealed partial class SignalingClient : IDisposable
     {
         if (IsDirectSession(sessionId))
         {
-            await TrySendDirectConnectRequestAsync(
+            return await TrySendDirectConnectRequestAsync(
                 sessionId, targetDeviceId, clientPublicKeyBase64, candidatesJson,
                 enableEncryption, sameAccountConnect, viewOnly);
-            return;
         }
 
         using var candDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson);
-        await SendJsonAsync(new
+        return await SendJsonAsync(new
         {
             type = "connect_request",
             sessionId,

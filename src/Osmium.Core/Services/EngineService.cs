@@ -205,6 +205,9 @@ public sealed class EngineService : IDisposable
         Signaling.AccountDevicesSyncReceived += devices =>
             AccountService.UpdateSameAccountDevicesFromPush(devices);
 
+        Signaling.DirectSameAccountPeerDiscovered += peer =>
+            AccountService.MergeDirectDiscoveredPeers([peer]);
+
         Signaling.AccountRevokedReceived += _ =>
             AccountService.HandleRemoteRevoked();
 
@@ -256,13 +259,24 @@ public sealed class EngineService : IDisposable
         {
             if (Volatile.Read(ref _disposed) != 0) return;
             if (!AccountService.IsLoggedIn) return;
-            if (Signaling.IsDeviceIdRejectedForAuth(AccountService.BoundDeviceId)) return;
-            if (AccountService.IsLtokenExpiringSoon ||
-                (Signaling.State == SignalingConnectionState.Connected && !Signaling.IsAccountAuthenticated))
+            long nowTick = Environment.TickCount64;
+            if (!Signaling.IsDeviceIdRejectedForAuth(AccountService.BoundDeviceId) &&
+                (AccountService.IsLtokenExpiringSoon ||
+                 (Signaling.IsCloudReadyForRequests && !Signaling.IsAccountAuthenticated)))
             {
-                _ = EnsureFreshLtokenForSignalingAsync();
+                long lastTick = Volatile.Read(ref _lastWsAuthRotateTickMs);
+                if (lastTick == 0 || nowTick - lastTick >= 25_000)
+                {
+                    _ = EnsureFreshLtokenForSignalingAsync();
+                }
             }
-        }, null, TimeSpan.FromMinutes(6), TimeSpan.FromMinutes(6));
+
+            // Keep LAN/Tailscale same-account peer presence fresh even when cloud API/WS is down (502).
+            if (!Signaling.IsCloudReadyForRequests || !Signaling.IsAccountAuthenticated)
+            {
+                _ = DiscoverDirectSameAccountPeersSafeAsync();
+            }
+        }, null, TimeSpan.FromSeconds(12), TimeSpan.FromSeconds(25));
 
         _nativeLogDelegate = message => Logging.RawNative(message);
     }
@@ -289,6 +303,14 @@ public sealed class EngineService : IDisposable
             NetworkAutoConfig.StartBackgroundAutoConfig();
 
             ConnectSignaling();
+            if (AccountService.IsLoggedIn)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(1200);
+                    await DiscoverDirectSameAccountPeersSafeAsync();
+                });
+            }
 
             return true;
         }
@@ -296,6 +318,29 @@ public sealed class EngineService : IDisposable
         {
             Logging.Error($"Native engine initialization failed: {ex.GetType().Name}: {ex.Message}");
             return false;
+        }
+    }
+
+    private int _directDiscoveryInFlight;
+
+    public async Task DiscoverDirectSameAccountPeersSafeAsync()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !AccountService.IsLoggedIn) return;
+        if (Interlocked.CompareExchange(ref _directDiscoveryInFlight, 1, 0) != 0) return;
+        try
+        {
+            var found = await Signaling.DiscoverDirectSameAccountPeersAsync();
+            if (found.Count > 0)
+            {
+                AccountService.MergeDirectDiscoveredPeers(found);
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _directDiscoveryInFlight, 0);
         }
     }
 

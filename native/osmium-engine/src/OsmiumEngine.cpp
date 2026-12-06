@@ -5490,6 +5490,11 @@ OSMIUM_API int32_t Osmium_IsVirtualDisplayDriverAvailable(void)
 
 OSMIUM_API int32_t Osmium_DetachIdleVirtualDisplays(void)
 {
+    if (VirtualDisplayManager::HasRecoveryJournal())
+    {
+        VirtualDisplayManager::RecoverInterruptedTopologyOnStartup();
+        return 1;
+    }
     return VirtualDisplayManager::DetachIdleVirtualDisplays() ? 1 : 0;
 }
 
@@ -6051,6 +6056,11 @@ OSMIUM_API int32_t Osmium_AttachHostAudioTransport(void* hostHandle, void* audio
 
 OSMIUM_API void Osmium_StopHostSession(void* hostHandle)
 {
+    Osmium_StopHostSessionEx(hostHandle, 0);
+}
+
+OSMIUM_API void Osmium_StopHostSessionEx(void* hostHandle, int32_t keepVirtualDisplay)
+{
     if (!hostHandle) return;
     auto* ctx = static_cast<HostSessionContext*>(hostHandle);
     try
@@ -6126,8 +6136,15 @@ OSMIUM_API void Osmium_StopHostSession(void* hostHandle)
             HostSystemAgent::RestoreTabletKeyboardPolicy();
         }
         ctx->virtualUsb.StopAll();
-        ctx->virtualDisplay.DeactivateAndRestore();
-        VirtualDisplayManager::DetachIdleVirtualDisplays();
+        if (keepVirtualDisplay == 0)
+        {
+            ctx->virtualDisplay.DeactivateAndRestore();
+            VirtualDisplayManager::DetachIdleVirtualDisplays();
+        }
+        else
+        {
+            OSM_LOG_INFO("Osmium_StopHostSessionEx: fast takeover kept virtual display warm (journal preserved)");
+        }
         delete ctx;
     }
     catch (const std::exception& ex)

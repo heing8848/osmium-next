@@ -592,7 +592,12 @@ class RemoteSessionController extends ChangeNotifier {
 
     for (var round = 1; !aborted(); round++) {
       Uint8List? directToken;
-      final ready = preferDirectFallback
+      final skipCloudWait =
+          preferDirectFallback ||
+          (signaling.state != SignalingConnectionState.connected &&
+              (signaling.isUpstreamGatewayError ||
+                  signaling.hasCachedDirectPeerIps(req.targetDeviceId)));
+      final ready = skipCloudWait
           ? false
           : await signaling.ensureConnectedAndResponsive(
               timeout: const Duration(seconds: 3),
@@ -726,6 +731,8 @@ class RemoteSessionController extends ChangeNotifier {
       if (directToken == null &&
           (lowerMsg.contains('离线') ||
               lowerMsg.contains('offline') ||
+              lowerMsg.contains('断开') ||
+              lowerMsg.contains('disconnected') ||
               lowerMsg.contains('超时') ||
               lowerMsg.contains('timeout'))) {
         preferDirectFallback = true;
@@ -800,12 +807,19 @@ class RemoteSessionController extends ChangeNotifier {
     final wsLostComp = Completer<void>();
 
     final subs = <StreamSubscription<dynamic>>[
-      signaling.stateStream.listen((s) {
-        if (s != SignalingConnectionState.connected &&
-            !wsLostComp.isCompleted) {
-          wsLostComp.complete();
-        }
-      }),
+      if (!isDirectSignaling)
+        signaling.stateStream.listen((s) {
+          if (s != SignalingConnectionState.connected &&
+              !wsLostComp.isCompleted) {
+            wsLostComp.complete();
+          }
+        })
+      else
+        signaling.directSessionClosedStream.listen((closedSid) {
+          if (closedSid == sid && !wsLostComp.isCompleted) {
+            wsLostComp.complete();
+          }
+        }),
       signaling.challengeStream.listen((e) {
         if (e.sessionId == sid && !challengeComp.isCompleted) {
           challengeComp.complete(e);

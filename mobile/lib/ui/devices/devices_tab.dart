@@ -11,6 +11,7 @@ import '../../core/models/device_identity.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
 import '../../services/session/remote_session_controller.dart';
+import '../../services/signaling/signaling_client.dart';
 import '../../state/app_controller.dart';
 import '../agents/agent_monitor_page.dart';
 import '../auth/login_page.dart';
@@ -222,8 +223,9 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
   }
 
   void _connectDevice(AccountDeviceDto device, {bool viewOnly = false}) {
-    if (!device.isOnline) return;
     final app = ref.read(appControllerProvider);
+    final allowDirect = app.signalingState != SignalingConnectionState.connected;
+    if (!device.isOnline && !allowDirect) return;
     final currentUid = app.account?.userId ?? '';
     final controlledByOther =
         device.isBeingControlled &&
@@ -243,7 +245,9 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
   }
 
   Future<void> _openStandaloneFileTransfer(AccountDeviceDto device) async {
-    if (!device.isOnline) return;
+    final app = ref.read(appControllerProvider);
+    final allowDirect = app.signalingState != SignalingConnectionState.connected;
+    if (!device.isOnline && !allowDirect) return;
     OsmiumHaptics.selection();
     _subPageActive = true;
     try {
@@ -747,6 +751,8 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                 previewLiveMode: liveMode,
                 routeBadge: app.routeBadgeFor(device.deviceId),
                 selfAccountControlling: _isSelfControlling(app, device),
+                allowDirectWhenOffline:
+                    app.signalingState != SignalingConnectionState.connected,
                 compact: false,
                 powerBusy: _powerBusy,
                 onConnect: () => _connectDevice(device),
@@ -790,6 +796,8 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                   previewLiveMode: liveMode,
                   routeBadge: app.routeBadgeFor(left.deviceId),
                   selfAccountControlling: _isSelfControlling(app, left),
+                  allowDirectWhenOffline:
+                      app.signalingState != SignalingConnectionState.connected,
                   compact: true,
                   powerBusy: _powerBusy,
                   onConnect: () => _connectDevice(left),
@@ -815,6 +823,9 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                         previewLiveMode: liveMode,
                         routeBadge: app.routeBadgeFor(right.deviceId),
                         selfAccountControlling: _isSelfControlling(app, right),
+                        allowDirectWhenOffline:
+                            app.signalingState !=
+                            SignalingConnectionState.connected,
                         compact: true,
                         powerBusy: _powerBusy,
                         onConnect: () => _connectDevice(right),
@@ -1463,6 +1474,7 @@ class _DeviceWallpaperCard extends StatelessWidget {
     this.routeBadge,
     this.selfAccountControlling = false,
     required this.compact,
+    this.allowDirectWhenOffline = false,
     required this.powerBusy,
     required this.onConnect,
     required this.onFileTransfer,
@@ -1480,6 +1492,7 @@ class _DeviceWallpaperCard extends StatelessWidget {
   final PeerRouteBadge? routeBadge;
   final bool selfAccountControlling;
   final bool compact;
+  final bool allowDirectWhenOffline;
   final bool powerBusy;
   final VoidCallback onConnect;
   final VoidCallback onFileTransfer;
@@ -1512,8 +1525,12 @@ class _DeviceWallpaperCard extends StatelessWidget {
         online && (device.isComputerDevice || device.allowRemote);
 
     final String idFormatted = DeviceIdentity.formatDeviceId(device.deviceId);
+    final bool canConnectCard =
+        online || (allowDirectWhenOffline && device.allowRemote);
     final String subtitle = !online
-        ? '$idFormatted · 离线'
+        ? (allowDirectWhenOffline
+              ? '$idFormatted · 可尝试直连'
+              : '$idFormatted · 离线')
         : (controlled
               ? (selfAccountControlling
                     ? '$idFormatted · 本账号受控中'
@@ -1564,7 +1581,7 @@ class _DeviceWallpaperCard extends StatelessWidget {
     }
 
     return OsmiumSurfaceCard(
-      onPressed: online ? onConnect : onMore,
+      onPressed: canConnectCard ? onConnect : onMore,
       onLongPress: onMore,
       child: SizedBox(
         height: cardHeight,

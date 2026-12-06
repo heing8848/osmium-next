@@ -46,6 +46,7 @@ public sealed partial class P2PCoordinator : IDisposable
                 return;
             }
 
+            bool tookOverSession = false;
             if (HasActiveHostPipeline)
             {
                 bool incomingSameAccount =
@@ -61,10 +62,11 @@ public sealed partial class P2PCoordinator : IDisposable
 
                 if (canTakeover)
                 {
+                    tookOverSession = true;
                     _log.Info(
                         $"Same-account device {args.ClientDeviceId} taking over active host session from {activeInfoNow?.PeerDeviceId ?? _activeHostPeerId ?? "unknown"}");
                     StopHostSession(notifyPeer: true, notifyEndedReason: "已被您的另一台设备接管", isTakeover: true);
-                    await Task.Delay(350);
+                    await Task.Delay(150);
                 }
                 else
                 {
@@ -1441,6 +1443,26 @@ public sealed partial class P2PCoordinator : IDisposable
                 CryptographicOperations.ZeroMemory(fixedTag);
                 if (!startedHost)
                 {
+                    if (tookOverSession && !HasActiveHostPipeline)
+                    {
+                        // If the takeover client failed to complete handshake, wait briefly for an
+                        // immediate retry, then restore physical displays cleanly if no session took over.
+                        _ = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await Task.Delay(6000);
+                                if (!HasActiveHostPipeline)
+                                {
+                                    NativeMethods.Osmium_DetachIdleVirtualDisplays();
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        });
+                    }
+
                     if (bridgeReadyReached)
                     {
                         _ = _signaling.SendSessionEndAsync(args.SessionId, args.ClientDeviceId,
@@ -2177,7 +2199,14 @@ public sealed partial class P2PCoordinator : IDisposable
 
             try
             {
-                NativeMethods.Osmium_StopHostSession(handle);
+                if (isTakeover)
+                {
+                    NativeMethods.Osmium_StopHostSessionEx(handle, 1);
+                }
+                else
+                {
+                    NativeMethods.Osmium_StopHostSession(handle);
+                }
             }
             catch (Exception ex)
             {

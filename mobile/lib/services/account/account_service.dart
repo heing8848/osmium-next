@@ -63,7 +63,8 @@ class AccountService {
     }
     final hostLower = uri.host.toLowerCase();
     if (hostLower == 'osmiumremote.org' ||
-        hostLower.endsWith('.osmiumremote.org')) {
+        hostLower.endsWith('.osmiumremote.org') ||
+        hostLower == 'osmium.fufu.skin') {
       return OsmiumConstants.defaultApiBaseUrl;
     }
     final portPart = uri.hasPort &&
@@ -721,12 +722,29 @@ class AccountService {
       );
     }
     try {
-      final resp = await _dio.post<dynamic>(
-        '/api/auth/ltoken',
-        data: const <String, dynamic>{},
-        options: Options(headers: {'X-SToken': cur.stoken}),
-      );
-      final status = resp.statusCode ?? 0;
+      Response<dynamic>? resp;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          resp = await _dio.post<dynamic>(
+            '/api/auth/ltoken',
+            data: const <String, dynamic>{},
+            options: Options(headers: {'X-SToken': cur.stoken}),
+          );
+          final code = resp.statusCode ?? 0;
+          if (attempt == 0 && (code == 502 || code == 503 || code == 504)) {
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+            continue;
+          }
+          break;
+        } catch (e) {
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+            continue;
+          }
+          rethrow;
+        }
+      }
+      final status = resp!.statusCode ?? 0;
       if (status == 403) {
         if (_session?.stoken == cur.stoken) {
           await clearSession();
@@ -835,6 +853,13 @@ class AccountService {
     );
 
     var resp = await sendOnce();
+    if (method.toUpperCase() == 'GET' &&
+        (resp.statusCode == 502 ||
+            resp.statusCode == 503 ||
+            resp.statusCode == 504)) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      resp = await sendOnce();
+    }
     if ((resp.statusCode == 401 || resp.statusCode == 403) && isLoggedIn) {
       final rotated = await rotateLtoken();
       if (rotated.ok) {
@@ -864,6 +889,13 @@ class AccountService {
     );
 
     var resp = await sendOnce();
+    if (method.toUpperCase() == 'GET' &&
+        (resp.statusCode == 502 ||
+            resp.statusCode == 503 ||
+            resp.statusCode == 504)) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      resp = await sendOnce();
+    }
     if ((resp.statusCode == 401 || resp.statusCode == 403) && isLoggedIn) {
       final rotated = await rotateLtoken();
       if (rotated.ok) {

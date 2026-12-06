@@ -42,6 +42,15 @@ public sealed record DirectNotifyBroadcastResult(
     IReadOnlyList<string> DeliveredDeviceNames,
     IReadOnlyList<string> FailureReasons);
 
+public sealed record DirectDiscoveredPeer(
+    string DeviceId,
+    string DeviceName,
+    string OsVersion,
+    bool AllowRemote,
+    string Ip,
+    int TcpPort,
+    bool SameAccountVerified);
+
 public sealed partial class SignalingClient
 {
     public const int DefaultDirectPeerPort = 47991;
@@ -145,6 +154,7 @@ public sealed partial class SignalingClient
     public int ActiveDirectPeerPort { get; private set; }
     public Func<DirectSameAccountIdentity?>? DirectSameAccountProvider { get; set; }
     public Func<DirectIncomingNotification, DirectNotifyAckResult>? DirectNotificationHandler { get; set; }
+    public event Action<DirectDiscoveredPeer>? DirectSameAccountPeerDiscovered;
 
     public IReadOnlyList<string> GetAllCachedDirectPeerIps()
     {
@@ -537,15 +547,89 @@ public sealed partial class SignalingClient
                         string myId = DeviceIdentity.NormalizeDeviceId(_deviceId);
                         bool match = string.IsNullOrEmpty(reqTarget) ||
                                      string.Equals(reqTarget, myId, StringComparison.Ordinal);
+
+                        bool sameAccountVerified = false;
+                        string replyProof = string.Empty;
+                        string probeSenderId = DeviceIdentity.NormalizeDeviceId(
+                            root.TryGetProperty("senderDeviceId", out var psId) && psId.ValueKind == JsonValueKind.String
+                                ? psId.GetString()
+                                : null);
+                        string probeSenderName = root.TryGetProperty("senderDeviceName", out var psName) &&
+                                                 psName.ValueKind == JsonValueKind.String
+                            ? psName.GetString() ?? string.Empty
+                            : string.Empty;
+                        string probeSenderOs = root.TryGetProperty("senderOsVersion", out var psOs) &&
+                                               psOs.ValueKind == JsonValueKind.String
+                            ? psOs.GetString() ?? string.Empty
+                            : string.Empty;
+                        bool probeSenderAllowRemote = !root.TryGetProperty("senderAllowRemote", out var psAr) ||
+                                                      psAr.ValueKind != JsonValueKind.False;
+                        string probeUserId = root.TryGetProperty("probeUserId", out var puEl) &&
+                                             puEl.ValueKind == JsonValueKind.String
+                            ? puEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        string probeNonce = root.TryGetProperty("probeNonce", out var pnEl) &&
+                                            pnEl.ValueKind == JsonValueKind.String
+                            ? pnEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        string probeProof = root.TryGetProperty("probeProof", out var ppEl) &&
+                                            ppEl.ValueKind == JsonValueKind.String
+                            ? ppEl.GetString() ?? string.Empty
+                            : string.Empty;
+
+                        var acc = DirectSameAccountProvider?.Invoke();
+                        if (acc != null &&
+                            !string.IsNullOrWhiteSpace(acc.UserId) &&
+                            !string.IsNullOrWhiteSpace(acc.Email) &&
+                            !string.IsNullOrWhiteSpace(probeUserId) &&
+                            !string.IsNullOrWhiteSpace(probeNonce) &&
+                            !string.IsNullOrWhiteSpace(probeProof) &&
+                            !string.IsNullOrEmpty(probeSenderId) &&
+                            string.Equals(acc.UserId.Trim(), probeUserId.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                            IsDirectCacheableAddress(remoteIp))
+                        {
+                            string expected = ComputeDirectProbeProof(acc.UserId, acc.Email, probeSenderId, probeNonce);
+                            try
+                            {
+                                byte[] gotBytes = Convert.FromBase64String(probeProof);
+                                byte[] expBytes = Convert.FromBase64String(expected);
+                                if (gotBytes.Length == expBytes.Length &&
+                                    CryptographicOperations.FixedTimeEquals(gotBytes, expBytes))
+                                {
+                                    sameAccountVerified = true;
+                                    replyProof = ComputeDirectProbeAckProof(acc.UserId, acc.Email, myId, probeNonce);
+                                    if (!string.Equals(probeSenderId, myId, StringComparison.Ordinal))
+                                    {
+                                        RecordDirectPeerEndpoint(probeSenderId, remoteIp);
+                                        var discovered = new DirectDiscoveredPeer(
+                                            DeviceId: probeSenderId,
+                                            DeviceName: string.IsNullOrWhiteSpace(probeSenderName) ? probeSenderId : probeSenderName,
+                                            OsVersion: string.IsNullOrWhiteSpace(probeSenderOs) ? "Windows" : probeSenderOs,
+                                            AllowRemote: probeSenderAllowRemote,
+                                            Ip: remoteIp,
+                                            TcpPort: DefaultDirectPeerPort,
+                                            SameAccountVerified: true);
+                                        _ = Task.Run(() => DirectSameAccountPeerDiscovered?.Invoke(discovered));
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                            }
+                        }
+
                         string ack = JsonSerializer.Serialize(new
                         {
                             type = "direct_probe_ack",
                             match,
                             deviceId = myId,
                             deviceName = _deviceName,
+                            osVersion = "Windows",
                             allowRemote = _allowRemote,
                             version = AppVersionInfo.Current,
-                            tcpPort = ActiveDirectPeerPort > 0 ? ActiveDirectPeerPort : DirectPeerListenPort
+                            tcpPort = ActiveDirectPeerPort > 0 ? ActiveDirectPeerPort : DirectPeerListenPort,
+                            sameAccountVerified,
+                            replyProof
                         });
                         await writer.WriteLineAsync(ack);
                         await writer.FlushAsync();
@@ -1673,6 +1757,229 @@ public sealed partial class SignalingClient
         {
             CryptographicOperations.ZeroMemory(key);
         }
+    }
+
+    public static string ComputeDirectProbeProof(
+        string userId,
+        string email,
+        string senderDeviceId,
+        string probeNonce)
+    {
+        byte[] key = DeriveDirectAccountKey(userId, email);
+        try
+        {
+            string msg = $"probe|{senderDeviceId}|{probeNonce}";
+            return Convert.ToBase64String(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(msg)));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    public static string ComputeDirectProbeAckProof(
+        string userId,
+        string email,
+        string responderDeviceId,
+        string probeNonce)
+    {
+        byte[] key = DeriveDirectAccountKey(userId, email);
+        try
+        {
+            string msg = $"probe_ack|{responderDeviceId}|{probeNonce}";
+            return Convert.ToBase64String(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(msg)));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    /// <summary>
+    /// Discovers online same-account peers over LAN UDP + cached endpoints + Tailscale status
+    /// using zero-trust mutual HMAC-SHA256 verification on TCP 47991 (zero cloud dependency).
+    /// </summary>
+    public async Task<IReadOnlyList<DirectDiscoveredPeer>> DiscoverDirectSameAccountPeersAsync(
+        CancellationToken ct = default)
+    {
+        var acc = DirectSameAccountProvider?.Invoke();
+        if (acc == null || string.IsNullOrWhiteSpace(acc.UserId) || string.IsNullOrWhiteSpace(acc.Email))
+        {
+            return [];
+        }
+
+        string myId = DeviceIdentity.NormalizeDeviceId(_deviceId);
+        if (string.IsNullOrEmpty(myId)) return [];
+
+        int defaultPort = DirectPeerListenPort is > 0 and <= 65535 ? DirectPeerListenPort : DefaultDirectPeerPort;
+        var targets = new List<(string Ip, int Port)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var localIps = CollectLocalInterfaceIps();
+
+        void AddTarget(string ip, int port)
+        {
+            if (string.IsNullOrWhiteSpace(ip) || port is <= 0 or > 65535) return;
+            if (localIps.Contains(ip)) return;
+            if (seen.Add($"{ip}:{port}")) targets.Add((ip, port));
+        }
+
+        foreach (string ip in GetAllCachedDirectPeerIps()) AddTarget(ip, defaultPort);
+
+        var tsTask = Task.Run(() => QueryOnlineTailscalePeers(null), ct);
+        var lanTask = ProbeLanUdpPeersAsync(string.Empty, defaultPort, ct);
+        try { await Task.WhenAll(tsTask, lanTask); } catch { }
+
+        if (lanTask.IsCompletedSuccessfully)
+        {
+            foreach (var (ip, port) in lanTask.Result) AddTarget(ip, port);
+        }
+        if (tsTask.IsCompletedSuccessfully)
+        {
+            foreach (var peer in tsTask.Result) AddTarget(peer.Ip, defaultPort);
+        }
+
+        if (targets.Count == 0) return [];
+
+        string probeNonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+        string probeProof = ComputeDirectProbeProof(acc.UserId, acc.Email, myId, probeNonce);
+        string wireLine = JsonSerializer.Serialize(new
+        {
+            type = "direct_probe",
+            targetDeviceId = string.Empty,
+            senderDeviceId = myId,
+            senderDeviceName = _deviceName,
+            senderOsVersion = "Windows",
+            senderAllowRemote = _allowRemote,
+            probeUserId = acc.UserId.Trim(),
+            probeNonce,
+            probeProof
+        });
+
+        IPAddress? localTsIp = GetLocalTailscaleIpv4();
+        var discovered = new ConcurrentDictionary<string, DirectDiscoveredPeer>(StringComparer.OrdinalIgnoreCase);
+        using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        overallCts.CancelAfter(TimeSpan.FromMilliseconds(3200));
+        using var sem = new SemaphoreSlim(16, 16);
+
+        var tasks = targets.Take(24).Select(async t =>
+        {
+            try
+            {
+                await sem.WaitAsync(overallCts.Token);
+            }
+            catch
+            {
+                return;
+            }
+
+            TcpClient? tcp = null;
+            try
+            {
+                if (localTsIp != null &&
+                    IPAddress.TryParse(t.Ip, out var targetAddr) &&
+                    targetAddr.AddressFamily == AddressFamily.InterNetwork &&
+                    IsTailscaleIpv4Address(targetAddr))
+                {
+                    try { tcp = new TcpClient(new IPEndPoint(localTsIp, 0)); }
+                    catch { tcp = new TcpClient(); }
+                }
+                else
+                {
+                    tcp = new TcpClient();
+                }
+
+                tcp.NoDelay = true;
+                using var perCts = CancellationTokenSource.CreateLinkedTokenSource(overallCts.Token);
+                perCts.CancelAfter(TimeSpan.FromMilliseconds(1800));
+                await tcp.ConnectAsync(t.Ip, t.Port, perCts.Token);
+
+                var stream = tcp.GetStream();
+                using var reader = new StreamReader(stream, new UTF8Encoding(false), leaveOpen: true);
+                using var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true)
+                {
+                    AutoFlush = false,
+                    NewLine = "\n"
+                };
+                await writer.WriteLineAsync(wireLine.AsMemory(), perCts.Token);
+                await writer.FlushAsync(perCts.Token);
+
+                string? ackLine = await reader.ReadLineAsync(perCts.Token);
+                if (string.IsNullOrWhiteSpace(ackLine)) return;
+
+                using var doc = JsonDocument.Parse(ackLine);
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("type", out var tEl) ||
+                    !string.Equals(tEl.GetString(), "direct_probe_ack", StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                string peerId = DeviceIdentity.NormalizeDeviceId(
+                    root.TryGetProperty("deviceId", out var idEl) ? idEl.GetString() : null);
+                if (string.IsNullOrEmpty(peerId) || string.Equals(peerId, myId, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                bool ackVerified = root.TryGetProperty("sameAccountVerified", out var svEl) &&
+                                   svEl.ValueKind == JsonValueKind.True;
+                string replyProof = root.TryGetProperty("replyProof", out var rpEl) &&
+                                    rpEl.ValueKind == JsonValueKind.String
+                    ? rpEl.GetString() ?? string.Empty
+                    : string.Empty;
+                if (!ackVerified || string.IsNullOrWhiteSpace(replyProof)) return;
+
+                string expectedReply = ComputeDirectProbeAckProof(acc.UserId, acc.Email, peerId, probeNonce);
+                byte[] gotBytes = Convert.FromBase64String(replyProof);
+                byte[] expBytes = Convert.FromBase64String(expectedReply);
+                if (gotBytes.Length != expBytes.Length ||
+                    !CryptographicOperations.FixedTimeEquals(gotBytes, expBytes))
+                {
+                    return;
+                }
+
+                string peerName = root.TryGetProperty("deviceName", out var nEl) && nEl.ValueKind == JsonValueKind.String
+                    ? nEl.GetString() ?? peerId
+                    : peerId;
+                string osVer = root.TryGetProperty("osVersion", out var osEl) && osEl.ValueKind == JsonValueKind.String
+                    ? osEl.GetString() ?? string.Empty
+                    : string.Empty;
+                if (string.IsNullOrWhiteSpace(osVer) &&
+                    root.TryGetProperty("platform", out var pfEl) && pfEl.ValueKind == JsonValueKind.String)
+                {
+                    osVer = string.Equals(pfEl.GetString(), "android", StringComparison.OrdinalIgnoreCase)
+                        ? "Android"
+                        : pfEl.GetString() ?? "Windows";
+                }
+                if (string.IsNullOrWhiteSpace(osVer)) osVer = "Windows";
+                bool allowRemote = !root.TryGetProperty("allowRemote", out var arEl) ||
+                                   arEl.ValueKind != JsonValueKind.False;
+                int tcpPort = root.TryGetProperty("tcpPort", out var tpEl) && tpEl.TryGetInt32(out int p) && p > 0
+                    ? p
+                    : t.Port;
+
+                RecordDirectPeerEndpoint(peerId, t.Ip);
+                discovered[peerId] = new DirectDiscoveredPeer(
+                    DeviceId: peerId,
+                    DeviceName: string.IsNullOrWhiteSpace(peerName) ? peerId : peerName,
+                    OsVersion: osVer,
+                    AllowRemote: allowRemote,
+                    Ip: t.Ip,
+                    TcpPort: tcpPort,
+                    SameAccountVerified: true);
+            }
+            catch
+            {
+            }
+            finally
+            {
+                try { tcp?.Dispose(); } catch { }
+                sem.Release();
+            }
+        }).ToList();
+
+        try { await Task.WhenAll(tasks); } catch { }
+        return discovered.Values.ToList();
     }
 
     private static HashSet<string> CollectLocalInterfaceIps()

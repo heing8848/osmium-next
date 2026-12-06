@@ -423,6 +423,72 @@ class AccountDeviceDto {
     return deviceId;
   }
 
+  AccountDeviceDto copyWith({
+    String? deviceId,
+    String? deviceName,
+    String? rawDeviceName,
+    String? customName,
+    String? osVersion,
+    String? lastIp,
+    bool? isOnline,
+    bool? allowRemote,
+    bool? allowRemotePower,
+    bool? allowQuickLaunch,
+    List<String>? wolMacs,
+    List<String>? wolBroadcasts,
+    bool? wolReady,
+    bool? isBeingControlled,
+    String? activeSessionId,
+    String? controllerUserId,
+    String? controllerUserName,
+    String? controllerDeviceId,
+    int? lastActiveAt,
+  }) {
+    return AccountDeviceDto(
+      deviceId: deviceId ?? this.deviceId,
+      deviceName: deviceName ?? this.deviceName,
+      rawDeviceName: rawDeviceName ?? this.rawDeviceName,
+      customName: customName ?? this.customName,
+      osVersion: osVersion ?? this.osVersion,
+      lastIp: lastIp ?? this.lastIp,
+      isOnline: isOnline ?? this.isOnline,
+      allowRemote: allowRemote ?? this.allowRemote,
+      allowRemotePower: allowRemotePower ?? this.allowRemotePower,
+      allowQuickLaunch: allowQuickLaunch ?? this.allowQuickLaunch,
+      wolMacs: wolMacs ?? this.wolMacs,
+      wolBroadcasts: wolBroadcasts ?? this.wolBroadcasts,
+      wolReady: wolReady ?? this.wolReady,
+      isBeingControlled: isBeingControlled ?? this.isBeingControlled,
+      activeSessionId: activeSessionId ?? this.activeSessionId,
+      controllerUserId: controllerUserId ?? this.controllerUserId,
+      controllerUserName: controllerUserName ?? this.controllerUserName,
+      controllerDeviceId: controllerDeviceId ?? this.controllerDeviceId,
+      lastActiveAt: lastActiveAt ?? this.lastActiveAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'device_id': deviceId,
+    'device_name': deviceName,
+    if (rawDeviceName != null) 'raw_device_name': rawDeviceName,
+    if (customName != null) 'custom_name': customName,
+    'os_version': osVersion,
+    'last_ip': lastIp,
+    'is_online': isOnline,
+    'allow_remote': allowRemote,
+    'allow_remote_power': allowRemotePower,
+    'allow_quick_launch': allowQuickLaunch,
+    'wol_macs': wolMacs,
+    'wol_broadcasts': wolBroadcasts,
+    'wol_ready': wolReady,
+    'is_being_controlled': isBeingControlled,
+    if (activeSessionId != null) 'active_session_id': activeSessionId,
+    'controller_user_id': controllerUserId,
+    if (controllerUserName != null) 'controller_user_name': controllerUserName,
+    if (controllerDeviceId != null) 'controller_device_id': controllerDeviceId,
+    'last_active_at': lastActiveAt,
+  };
+
   factory AccountDeviceDto.fromJson(Map<String, dynamic> json) {
     int parseTimestamp(dynamic raw) {
       if (raw is num) return raw.toInt();

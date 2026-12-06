@@ -352,6 +352,26 @@ class DirectNotifyBroadcastResult {
   final List<String> failureReasons;
 }
 
+class DirectDiscoveredPeer {
+  const DirectDiscoveredPeer({
+    required this.deviceId,
+    required this.deviceName,
+    required this.osVersion,
+    required this.allowRemote,
+    required this.ip,
+    required this.tcpPort,
+    required this.sameAccountVerified,
+  });
+
+  final String deviceId;
+  final String deviceName;
+  final String osVersion;
+  final bool allowRemote;
+  final String ip;
+  final int tcpPort;
+  final bool sameAccountVerified;
+}
+
 class IncomingNotifyPushEvent {
   const IncomingNotifyPushEvent({
     required this.requestId,
@@ -414,6 +434,7 @@ class SignalingClient {
   bool _allowRemote = false;
   String _ltoken = '';
   String _registeredLtoken = '';
+  String _lastRegisterDeviceId = '';
 
   bool encryptionRequired = false;
   bool _guestControllerPolicy = false;
@@ -455,11 +476,25 @@ class SignalingClient {
 
   final Map<String, List<String>> _directPeerIpCache = {};
   final Map<String, _DirectPeerConn> _directSessions = {};
+  final _directSessionClosedCtrl = StreamController<String>.broadcast();
+  Stream<String> get directSessionClosedStream =>
+      _directSessionClosedCtrl.stream;
+  final _directDiscoveredPeerCtrl =
+      StreamController<DirectDiscoveredPeer>.broadcast();
+  Stream<DirectDiscoveredPeer> get directSameAccountPeerDiscoveredStream =>
+      _directDiscoveredPeerCtrl.stream;
   ServerSocket? _directTcpServer;
   RawDatagramSocket? _directUdpServer;
   int _activeDirectPeerPort = 0;
 
   int get activeDirectPeerPort => _activeDirectPeerPort;
+
+  bool hasCachedDirectPeerIps(String targetDeviceId) {
+    final norm = DeviceIdentity.normalizeDeviceId(targetDeviceId);
+    if (norm.isEmpty) return false;
+    final list = _directPeerIpCache[norm];
+    return list != null && list.isNotEmpty;
+  }
 
   List<String> getAllCachedDirectPeerIps() {
     final ips = <String>[];
@@ -586,16 +621,88 @@ class SignalingClient {
           );
           final myId = DeviceIdentity.normalizeDeviceId(_deviceId);
           final match = target.isEmpty || target == myId;
+
+          var sameAccountVerified = false;
+          var replyProof = '';
+          final probeSenderId = DeviceIdentity.normalizeDeviceId(
+            (decoded['senderDeviceId'] ?? '').toString(),
+          );
+          final probeSenderName = (decoded['senderDeviceName'] ?? '')
+              .toString()
+              .trim();
+          final probeSenderOs = (decoded['senderOsVersion'] ?? '')
+              .toString()
+              .trim();
+          final probeSenderAllowRemote = decoded['senderAllowRemote'] != false;
+          final probeUserId = (decoded['probeUserId'] ?? '').toString().trim();
+          final probeNonce = (decoded['probeNonce'] ?? '').toString().trim();
+          final probeProof = (decoded['probeProof'] ?? '').toString().trim();
+
+          final acc = directSameAccountProvider?.call();
+          if (acc != null &&
+              acc.userId.trim().isNotEmpty &&
+              acc.email.trim().isNotEmpty &&
+              probeUserId.isNotEmpty &&
+              probeNonce.isNotEmpty &&
+              probeProof.isNotEmpty &&
+              probeSenderId.isNotEmpty &&
+              acc.userId.trim().toLowerCase() == probeUserId.toLowerCase() &&
+              _isDirectCacheableIp(remoteIp)) {
+            final expected = computeDirectProbeProof(
+              acc.userId,
+              acc.email,
+              probeSenderId,
+              probeNonce,
+            );
+            try {
+              if (_constantTimeEquals(
+                base64Decode(probeProof),
+                base64Decode(expected),
+              )) {
+                sameAccountVerified = true;
+                replyProof = computeDirectProbeAckProof(
+                  acc.userId,
+                  acc.email,
+                  myId,
+                  probeNonce,
+                );
+                if (probeSenderId != myId) {
+                  recordDirectPeerEndpoint(probeSenderId, remoteIp);
+                  if (!_directDiscoveredPeerCtrl.isClosed) {
+                    _directDiscoveredPeerCtrl.add(
+                      DirectDiscoveredPeer(
+                        deviceId: probeSenderId,
+                        deviceName: probeSenderName.isNotEmpty
+                            ? probeSenderName
+                            : probeSenderId,
+                        osVersion: probeSenderOs.isNotEmpty
+                            ? probeSenderOs
+                            : 'Windows',
+                        allowRemote: probeSenderAllowRemote,
+                        ip: remoteIp,
+                        tcpPort: defaultDirectPeerPort,
+                        sameAccountVerified: true,
+                      ),
+                    );
+                  }
+                }
+              }
+            } catch (_) {}
+          }
+
           sock.write(
             '${jsonEncode({
               'type': 'direct_probe_ack',
               'match': match,
               'deviceId': myId,
               'deviceName': _deviceName,
+              'osVersion': Platform.isAndroid ? 'Android' : Platform.operatingSystem,
               'allowRemote': _allowRemote,
               'platform': 'android',
               'version': OsmiumConstants.protocolVersion,
               'tcpPort': _activeDirectPeerPort > 0 ? _activeDirectPeerPort : defaultDirectPeerPort,
+              'sameAccountVerified': sameAccountVerified,
+              'replyProof': replyProof,
             })}\n',
           );
           await sock.flush();
@@ -1011,6 +1118,179 @@ class SignalingClient {
     return false;
   }
 
+  static String computeDirectProbeProof(
+    String userId,
+    String email,
+    String senderDeviceId,
+    String probeNonce,
+  ) {
+    final key = _deriveDirectAccountKey(userId, email);
+    final msg = 'probe|$senderDeviceId|$probeNonce';
+    final mac = crypto.Hmac(crypto.sha256, key).convert(utf8.encode(msg));
+    return base64Encode(mac.bytes);
+  }
+
+  static String computeDirectProbeAckProof(
+    String userId,
+    String email,
+    String responderDeviceId,
+    String probeNonce,
+  ) {
+    final key = _deriveDirectAccountKey(userId, email);
+    final msg = 'probe_ack|$responderDeviceId|$probeNonce';
+    final mac = crypto.Hmac(crypto.sha256, key).convert(utf8.encode(msg));
+    return base64Encode(mac.bytes);
+  }
+
+  /// Discovers online same-account peers on LAN/Tailscale via TCP 47991 with
+  /// mutual cryptographic HMAC-SHA256 verification (zero cloud dependency).
+  Future<List<DirectDiscoveredPeer>> discoverDirectSameAccountPeers({
+    Iterable<String>? extraIps,
+    int? portOverride,
+  }) async {
+    final acc = directSameAccountProvider?.call();
+    if (acc == null ||
+        acc.userId.trim().isEmpty ||
+        acc.email.trim().isEmpty) {
+      return const [];
+    }
+    final myId = DeviceIdentity.normalizeDeviceId(_deviceId);
+    if (myId.isEmpty) return const [];
+
+    final defaultPort = portOverride ?? defaultDirectPeerPort;
+    final targets = <(String, int)>[];
+    final seen = <String>{};
+    final localIps = await _collectLocalInterfaceIps();
+
+    void addTarget(String ip, int port, {bool allowLoopback = false}) {
+      final normIp = _normalizeRemoteIp(ip);
+      if (normIp.isEmpty || port <= 0 || port > 65535) return;
+      if (!allowLoopback && localIps.contains(normIp.toLowerCase())) return;
+      if (seen.add('${normIp.toLowerCase()}:$port')) {
+        targets.add((normIp, port));
+      }
+    }
+
+    if (extraIps != null) {
+      for (final ip in extraIps) {
+        addTarget(ip, defaultPort, allowLoopback: portOverride != null);
+      }
+    }
+    for (final ip in getAllCachedDirectPeerIps()) {
+      addTarget(ip, defaultPort);
+    }
+    if (portOverride == null) {
+      final lanHits = await _probeLanUdpPeers('', defaultPort);
+      for (final hit in lanHits) {
+        addTarget(hit.$1, hit.$2);
+      }
+    }
+
+    if (targets.isEmpty) return const [];
+
+    final rng = Random.secure();
+    final probeNonce = List<int>.generate(
+      12,
+      (_) => rng.nextInt(256),
+    ).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final probeProof = computeDirectProbeProof(
+      acc.userId,
+      acc.email,
+      myId,
+      probeNonce,
+    );
+    final wireLine =
+        '${jsonEncode({
+          'type': 'direct_probe',
+          'targetDeviceId': '',
+          'senderDeviceId': myId,
+          'senderDeviceName': _deviceName,
+          'senderOsVersion': Platform.isAndroid ? 'Android' : Platform.operatingSystem,
+          'senderAllowRemote': _allowRemote,
+          'probeUserId': acc.userId.trim(),
+          'probeNonce': probeNonce,
+          'probeProof': probeProof,
+        })}\n';
+
+    final found = <String, DirectDiscoveredPeer>{};
+    await Future.wait(
+      targets.take(20).map((t) async {
+        Socket? sock;
+        try {
+          sock = await Socket.connect(
+            t.$1,
+            t.$2,
+            timeout: const Duration(milliseconds: 1800),
+          );
+          sock.setOption(SocketOption.tcpNoDelay, true);
+          final lines = utf8.decoder
+              .bind(sock)
+              .transform(const LineSplitter())
+              .asBroadcastStream();
+          final ackFuture = lines.first.timeout(
+            const Duration(milliseconds: 1800),
+          );
+          sock.write(wireLine);
+          await sock.flush();
+
+          final ackLine = await ackFuture;
+          final ack = jsonDecode(ackLine);
+          if (ack is! Map<String, dynamic> ||
+              ack['type'] != 'direct_probe_ack') {
+            return;
+          }
+          final peerId = DeviceIdentity.normalizeDeviceId(
+            (ack['deviceId'] ?? '').toString(),
+          );
+          if (peerId.isEmpty || peerId == myId) return;
+          if (ack['sameAccountVerified'] != true) return;
+          final replyProof = (ack['replyProof'] ?? '').toString().trim();
+          if (replyProof.isEmpty) return;
+
+          final expectedReply = computeDirectProbeAckProof(
+            acc.userId,
+            acc.email,
+            peerId,
+            probeNonce,
+          );
+          if (!_constantTimeEquals(
+            base64Decode(replyProof),
+            base64Decode(expectedReply),
+          )) {
+            return;
+          }
+
+          final peerName = (ack['deviceName'] ?? peerId).toString().trim();
+          var osVer = (ack['osVersion'] ?? '').toString().trim();
+          if (osVer.isEmpty) {
+            final plat = (ack['platform'] ?? '').toString().trim().toLowerCase();
+            osVer = plat == 'android' ? 'Android' : 'Windows';
+          }
+          final allowRemote = ack['allowRemote'] != false;
+          final tcpPort = (ack['tcpPort'] as num?)?.toInt() ?? t.$2;
+
+          recordDirectPeerEndpoint(peerId, t.$1);
+          found[peerId] = DirectDiscoveredPeer(
+            deviceId: peerId,
+            deviceName: peerName.isNotEmpty ? peerName : peerId,
+            osVersion: osVer,
+            allowRemote: allowRemote,
+            ip: t.$1,
+            tcpPort: tcpPort,
+            sameAccountVerified: true,
+          );
+        } catch (_) {
+        } finally {
+          try {
+            sock?.destroy();
+          } catch (_) {}
+        }
+      }),
+    );
+
+    return found.values.toList(growable: false);
+  }
+
   static List<int> _deriveDirectAccountKey(String userId, String email) {
     final mat =
         'OsmiumDirectSameAccount.v1|${userId.trim()}|${email.trim().toLowerCase()}';
@@ -1048,7 +1328,12 @@ class SignalingClient {
   void closeDirectSession(String? sessionId) {
     if (sessionId == null || sessionId.isEmpty) return;
     final conn = _directSessions.remove(sessionId);
-    conn?.close();
+    if (conn != null) {
+      conn.close();
+      if (!_directSessionClosedCtrl.isClosed) {
+        _directSessionClosedCtrl.add(sessionId);
+      }
+    }
   }
 
   Future<({bool success, String peerIp, String matchedDeviceId})>
@@ -1568,6 +1853,11 @@ class SignalingClient {
     if (ws == null ||
         ws.readyState != WebSocket.open ||
         _state == SignalingConnectionState.disconnected) {
+      // If upstream cloud server is actively returning 429/502/503 and a backoff
+      // timer is already scheduled, don't reset backoff or spam stateStream events.
+      if (isUpstreamGatewayError && _reconnectTimer != null) {
+        return;
+      }
       _reconnectTimer?.cancel();
       _reconnectAttempt = 0;
       _connect();
@@ -1751,14 +2041,14 @@ class SignalingClient {
 
     try {
       final httpClient = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 5)
+        ..connectionTimeout = const Duration(seconds: 8)
         ..findProxy = (uri) => OsmiumHttpOverrides.bypassLocalProxy
             ? 'DIRECT'
             : HttpClient.findProxyFromEnvironment(uri);
       final ws = await WebSocket.connect(
         _serverUrl,
         customClient: httpClient,
-      ).timeout(const Duration(seconds: 5));
+      ).timeout(const Duration(seconds: 8));
       if (!_running || epoch != _socketEpoch) {
         try {
           await ws.close();
@@ -1772,6 +2062,7 @@ class SignalingClient {
       _awaitingPong = false;
 
       _registeredLtoken = _ltoken;
+      _lastRegisterDeviceId = _deviceId;
       _pendingFallbackDeviceSecret = DeviceIdentity.generateDeviceSecret();
       sendJson({
         'type': 'register',
@@ -1787,7 +2078,7 @@ class SignalingClient {
         'ltoken': _ltoken,
       });
 
-      _registerTimer = Timer(const Duration(seconds: 5), () {
+      _registerTimer = Timer(const Duration(seconds: 7), () {
         if (!_registered && identical(_ws, ws) && epoch == _socketEpoch) {
           _forceReconnectSocket(ws);
         }
@@ -1903,7 +2194,9 @@ class SignalingClient {
 
       case 'service_policy':
         _guestControllerPolicy = root['guestControllerEnabled'] == true;
-        _stateCtrl.add(_state);
+        if (_state == SignalingConnectionState.connected) {
+          _stateCtrl.add(_state);
+        }
         break;
 
       case 'registered':
@@ -1915,11 +2208,15 @@ class SignalingClient {
         );
         final reassigned = root['deviceIdReassigned'] == true;
         final useFallbackSecret = root['useFallbackSecret'] == true;
+        final idChangedInFlight =
+            _lastRegisterDeviceId.isNotEmpty &&
+            _deviceId != _lastRegisterDeviceId;
         if (assignedId.length >= 6 &&
             assignedId.length <= 12 &&
-            (reassigned || assignedId != _deviceId)) {
+            (reassigned || (!idChangedInFlight && assignedId != _deviceId))) {
           String? rotatedSecret;
           _deviceId = assignedId;
+          _lastRegisterDeviceId = assignedId;
           if (useFallbackSecret && _pendingFallbackDeviceSecret.length >= 16) {
             _deviceSecret = _pendingFallbackDeviceSecret;
             rotatedSecret = _deviceSecret;
@@ -1938,12 +2235,34 @@ class SignalingClient {
           advertisedStunPort = (root['stunPort'] as num).toInt();
         }
         _cooldownCtrl.add((root['cooldownRemainingMs'] as num?)?.toInt() ?? 0);
-        if (_ltoken != _registeredLtoken) {
+        if (idChangedInFlight) {
+          _registeredLtoken = _ltoken;
+          _lastRegisterDeviceId = _deviceId;
+          sendJson({
+            'type': 'register',
+            'deviceId': _deviceId,
+            'deviceSecret': _deviceSecret,
+            'instanceId': _instanceId,
+            'deviceName': _deviceName,
+            'allowRemote': _allowRemote,
+            'clientVersion': OsmiumConstants.protocolVersion,
+            'osVersion': Platform.isAndroid
+                ? 'Android'
+                : Platform.operatingSystem,
+            'ltoken': _ltoken,
+          });
+          _setState(SignalingConnectionState.connected);
+          break;
+        }
+        final tokenChangedInFlight = _ltoken != _registeredLtoken;
+        if (tokenChangedInFlight) {
           _registeredLtoken = _ltoken;
           sendJson({'type': 'auth_update', 'ltoken': _ltoken});
         }
         _setState(SignalingConnectionState.connected);
-        _accountAuthCtrl.add(_accountAuthenticated);
+        if (!tokenChangedInFlight) {
+          _accountAuthCtrl.add(_accountAuthenticated);
+        }
         break;
 
       case 'auth_updated':
@@ -2947,6 +3266,8 @@ class SignalingClient {
     _activityCtrl.close();
     _notifyPushCtrl.close();
     _notifyAckCtrl.close();
+    _directSessionClosedCtrl.close();
+    _directDiscoveredPeerCtrl.close();
   }
 }
 
@@ -2973,6 +3294,7 @@ class _DirectPeerConn {
     if (_closed) return false;
     try {
       socket.write('${jsonEncode(payload)}\n');
+      unawaited(socket.flush().catchError((_) {}));
       return true;
     } catch (_) {
       return false;

@@ -1,15 +1,15 @@
 {
-  "version": "next-2.10",
-  "buildNumber": 39,
+  "version": "next-2.11",
+  "buildNumber": 40,
   "releasedAt": "2026-12-07",
-  "notes": "Osmium Next next-2.10 交互体验、记忆持久化、四大核心架构与高阶调优全面升级：\n1. 触控模式智能手机级自动键盘（点击输入即弹、点空白即收）：\n   - C++ 被控端升级 UIA + Win32 光标 + IDC_IBEAM 综合输入框识别与点击双探测（+35ms/+115ms），精准覆盖 Chrome/Electron/微信/QQ/系统设置等全场景可编辑区；\n   - 触控模式默认开启自动键盘：点击任意输入框或框内指定位置立即弹出软键盘并精准定位光标；再次点击已聚焦输入框同样重新拉起；点击输入框外部空白区域即刻收起键盘恢复全屏。\n2. 鼠标模式自由跟随视角（不再锁死在输入框）+ 极简纯图标鼠标浮窗：\n   - 鼠标模式打开软键盘后，上下移动虚拟鼠标时画面平滑跟随鼠标位置动态上下平移（上移查看桌面顶部、下移避开键盘遮挡），无论是否缩放均绝不锁死在远程输入框；\n   - 鼠标模式虚拟按键重构为极简纯图标悬浮按钮（底部居中左/右键半高亮鼠标图标 + 右侧中键图标与胶囊滚动滑块），零文字标签、极低遮挡，完整支持多指按住拖拽与连续滚动。\n3. 会话控制状态全量记忆持久化（双端重连不再重置）：\n   - 完整记住麦克风穿透、远程声音静音、全屏/窗口模式、鼠标快捷键模式、隐私幕布偏好、悬浮球/OSD 拖放位置、侧栏折叠、指针锁定、手动场景与文件传输带宽策略，下次连接自动恢复。\n4. 手机端与电脑端统一重构为四大核心入口 + 多设备快速启动聚合中心：\n   - 双端导航统一为「设备连接」「跨设备通知」「快速启动」「设置」四大入口；\n   - 全新独立「跨设备通知」中心（未读角标、收发历史持久化、验证码一键复制、定向发送消息）；\n   - 「快速启动」聚合多台设备程序于同一视图，顶部支持按设备胶囊筛选与搜索，手机端补齐远程浏览目录/添加/删除快速启动程序完整管理能力。\n5. 开放安全可调高级参数（双端同步）：\n   - 开放文件下载线程数（自动 / 1–12 线程并修复 Host 拉取硬截断）、带宽让路策略、磁盘缓冲区（64–1024 KB）、流控窗口倍率、多线程分片阈值、单文件大小上限、通知历史保留条数、验证码自动提取、滚轮灵敏度/自然方向反转及虚拟键盘透明度。",
+  "notes": "Osmium Next next-2.11 专项修复双端「首次连接必失败」与「云端 502 / 同账号设备不可见」（强烈建议 Windows 与 Android 同步升级）：\n1. 彻底根治双端首次点击连接必报「信令连接已断开 / 超时」、必须重试第 2 次才连通的问题：\n   - 移动端修复 DirectPeer 无中心直连握手期间仍监听云端 WebSocket 状态导致后台 502 重连将健康直连强行掐断的致命 Bug；云端异常或已有直连缓存时跳过 3 秒死等秒切直连；\n   - Windows 控制端修复陈旧 Connected 状态误判与 SendConnectRequestAsync 吞错导致首轮干等 15 秒的缺陷，并修复云端 502 刷新令牌失败时误报「登录过期」而跳过直连的问题；\n   - Windows 被控端新增 Osmium_StopHostSessionEx 快速接管通道：同账号设备接管会话时热保留 MttVDD 虚拟屏与恢复日志，将原先阻塞 21.4 秒导致首轮接管必超时的卸载流程缩短至 0.4 秒内。\n2. 彻底解决同账号手机与电脑互相看不到设备 / 看不到对方在线（抗官方服务器 502 宕机）：\n   - Android 端补齐同账号设备列表本地持久化缓存与历史同账号设备引导，云端 502 期间不再清空成「暂无设备」，且设备卡片在云端离线时仍支持一键点击直连；\n   - Windows 与 Android 双端新增基于 TCP 47991 的零服务器双向 HMAC-SHA256 加密同账号发现协议，即使 api.osmiumremote.org 返回 502，处于同一局域网或 Tailscale 下的手机与电脑也能互相发现并点亮在线；\n   - 修复 Android 信令注册/auth_update/service_policy 竞态并缩短双端鉴权重试间隔（由 6 分钟缩短至 25 秒），云端恢复时秒级上线。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.10/Osmium-next-2.10-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.10/Osmium-next-2.10-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.11/Osmium-next-2.11-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.11/Osmium-next-2.11-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 39,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.10/Osmium-next-2.10-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.10/Osmium-next-2.10-Android.apk"
+    "versionCode": 40,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.11/Osmium-next-2.11-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.11/Osmium-next-2.11-Android.apk"
   }
 }
