@@ -433,7 +433,7 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
                             borderRadius: BorderRadius.circular(6),
                           ),
                           child: Text(
-                            '无上限 · 4线程',
+                            '无上限 · ${widget.controller.effectiveTransferThreads}线程',
                             style: OsmiumTheme.monoStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,

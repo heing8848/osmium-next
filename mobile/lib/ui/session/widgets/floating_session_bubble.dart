@@ -77,6 +77,15 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
       widget.settings.floatingBubbleAlignX.clamp(-1.0, 1.0),
       widget.settings.floatingBubbleAlignY.clamp(-1.0, 1.0),
     );
+    _manualScenario = _parseScenario(widget.settings.manualScenarioId);
+  }
+
+  SessionScenario? _parseScenario(String id) {
+    if (id.isEmpty) return null;
+    for (final sc in SessionScenario.values) {
+      if (sc.name == id) return sc;
+    }
+    return null;
   }
 
   @override
@@ -739,6 +748,11 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                             onTap: () {
                               OsmiumHaptics.selection();
                               widget.controller.toggleMute();
+                              widget.onSettingsChanged(
+                                widget.settings.copyWith(
+                                  enableAudio: !widget.controller.audioMuted,
+                                ),
+                              );
                             },
                           ),
                           const SizedBox(width: 5),
@@ -749,9 +763,17 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                             active: micOn,
                             accent: const Color(0xFF4ADE80),
                             tooltip: micOn ? '关闭麦克风穿透' : '开启麦克风穿透',
-                            onTap: () {
+                            onTap: () async {
                               OsmiumHaptics.selection();
-                              widget.controller.toggleMicPassthrough();
+                              await widget.controller.toggleMicPassthrough();
+                              if (mounted) {
+                                widget.onSettingsChanged(
+                                  widget.settings.copyWith(
+                                    enableVirtualMic:
+                                        widget.controller.micEnabled,
+                                  ),
+                                );
+                              }
                             },
                           ),
                           const SizedBox(width: 5),
@@ -797,13 +819,12 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                           onTap: () {
                             OsmiumHaptics.selection();
                             setState(() => _manualScenario = null);
-                            if (!widget.settings.autoSwitchScenario) {
-                              widget.onSettingsChanged(
-                                widget.settings.copyWith(
-                                  autoSwitchScenario: true,
-                                ),
-                              );
-                            }
+                            widget.onSettingsChanged(
+                              widget.settings.copyWith(
+                                autoSwitchScenario: true,
+                                manualScenarioId: '',
+                              ),
+                            );
                           },
                         ),
                         const SizedBox(width: 5),
@@ -819,14 +840,15 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                             onTap: () {
                               OsmiumHaptics.selection();
                               setState(() => _manualScenario = sc);
-                              if (sc == SessionScenario.gaming &&
-                                  !widget.settings.gameOverlayEnabled) {
-                                widget.onSettingsChanged(
-                                  widget.settings.copyWith(
-                                    gameOverlayEnabled: true,
-                                  ),
-                                );
-                              }
+                              widget.onSettingsChanged(
+                                widget.settings.copyWith(
+                                  manualScenarioId: sc.name,
+                                  gameOverlayEnabled:
+                                      sc == SessionScenario.gaming
+                                          ? true
+                                          : widget.settings.gameOverlayEnabled,
+                                ),
+                              );
                             },
                           ),
                           const SizedBox(width: 5),

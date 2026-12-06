@@ -66,9 +66,11 @@ class OsmiumSettings {
     this.mousePadAlignX = -0.92,
     this.mousePadAlignY = 0.72,
     this.pinchZoomEnabled = true,
-    this.autoShowIme = false,
+    this.autoShowIme = true,
     this.allowHostTabletKeyboard = false,
     this.enableHaptics = true,
+    this.scrollSensitivity = 1.0,
+    this.reverseScrollDirection = false,
     this.desiredWidth = 1920,
     this.desiredHeight = 1080,
     this.desiredFps = 60,
@@ -78,12 +80,25 @@ class OsmiumSettings {
     this.enableHdr = false,
     this.enableYuv444 = false,
     this.enableAudio = true,
+    this.enableVirtualMic = false,
     this.enableEncryption = true,
     this.relayOnly = false,
     this.osdLevel = OsdLevel.compact,
+    this.osdAlignX = 1.0,
+    this.osdAlignY = 1.0,
+    this.edgeRailFolded = false,
+    this.mousePadCollapsed = false,
+    this.pointerCaptureEnabled = false,
+    this.autoPrivacyScreen = false,
+    this.manualScenarioId = '',
     this.themePreference = ThemePreference.system,
     this.sharedClipboardEnabled = true,
     this.fileTransferEnabled = true,
+    this.fileTransferThreads = 0,
+    this.fileTransferBandwidthProfileMode = 0,
+    this.fileTransferBufferSizeKb = 256,
+    this.fileTransferWindowScale = 0,
+    this.fileTransferMultiThreadMinMb = 0,
     this.keyboardOpacity = 0.78,
     this.signalingServerUrl = OsmiumConstants.defaultSignalingUrl,
     this.preferTailscale = true,
@@ -115,7 +130,10 @@ class OsmiumSettings {
     this.gameOverlayPresetId = GameKeyPresets.fps,
     this.gameKeyItems,
     this.enableNotificationMirroring = false,
+    this.notificationHistoryLimit = 200,
+    this.autoExtractOtp = true,
     this.allowRemoteControl = false,
+    this.settingsSchemaVersion = 2,
   });
 
   final ControlMode controlMode;
@@ -144,6 +162,8 @@ class OsmiumSettings {
   /// input. Disabled by default so it cannot overlap the user's IME.
   final bool allowHostTabletKeyboard;
   final bool enableHaptics;
+  final double scrollSensitivity;
+  final bool reverseScrollDirection;
   final int desiredWidth;
   final int desiredHeight;
   final int desiredFps;
@@ -203,12 +223,25 @@ class OsmiumSettings {
   final bool enableHdr;
   final bool enableYuv444;
   final bool enableAudio;
+  final bool enableVirtualMic;
   final bool enableEncryption;
   final bool relayOnly;
   final OsdLevel osdLevel;
+  final double osdAlignX;
+  final double osdAlignY;
+  final bool edgeRailFolded;
+  final bool mousePadCollapsed;
+  final bool pointerCaptureEnabled;
+  final bool autoPrivacyScreen;
+  final String manualScenarioId;
   final ThemePreference themePreference;
   final bool sharedClipboardEnabled;
   final bool fileTransferEnabled;
+  final int fileTransferThreads;
+  final int fileTransferBandwidthProfileMode;
+  final int fileTransferBufferSizeKb;
+  final int fileTransferWindowScale;
+  final int fileTransferMultiThreadMinMb;
   final double keyboardOpacity;
   final String signalingServerUrl;
   final bool preferTailscale;
@@ -242,7 +275,10 @@ class OsmiumSettings {
   final String gameOverlayPresetId;
   final List<GameKeyItem>? gameKeyItems;
   final bool enableNotificationMirroring;
+  final int notificationHistoryLimit;
+  final bool autoExtractOtp;
   final bool allowRemoteControl;
+  final int settingsSchemaVersion;
 
   List<CustomKeyCombo> get effectiveKeyCombos =>
       customKeyCombos ?? CustomKeyCombo.defaultCombos;
@@ -392,6 +428,8 @@ class OsmiumSettings {
     bool? autoShowIme,
     bool? allowHostTabletKeyboard,
     bool? enableHaptics,
+    double? scrollSensitivity,
+    bool? reverseScrollDirection,
     int? desiredWidth,
     int? desiredHeight,
     int? desiredFps,
@@ -401,12 +439,25 @@ class OsmiumSettings {
     bool? enableHdr,
     bool? enableYuv444,
     bool? enableAudio,
+    bool? enableVirtualMic,
     bool? enableEncryption,
     bool? relayOnly,
     OsdLevel? osdLevel,
+    double? osdAlignX,
+    double? osdAlignY,
+    bool? edgeRailFolded,
+    bool? mousePadCollapsed,
+    bool? pointerCaptureEnabled,
+    bool? autoPrivacyScreen,
+    String? manualScenarioId,
     ThemePreference? themePreference,
     bool? sharedClipboardEnabled,
     bool? fileTransferEnabled,
+    int? fileTransferThreads,
+    int? fileTransferBandwidthProfileMode,
+    int? fileTransferBufferSizeKb,
+    int? fileTransferWindowScale,
+    int? fileTransferMultiThreadMinMb,
     double? keyboardOpacity,
     String? signalingServerUrl,
     bool? preferTailscale,
@@ -440,7 +491,10 @@ class OsmiumSettings {
     List<GameKeyItem>? gameKeyItems,
     bool resetGameKeyItems = false,
     bool? enableNotificationMirroring,
+    int? notificationHistoryLimit,
+    bool? autoExtractOtp,
     bool? allowRemoteControl,
+    int? settingsSchemaVersion,
   }) {
     return OsmiumSettings(
       controlMode: controlMode ?? this.controlMode,
@@ -460,6 +514,9 @@ class OsmiumSettings {
       allowHostTabletKeyboard:
           allowHostTabletKeyboard ?? this.allowHostTabletKeyboard,
       enableHaptics: enableHaptics ?? this.enableHaptics,
+      scrollSensitivity: scrollSensitivity ?? this.scrollSensitivity,
+      reverseScrollDirection:
+          reverseScrollDirection ?? this.reverseScrollDirection,
       desiredWidth: desiredWidth ?? this.desiredWidth,
       desiredHeight: desiredHeight ?? this.desiredHeight,
       desiredFps: desiredFps ?? this.desiredFps,
@@ -469,13 +526,32 @@ class OsmiumSettings {
       enableHdr: enableHdr ?? this.enableHdr,
       enableYuv444: enableYuv444 ?? this.enableYuv444,
       enableAudio: enableAudio ?? this.enableAudio,
+      enableVirtualMic: enableVirtualMic ?? this.enableVirtualMic,
       enableEncryption: enableEncryption ?? this.enableEncryption,
       relayOnly: relayOnly ?? this.relayOnly,
       osdLevel: osdLevel ?? this.osdLevel,
+      osdAlignX: osdAlignX ?? this.osdAlignX,
+      osdAlignY: osdAlignY ?? this.osdAlignY,
+      edgeRailFolded: edgeRailFolded ?? this.edgeRailFolded,
+      mousePadCollapsed: mousePadCollapsed ?? this.mousePadCollapsed,
+      pointerCaptureEnabled:
+          pointerCaptureEnabled ?? this.pointerCaptureEnabled,
+      autoPrivacyScreen: autoPrivacyScreen ?? this.autoPrivacyScreen,
+      manualScenarioId: manualScenarioId ?? this.manualScenarioId,
       themePreference: themePreference ?? this.themePreference,
       sharedClipboardEnabled:
           sharedClipboardEnabled ?? this.sharedClipboardEnabled,
       fileTransferEnabled: fileTransferEnabled ?? this.fileTransferEnabled,
+      fileTransferThreads: fileTransferThreads ?? this.fileTransferThreads,
+      fileTransferBandwidthProfileMode:
+          fileTransferBandwidthProfileMode ??
+          this.fileTransferBandwidthProfileMode,
+      fileTransferBufferSizeKb:
+          fileTransferBufferSizeKb ?? this.fileTransferBufferSizeKb,
+      fileTransferWindowScale:
+          fileTransferWindowScale ?? this.fileTransferWindowScale,
+      fileTransferMultiThreadMinMb:
+          fileTransferMultiThreadMinMb ?? this.fileTransferMultiThreadMinMb,
       keyboardOpacity: keyboardOpacity ?? this.keyboardOpacity,
       signalingServerUrl: signalingServerUrl ?? this.signalingServerUrl,
       preferTailscale: preferTailscale ?? this.preferTailscale,
@@ -522,7 +598,12 @@ class OsmiumSettings {
           : (gameKeyItems ?? this.gameKeyItems),
       enableNotificationMirroring:
           enableNotificationMirroring ?? this.enableNotificationMirroring,
+      notificationHistoryLimit:
+          notificationHistoryLimit ?? this.notificationHistoryLimit,
+      autoExtractOtp: autoExtractOtp ?? this.autoExtractOtp,
       allowRemoteControl: allowRemoteControl ?? this.allowRemoteControl,
+      settingsSchemaVersion:
+          settingsSchemaVersion ?? this.settingsSchemaVersion,
     );
   }
 
@@ -540,6 +621,8 @@ class OsmiumSettings {
     'autoShowIme': autoShowIme,
     'allowHostTabletKeyboard': allowHostTabletKeyboard,
     'enableHaptics': enableHaptics,
+    'scrollSensitivity': scrollSensitivity,
+    'reverseScrollDirection': reverseScrollDirection,
     'desiredWidth': desiredWidth,
     'desiredHeight': desiredHeight,
     'desiredFps': desiredFps,
@@ -549,12 +632,25 @@ class OsmiumSettings {
     'enableHdr': enableHdr,
     'enableYuv444': enableYuv444,
     'enableAudio': enableAudio,
+    'enableVirtualMic': enableVirtualMic,
     'enableEncryption': enableEncryption,
     'relayOnly': relayOnly,
     'osdLevel': osdLevel.index,
+    'osdAlignX': osdAlignX,
+    'osdAlignY': osdAlignY,
+    'edgeRailFolded': edgeRailFolded,
+    'mousePadCollapsed': mousePadCollapsed,
+    'pointerCaptureEnabled': pointerCaptureEnabled,
+    'autoPrivacyScreen': autoPrivacyScreen,
+    'manualScenarioId': manualScenarioId,
     'themePreference': themePreference.index,
     'sharedClipboardEnabled': sharedClipboardEnabled,
     'fileTransferEnabled': fileTransferEnabled,
+    'fileTransferThreads': fileTransferThreads,
+    'fileTransferBandwidthProfileMode': fileTransferBandwidthProfileMode,
+    'fileTransferBufferSizeKb': fileTransferBufferSizeKb,
+    'fileTransferWindowScale': fileTransferWindowScale,
+    'fileTransferMultiThreadMinMb': fileTransferMultiThreadMinMb,
     'keyboardOpacity': keyboardOpacity,
     'signalingServerUrl': signalingServerUrl,
     'preferTailscale': preferTailscale,
@@ -587,7 +683,10 @@ class OsmiumSettings {
     if (gameKeyItems != null)
       'gameKeyItems': gameKeyItems!.map((k) => k.toJson()).toList(),
     'enableNotificationMirroring': enableNotificationMirroring,
+    'notificationHistoryLimit': notificationHistoryLimit,
+    'autoExtractOtp': autoExtractOtp,
     'allowRemoteControl': allowRemoteControl,
+    'settingsSchemaVersion': settingsSchemaVersion,
   };
 
   factory OsmiumSettings.fromJson(Map<String, dynamic> json) {
@@ -610,6 +709,12 @@ class OsmiumSettings {
     final sigUrl = rawSigUrl.isNotEmpty && isValidSignalingUrl(rawSigUrl)
         ? normalizeSignalingUrl(rawSigUrl)
         : OsmiumConstants.defaultSignalingUrl;
+    final schemaVer = (json['settingsSchemaVersion'] as num?)?.toInt() ?? 1;
+    // Schema v1 defaulted autoShowIme=false; migrate once to true on v2 so
+    // tapping text inputs in Touch Mode immediately pops up the keyboard.
+    final resolvedAutoShowIme = schemaVer < 2
+        ? true
+        : (json['autoShowIme'] != false);
 
     return OsmiumSettings(
       controlMode: enumAt(
@@ -635,9 +740,15 @@ class OsmiumSettings {
             1.0,
           ),
       pinchZoomEnabled: json['pinchZoomEnabled'] != false,
-      autoShowIme: json['autoShowIme'] == true,
+      autoShowIme: resolvedAutoShowIme,
       allowHostTabletKeyboard: json['allowHostTabletKeyboard'] == true,
       enableHaptics: json['enableHaptics'] != false,
+      scrollSensitivity:
+          ((json['scrollSensitivity'] as num?)?.toDouble() ?? 1.0).clamp(
+            0.4,
+            2.5,
+          ),
+      reverseScrollDirection: json['reverseScrollDirection'] == true,
       desiredWidth: (json['desiredWidth'] as num?)?.toInt() ?? 1920,
       desiredHeight: (json['desiredHeight'] as num?)?.toInt() ?? 1080,
       desiredFps: ((json['desiredFps'] as num?)?.toInt() ?? 60).clamp(
@@ -655,9 +766,23 @@ class OsmiumSettings {
       enableHdr: json['enableHdr'] == true,
       enableYuv444: json['enableYuv444'] == true,
       enableAudio: json['enableAudio'] != false,
+      enableVirtualMic: json['enableVirtualMic'] == true,
       enableEncryption: json['enableEncryption'] != false,
       relayOnly: json['relayOnly'] == true,
       osdLevel: enumAt(OsdLevel.values, json['osdLevel'], OsdLevel.compact),
+      osdAlignX: ((json['osdAlignX'] as num?)?.toDouble() ?? 1.0).clamp(
+        -1.0,
+        1.0,
+      ),
+      osdAlignY: ((json['osdAlignY'] as num?)?.toDouble() ?? 1.0).clamp(
+        -1.0,
+        1.0,
+      ),
+      edgeRailFolded: json['edgeRailFolded'] == true,
+      mousePadCollapsed: json['mousePadCollapsed'] == true,
+      pointerCaptureEnabled: json['pointerCaptureEnabled'] == true,
+      autoPrivacyScreen: json['autoPrivacyScreen'] == true,
+      manualScenarioId: (json['manualScenarioId'] ?? '').toString().trim(),
       themePreference: enumAt(
         ThemePreference.values,
         json['themePreference'],
@@ -665,7 +790,28 @@ class OsmiumSettings {
       ),
       sharedClipboardEnabled: json['sharedClipboardEnabled'] != false,
       fileTransferEnabled: json['fileTransferEnabled'] != false,
-      keyboardOpacity: (json['keyboardOpacity'] as num?)?.toDouble() ?? 0.78,
+      fileTransferThreads:
+          ((json['fileTransferThreads'] as num?)?.toInt() ?? 0).clamp(0, 12),
+      fileTransferBandwidthProfileMode:
+          ((json['fileTransferBandwidthProfileMode'] as num?)?.toInt() ?? 0)
+              .clamp(0, 2),
+      fileTransferBufferSizeKb:
+          ((json['fileTransferBufferSizeKb'] as num?)?.toInt() ?? 256).clamp(
+            64,
+            1024,
+          ),
+      fileTransferWindowScale:
+          ((json['fileTransferWindowScale'] as num?)?.toInt() ?? 0).clamp(0, 2),
+      fileTransferMultiThreadMinMb:
+          ((json['fileTransferMultiThreadMinMb'] as num?)?.toInt() ?? 0).clamp(
+            0,
+            32,
+          ),
+      keyboardOpacity:
+          ((json['keyboardOpacity'] as num?)?.toDouble() ?? 0.78).clamp(
+            0.35,
+            1.0,
+          ),
       signalingServerUrl: sigUrl,
       preferTailscale: json['preferTailscale'] != false,
       stunServerUrls: stringList(json['stunServerUrls'])
@@ -723,7 +869,14 @@ class OsmiumSettings {
           .toString(),
       gameKeyItems: _parseGameKeyItems(json['gameKeyItems']),
       enableNotificationMirroring: json['enableNotificationMirroring'] == true,
+      notificationHistoryLimit:
+          ((json['notificationHistoryLimit'] as num?)?.toInt() ?? 200).clamp(
+            20,
+            500,
+          ),
+      autoExtractOtp: json['autoExtractOtp'] != false,
       allowRemoteControl: json['allowRemoteControl'] == true,
+      settingsSchemaVersion: 2,
     );
   }
 

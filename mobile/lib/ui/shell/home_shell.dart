@@ -17,6 +17,7 @@ import '../connect/connect_tab.dart';
 import '../devices/devices_tab.dart';
 import '../files/standalone_file_transfer_page.dart';
 import '../me/me_tab.dart';
+import '../notifications/notifications_tab.dart';
 import '../quick_launch/quick_launch_tab.dart';
 import '../session/remote_session_page.dart';
 import '../widgets/osmium_container_route.dart';
@@ -294,10 +295,41 @@ class _HomeShellState extends ConsumerState<HomeShell>
     if (index == _tabIndex) return;
     OsmiumHaptics.selection();
     setState(() => _tabIndex = index);
-    ref.read(appControllerProvider).setActiveTab(index);
+    final app = ref.read(appControllerProvider);
+    app.setActiveTab(index);
+    if (index == 1) {
+      app.markAllNotificationsRead();
+    }
   }
 
-  void _openConnectTab() => _selectTab(2);
+  void _openConnectTab() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (ctx) => Scaffold(
+          body: Stack(
+            children: [
+              ConnectTab(
+                onConnect: (req, {sourceKey}) {
+                  Navigator.of(ctx).pop();
+                  _openSession(req, sourceKey: sourceKey);
+                },
+                bottomInset: MediaQuery.paddingOf(ctx).bottom + 16,
+              ),
+              Positioned(
+                top: MediaQuery.paddingOf(ctx).top + 6,
+                left: 8,
+                child: IconButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _openMeTab() => _selectTab(3);
 
   @override
@@ -321,6 +353,10 @@ class _HomeShellState extends ConsumerState<HomeShell>
       if (next == SignalingConnectionState.connected) _dismissUnreachable();
     });
 
+    final unreadNotifs = ref.watch(
+      appControllerProvider.select((c) => c.unreadNotificationCount),
+    );
+
     // Root scaffold: paints the solid page colour under the tab fade-through
     // (so a switch only fades page content, never dips to the black window)
     // and hosts root popups above the dock.
@@ -338,11 +374,11 @@ class _HomeShellState extends ConsumerState<HomeShell>
                   onOpenMe: _openMeTab,
                   bottomInset: navBarReserve,
                 ),
+                NotificationsTab(bottomInset: navBarReserve),
                 QuickLaunchTab(
                   onConnect: _openSession,
                   bottomInset: navBarReserve,
                 ),
-                ConnectTab(onConnect: _openSession, bottomInset: navBarReserve),
                 MeTab(bottomInset: navBarReserve),
               ],
             ),
@@ -389,22 +425,42 @@ class _HomeShellState extends ConsumerState<HomeShell>
                               alpha: 0.56,
                             ),
                             onSelect: _selectTab,
-                            items: const [
-                              MiuixGlassNavigationItem(
+                            items: [
+                              const MiuixGlassNavigationItem(
                                 icon: Icon(Icons.devices_rounded),
-                                label: '设备',
+                                label: '设备连接',
                               ),
                               MiuixGlassNavigationItem(
-                                icon: Icon(Icons.apps_rounded),
-                                label: '启动',
+                                icon: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: [
+                                    const Icon(
+                                      Icons.notifications_active_rounded,
+                                    ),
+                                    if (unreadNotifs > 0)
+                                      Positioned(
+                                        right: -5,
+                                        top: -3,
+                                        child: Container(
+                                          width: 8,
+                                          height: 8,
+                                          decoration: const BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: Color(0xFFEF4444),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                label: '跨设备通知',
                               ),
-                              MiuixGlassNavigationItem(
-                                icon: Icon(Icons.bolt_rounded),
-                                label: '连接',
+                              const MiuixGlassNavigationItem(
+                                icon: Icon(Icons.rocket_launch_rounded),
+                                label: '快速启动',
                               ),
-                              MiuixGlassNavigationItem(
-                                icon: Icon(Icons.person_rounded),
-                                label: '我的',
+                              const MiuixGlassNavigationItem(
+                                icon: Icon(Icons.settings_rounded),
+                                label: '设置',
                               ),
                             ],
                           ),

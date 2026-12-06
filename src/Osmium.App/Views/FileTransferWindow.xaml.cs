@@ -232,6 +232,7 @@ public sealed partial class FileTransferWindow : Window
             ? new List<string>(initialSendPaths)
             : null;
 
+        _profileOverrideMode = Math.Clamp(App.Engine.SettingsService.Settings.FileTransferBandwidthProfileMode, 0, 2);
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -381,6 +382,12 @@ public sealed partial class FileTransferWindow : Window
 
         _standaloneClientHandle = handle;
         ConnectionStatusBadge.Text = $"· 已连接 ({_standaloneArgs.ActiveEndpoint})";
+        var ftSettings = App.Engine.SettingsService.Settings;
+        channel.ConfigureTransferTuning(
+            threadsOverride: ftSettings.FileTransferThreads,
+            bufferSizeKb: ftSettings.FileTransferBufferSizeKb,
+            windowScaleMode: ftSettings.FileTransferWindowScale,
+            multiThreadMinMb: ftSettings.FileTransferMultiThreadMinMb);
         AttachChannel(channel);
 
         var s = App.Engine.SettingsService.Settings;
@@ -491,6 +498,8 @@ public sealed partial class FileTransferWindow : Window
     private void TransferProfileBtn_Click(object sender, RoutedEventArgs e)
     {
         _profileOverrideMode = (_profileOverrideMode + 1) % 3;
+        App.Engine.SettingsService.Settings.FileTransferBandwidthProfileMode = _profileOverrideMode;
+        App.Engine.SettingsService.SaveSettings();
         ApplyScenarioBandwidthProfile();
     }
 
@@ -883,9 +892,11 @@ public sealed partial class FileTransferWindow : Window
             destDir = await _auxChannel.RequestRemoteDefaultDirAsync();
         }
 
+        int maxMb = App.Engine.SettingsService.Settings.FileTransferMaxSizeMb;
+        long maxBytes = maxMb > 0 ? (long)Math.Clamp(maxMb, 1, 65535) * 1024L * 1024L : 0L;
         await _auxChannel.StartDirectTransferAsync(
             selected,
-            maxTotalBytes: 0,
+            maxTotalBytes: maxBytes,
             threadCount: _auxChannel.RecommendedThreadCount,
             targetDirectory: destDir);
 
@@ -932,9 +943,11 @@ public sealed partial class FileTransferWindow : Window
             destDir = await _auxChannel.RequestRemoteDefaultDirAsync();
         }
 
+        int maxMb = App.Engine.SettingsService.Settings.FileTransferMaxSizeMb;
+        long maxBytes = maxMb > 0 ? (long)Math.Clamp(maxMb, 1, 65535) * 1024L * 1024L : 0L;
         await _auxChannel.StartDirectTransferAsync(
             paths,
-            maxTotalBytes: 0,
+            maxTotalBytes: maxBytes,
             threadCount: _auxChannel.RecommendedThreadCount,
             targetDirectory: destDir);
     }

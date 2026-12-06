@@ -42,6 +42,10 @@ namespace osmium
         void RequestStop();
         void Stop();
         void SetDisplayRect(RECT rect);
+        // Triggers an immediate double-probe (+35ms & +115ms) after a remote click/tap
+        // so touch clients get instant keyboard open/dismiss and re-tapping an already-focused
+        // input box reliably bumps `serial`.
+        void NotifyPointerClick();
 
     private:
         void Run();
@@ -51,6 +55,8 @@ namespace osmium
         std::mutex m_Mutex;
         std::condition_variable m_Cv;
         bool m_Stop = false;
+        int m_PendingClickProbes = 0;
+        uint64_t m_LastClickMs = 0;
         RECT m_DisplayRect{0, 0, 1920, 1080};
         Sink m_Sink;
     };

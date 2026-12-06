@@ -13,6 +13,7 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
@@ -81,7 +82,26 @@
                 </Grid>
             </Border>
 
-            <Grid Grid.Row="2">
+            <!-- Multi-Device Quick Filter Pills + Search (aggregates Device A / Device B / ... in one view) -->
+            <Grid Grid.Row="2" ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="220" />
+                </Grid.ColumnDefinitions>
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="DeviceFilterPillsPanel"
+                                Orientation="Horizontal"
+                                Spacing="8"
+                                VerticalAlignment="Center" />
+                </ScrollViewer>
+                <TextBox x:Name="AppSearchBox"
+                         Grid.Column="1"
+                         PlaceholderText="搜索任意设备上的程序…"
+                         CornerRadius="6"
+                         TextChanged="AppSearchBox_TextChanged" />
+            </Grid>
+
+            <Grid Grid.Row="3">
                 <StackPanel x:Name="LoggedOutStatePanel"
                             HorizontalAlignment="Center"
                             VerticalAlignment="Center"

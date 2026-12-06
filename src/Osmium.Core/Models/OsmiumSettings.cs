@@ -484,6 +484,18 @@ public sealed class OsmiumSettings
         set;
     } = false;
 
+    public bool MuteRemoteAudio
+    {
+        get;
+        set;
+    } = false;
+
+    public bool ClientAutoPrivacyScreen
+    {
+        get;
+        set;
+    } = false;
+
     public bool MuteOnFocusLoss
     {
         get;
@@ -708,6 +720,55 @@ public sealed class OsmiumSettings
         get;
         set;
     } = 0;
+
+    // 0 = Auto (Standalone 6 / Remote 3), 1..12 = explicit concurrency threads
+    public int FileTransferThreads
+    {
+        get;
+        set;
+    } = 0;
+
+    // 0 = Auto (Yield in remote session, FullSpeed in standalone), 1 = Force FullSpeed, 2 = Force Yield
+    public int FileTransferBandwidthProfileMode
+    {
+        get;
+        set;
+    } = 0;
+
+    // Disk sequential read/write coalescing buffer size in KB (64..1024, default 256)
+    public int FileTransferBufferSizeKb
+    {
+        get;
+        set;
+    } = 256;
+
+    // In-flight sliding window scale preset: 0 = Balanced (1x), 1 = Conservative (0.5x), 2 = High-Throughput (2x)
+    public int FileTransferWindowScale
+    {
+        get;
+        set;
+    } = 0;
+
+    // Segment split threshold in MB (0 = Auto [2MB standalone / 4MB remote], 1..32)
+    public int FileTransferMultiThreadMinMb
+    {
+        get;
+        set;
+    } = 0;
+
+    // Cross-device notification center history cap (20..500, default 200)
+    public int NotificationHistoryLimit
+    {
+        get;
+        set;
+    } = 200;
+
+    // Automatically detect and highlight 4-8 digit OTP codes for 1-click copy
+    public bool AutoExtractOtp
+    {
+        get;
+        set;
+    } = true;
 
     /// <summary>
     /// Configurable destination directory for incoming files received by this device

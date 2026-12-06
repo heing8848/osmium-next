@@ -549,6 +549,21 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             ),
           ],
         ],
+        _SliderRow(
+          label: '滚轮灵敏度',
+          valueText: '${s.scrollSensitivity.toStringAsFixed(2)}x',
+          value: s.scrollSensitivity.clamp(0.4, 2.5),
+          min: 0.4,
+          max: 2.5,
+          onChanged: (v) =>
+              widget.onSettingsChanged(s.copyWith(scrollSensitivity: v)),
+        ),
+        _ToggleRow(
+          label: '反转滚轮方向',
+          value: s.reverseScrollDirection,
+          onChanged: (v) =>
+              widget.onSettingsChanged(s.copyWith(reverseScrollDirection: v)),
+        ),
         _ToggleRow(
           label: '双指缩放',
           value: s.pinchZoomEnabled,
@@ -556,7 +571,8 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
               widget.onSettingsChanged(s.copyWith(pinchZoomEnabled: v)),
         ),
         _ToggleRow(
-          label: '自动唤起输入法',
+          label: '触控自动弹收键盘',
+          subtitle: '触控模式下点输入框自动弹起，点外部自动收起',
           value: s.autoShowIme,
           onChanged: (v) =>
               widget.onSettingsChanged(s.copyWith(autoShowIme: v)),
@@ -586,7 +602,14 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
         _ToggleRow(
           label: '外接鼠标捕获',
           value: ctrl.pointerCaptureActive,
-          onChanged: (_) => ctrl.togglePointerCapture(),
+          onChanged: (_) async {
+            await ctrl.togglePointerCapture();
+            if (mounted) {
+              widget.onSettingsChanged(
+                s.copyWith(pointerCaptureEnabled: ctrl.pointerCaptureActive),
+              );
+            }
+          },
         ),
         Padding(
           padding: const EdgeInsets.only(top: 4, bottom: 8),
@@ -857,9 +880,17 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
     return _Group(
       children: [
         _ToggleRow(
-          label: '麦克风',
+          label: '麦克风穿透',
+          subtitle: '已自动记住开关状态，下次重连自动恢复',
           value: ctrl.micEnabled,
-          onChanged: (_) => ctrl.toggleMicPassthrough(),
+          onChanged: (_) async {
+            await ctrl.toggleMicPassthrough();
+            if (mounted) {
+              widget.onSettingsChanged(
+                widget.settings.copyWith(enableVirtualMic: ctrl.micEnabled),
+              );
+            }
+          },
         ),
         _ToggleRow(
           label: '虚拟声卡（被控端静音）',
@@ -871,6 +902,25 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             );
           },
         ),
+        _ToggleRow(
+          label: '自动共享剪贴板',
+          value: widget.settings.sharedClipboardEnabled,
+          onChanged: (v) => widget.onSettingsChanged(
+            widget.settings.copyWith(sharedClipboardEnabled: v),
+          ),
+        ),
+        if (ctrl.hostStatus.allowPrivacyScreen)
+          _ToggleRow(
+            label: '被控端隐私幕布',
+            subtitle: '遮蔽被控端物理显示器（自动记住）',
+            value: ctrl.hostStatus.privacyScreenActive,
+            onChanged: (v) {
+              ctrl.setPrivacyScreenEnabled(v);
+              widget.onSettingsChanged(
+                widget.settings.copyWith(autoPrivacyScreen: v),
+              );
+            },
+          ),
         Padding(
           padding: const EdgeInsets.only(top: 4, bottom: 8),
           child: Column(

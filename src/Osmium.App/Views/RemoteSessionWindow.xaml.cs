@@ -320,6 +320,7 @@ public sealed partial class RemoteSessionWindow : Window
     private bool _virtualSpeakerEnabled;
     private bool _virtualMicEnabled;
     private bool _remoteAudioMuted;
+    private bool _appliedInitialPrivacySync;
     private bool _wasHostScreenLocked;
     private bool _autoUnlockAttemptedForCurrentLock;
     private int _sendingSavedPassword;
@@ -360,6 +361,7 @@ public sealed partial class RemoteSessionWindow : Window
         _mouseMode = launchArgs.InitialConfig.MouseMode;
         _virtualSpeakerEnabled = launchArgs.InitialConfig.EnableVirtualSpeaker != 0;
         _virtualMicEnabled = launchArgs.InitialConfig.EnableVirtualMic != 0;
+        _remoteAudioMuted = s.MuteRemoteAudio;
         _selectedLocalMicId = launchArgs.InitialConfig.LocalMicDeviceId ?? string.Empty;
         _targetScalePercent = Math.Clamp(s.ClientScalePercent, 25, 100);
         _targetCustomWidth = launchArgs.InitialConfig.TargetWidth;
@@ -888,6 +890,17 @@ public sealed partial class RemoteSessionWindow : Window
             SendVirtualDisplayRequest(enabled: true, reqW, reqH, reqDpi, reqOrient);
         }
 
+        if (_remoteAudioMuted)
+        {
+            NativeMethods.Osmium_ClientSetMute(_clientHandle, 1);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                bool prev = _isUpdatingUi;
+                _isUpdatingUi = true;
+                MuteRemoteAudioMenuItem.IsChecked = true;
+                _isUpdatingUi = prev;
+            });
+        }
         if (_virtualSpeakerEnabled || _virtualMicEnabled)
         {
             _lastVirtualAudioToggleMs = Environment.TickCount64;
@@ -951,6 +964,16 @@ public sealed partial class RemoteSessionWindow : Window
                 RebuildDisplayMenuItems();
             }
 
+            if (!_appliedInitialPrivacySync &&
+                !_launchArgs.FileTransferOnly &&
+                dto.AllowPrivacyScreen &&
+                !dto.PrivacyScreenActive &&
+                App.Engine.SettingsService.Settings.ClientAutoPrivacyScreen &&
+                _clientHandle != IntPtr.Zero)
+            {
+                _appliedInitialPrivacySync = true;
+                NativeMethods.Osmium_ClientSendSystemAction(_clientHandle, 6);
+            }
             if (nativeSizeChanged && dto.NativeWidth > 0 && dto.NativeHeight > 0)
             {
                 var st = App.Engine.SettingsService.Settings;

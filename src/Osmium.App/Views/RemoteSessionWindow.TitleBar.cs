@@ -380,6 +380,10 @@ public sealed partial class RemoteSessionWindow : Window
                 {
                     // Disable VSync in Extended Second Display mode for ultra-low-latency LAN monitor feel
                     _enableVsync = false;
+                    bool prevUp = _isUpdatingUi;
+                    _isUpdatingUi = true;
+                    VsyncMenuItem.IsChecked = false;
+                    _isUpdatingUi = prevUp;
                     if (_clientHandle != IntPtr.Zero) NativeMethods.Osmium_ClientSetVsync(_clientHandle, 0);
                 }
                 var (reqW, reqH, reqDpi, reqOrient) = ResolveDesiredVirtualDisplayParams();
@@ -422,6 +426,10 @@ public sealed partial class RemoteSessionWindow : Window
                 if (_enableVsync && _clientHandle != IntPtr.Zero)
                 {
                     _enableVsync = false;
+                    bool prevUp = _isUpdatingUi;
+                    _isUpdatingUi = true;
+                    VsyncMenuItem.IsChecked = false;
+                    _isUpdatingUi = prevUp;
                     NativeMethods.Osmium_ClientSetVsync(_clientHandle, 0);
                 }
                 var (reqW, reqH, reqDpi, reqOrient) = ResolveDesiredVirtualDisplayParams();

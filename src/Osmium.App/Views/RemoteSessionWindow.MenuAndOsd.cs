@@ -1385,6 +1385,8 @@ public sealed partial class RemoteSessionWindow : Window
         if (_isUpdatingUi || _clientHandle == IntPtr.Zero) return;
         _remoteAudioMuted = MuteRemoteAudioMenuItem.IsChecked;
         NativeMethods.Osmium_ClientSetMute(_clientHandle, _remoteAudioMuted ? 1 : 0);
+        App.Engine.SettingsService.Settings.MuteRemoteAudio = _remoteAudioMuted;
+        App.Engine.SettingsService.SaveSettings();
     }
 
     private void MicToolbarButton_Click(object sender, RoutedEventArgs e)
@@ -1492,7 +1494,10 @@ public sealed partial class RemoteSessionWindow : Window
     private void PrivacyScreenMenuItem_Click(object sender, RoutedEventArgs e)
     {
         if (_clientHandle == IntPtr.Zero || !_hostStatus.AllowPrivacyScreen || !PrivacyScreenMenuItem.IsEnabled) return;
-        NativeMethods.Osmium_ClientSendSystemAction(_clientHandle, _hostStatus.PrivacyScreenActive ? 7 : 6);
+        bool wantActive = !_hostStatus.PrivacyScreenActive;
+        NativeMethods.Osmium_ClientSendSystemAction(_clientHandle, wantActive ? 6 : 7);
+        App.Engine.SettingsService.Settings.ClientAutoPrivacyScreen = wantActive;
+        App.Engine.SettingsService.SaveSettings();
     }
 
     private void LockHostNow_Click(object sender, RoutedEventArgs e)
@@ -1644,7 +1649,10 @@ public sealed partial class RemoteSessionWindow : Window
 
     private void FullscreenBtn_Click(object sender, RoutedEventArgs e)
     {
-        SetFullscreenState(!_isFullscreen);
+        bool next = !_isFullscreen;
+        SetFullscreenState(next);
+        App.Engine.SettingsService.Settings.WindowMode = next ? StreamWindowMode.Fullscreen : StreamWindowMode.Windowed;
+        App.Engine.SettingsService.SaveSettings();
     }
 
     private void SetFullscreenState(bool fullscreen)

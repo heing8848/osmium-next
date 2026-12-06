@@ -89,6 +89,9 @@ public sealed partial class MainWindow : Window
             DispatcherQueue.TryEnqueue(() => OnQuickLaunchAppStartedOnHost(args));
         App.Engine.NotificationMirror.RemoteNotificationReceived += dto =>
             DispatcherQueue.TryEnqueue(() => ShowMirroredNotificationBannerAndToast(dto));
+        App.Engine.NotificationMirror.HistoryChanged += () =>
+            DispatcherQueue.TryEnqueue(UpdateNotificationNavBadge);
+        UpdateNotificationNavBadge();
         App.Engine.AccountService.SessionChanged += () => DispatcherQueue.TryEnqueue(() =>
         {
             ApplyLocalization();
@@ -135,15 +138,16 @@ public sealed partial class MainWindow : Window
 
     public void ApplyLocalization()
     {
-        NavHeaderThisDevice.Content = LocalizationService.GetString("Nav_SectionThisDevice");
-        NavHeaderRemote.Content = LocalizationService.GetString("Nav_SectionRemoteAssist");
+        NavHeaderThisDevice.Content = "设备连接";
+        NavHeaderRemote.Content = "功能中心";
 
         string machine = App.Engine.AccountService.GetEffectiveLocalDeviceName();
         NavOverviewText.Text = $"{machine} (本机)";
         ToolTipService.SetToolTip(NavOverviewItem, $"{machine} (本机)");
 
-        NavRemoteConnectText.Text = LocalizationService.GetString("Nav_ConnectWorkspace");
-        NavQuickLaunchText.Text = LocalizationService.GetString("Nav_QuickLaunch");
+        NavRemoteConnectText.Text = "ID / 直连连接";
+        if (NavNotificationsText != null) NavNotificationsText.Text = "跨设备通知";
+        NavQuickLaunchText.Text = "快速启动";
         NavGamepadText.Text = LocalizationService.GetString("Nav_GamepadMapper");
 
         string accountLabel = App.Engine.AccountService.IsLoggedIn &&
@@ -685,6 +689,14 @@ public sealed partial class MainWindow : Window
         bool show = s.CloseToTray || s.HideToTrayOnMinimize || s.EnableNotificationMirroring ||
                     _isHiddenInTray || App.Engine.Coordinator.IsHostStreaming;
         _trayIcon?.SetVisible(show, BuildTrayTooltip());
+    }
+
+    private void UpdateNotificationNavBadge()
+    {
+        if (NavNotificationsBadge == null) return;
+        int unread = App.Engine.NotificationMirror.UnreadCount;
+        NavNotificationsBadge.Value = unread;
+        NavNotificationsBadge.Visibility = unread > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ShowMirroredNotificationBannerAndToast(Osmium.Core.Services.MirroredNotificationDto dto)

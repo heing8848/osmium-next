@@ -1736,13 +1736,80 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 ),
                                 const OsmiumCardDivider(),
                                 MiuixSwitchPreference(
-                                  title: '自动唤起输入法',
+                                  title: '触控自动弹收键盘',
+                                  summary: '触控模式下点输入框自动弹起，点外部自动收起',
                                   startAction: const OsmiumPrefIcon(
                                     Icons.keyboard_alt_outlined,
                                   ),
                                   value: s.autoShowIme,
                                   onChanged: (v) =>
                                       _update(s.copyWith(autoShowIme: v)),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixOverlayDropdownPreference(
+                                  title: '滚轮灵敏度',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.swap_vert_rounded,
+                                  ),
+                                  items: const [
+                                    '0.6x（精细）',
+                                    '1.0x（默认）',
+                                    '1.5x（较快）',
+                                    '2.0x（极速）',
+                                  ],
+                                  selectedIndex: s.scrollSensitivity <= 0.75
+                                      ? 0
+                                      : (s.scrollSensitivity <= 1.25
+                                            ? 1
+                                            : (s.scrollSensitivity <= 1.75
+                                                  ? 2
+                                                  : 3)),
+                                  onSelectedIndexChange: (i) {
+                                    const vals = [0.6, 1.0, 1.5, 2.0];
+                                    _update(
+                                      s.copyWith(scrollSensitivity: vals[i]),
+                                    );
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
+                                  title: '反转滚轮方向',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.sync_alt_rounded,
+                                  ),
+                                  value: s.reverseScrollDirection,
+                                  onChanged: (v) => _update(
+                                    s.copyWith(reverseScrollDirection: v),
+                                  ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixOverlayDropdownPreference(
+                                  title: '虚拟键盘透明度',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.opacity_rounded,
+                                  ),
+                                  items: const [
+                                    '55%',
+                                    '70%',
+                                    '78%（默认）',
+                                    '90%',
+                                    '100%',
+                                  ],
+                                  selectedIndex: s.keyboardOpacity <= 0.62
+                                      ? 0
+                                      : (s.keyboardOpacity <= 0.74
+                                            ? 1
+                                            : (s.keyboardOpacity <= 0.84
+                                                  ? 2
+                                                  : (s.keyboardOpacity <= 0.95
+                                                        ? 3
+                                                        : 4))),
+                                  onSelectedIndexChange: (i) {
+                                    const vals = [0.55, 0.70, 0.78, 0.90, 1.0];
+                                    _update(
+                                      s.copyWith(keyboardOpacity: vals[i]),
+                                    );
+                                  },
                                 ),
                                 const OsmiumCardDivider(),
                                 MiuixSwitchPreference(
@@ -1876,6 +1943,17 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 ),
                                 const OsmiumCardDivider(),
                                 MiuixSwitchPreference(
+                                  title: '麦克风穿透（自动记忆）',
+                                  summary: '重连远控时自动恢复上次麦克风开关状态',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.mic_rounded,
+                                  ),
+                                  value: s.enableVirtualMic,
+                                  onChanged: (v) =>
+                                      _update(s.copyWith(enableVirtualMic: v)),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
                                   title: '被控端静音（虚拟声卡）',
                                   startAction: const OsmiumPrefIcon(
                                     Icons.headset_mic_outlined,
@@ -1904,6 +1982,165 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                   onChanged: (v) => _update(
                                     s.copyWith(sharedClipboardEnabled: v),
                                   ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
+                                  title: '启用文件传输',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.folder_copy_outlined,
+                                  ),
+                                  value: s.fileTransferEnabled,
+                                  onChanged: (v) => _update(
+                                    s.copyWith(fileTransferEnabled: v),
+                                  ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixOverlayDropdownPreference(
+                                  title: '下载/传输并发线程数',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.tune_rounded,
+                                  ),
+                                  items: const [
+                                    '自动（独立6 / 远控3）',
+                                    '2 线程（低占用）',
+                                    '4 线程',
+                                    '6 线程',
+                                    '8 线程（高速）',
+                                    '10 线程',
+                                    '12 线程（满速）',
+                                  ],
+                                  selectedIndex: const [
+                                    0,
+                                    2,
+                                    4,
+                                    6,
+                                    8,
+                                    10,
+                                    12,
+                                  ].indexOf(s.fileTransferThreads).clamp(0, 6),
+                                  onSelectedIndexChange: (i) {
+                                    const vals = [0, 2, 4, 6, 8, 10, 12];
+                                    _update(
+                                      s.copyWith(fileTransferThreads: vals[i]),
+                                    );
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixOverlayDropdownPreference(
+                                  title: '传输带宽策略',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.speed_rounded,
+                                  ),
+                                  items: const [
+                                    '自动（按场景切换）',
+                                    '全速优先',
+                                    '远控画面流畅优先',
+                                  ],
+                                  selectedIndex:
+                                      s.fileTransferBandwidthProfileMode
+                                          .clamp(0, 2),
+                                  onSelectedIndexChange: (i) => _update(
+                                    s.copyWith(
+                                      fileTransferBandwidthProfileMode: i,
+                                    ),
+                                  ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixOverlayDropdownPreference(
+                                  title: '文件读写缓冲区',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.memory_rounded,
+                                  ),
+                                  items: const [
+                                    '64 KB（省内存）',
+                                    '128 KB',
+                                    '256 KB（默认）',
+                                    '512 KB',
+                                    '1024 KB（大文件优化）',
+                                  ],
+                                  selectedIndex: const [
+                                    64,
+                                    128,
+                                    256,
+                                    512,
+                                    1024,
+                                  ]
+                                      .indexOf(s.fileTransferBufferSizeKb)
+                                      .clamp(0, 4),
+                                  onSelectedIndexChange: (i) {
+                                    const vals = [64, 128, 256, 512, 1024];
+                                    _update(
+                                      s.copyWith(
+                                        fileTransferBufferSizeKb: vals[i],
+                                      ),
+                                    );
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixOverlayDropdownPreference(
+                                  title: '传输滑动窗口规模',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.network_check_rounded,
+                                  ),
+                                  items: const [
+                                    '均衡 1.0x（推荐）',
+                                    '稳健省内存 0.5x',
+                                    '高吞吐 2.0x（高速局域网）',
+                                  ],
+                                  selectedIndex:
+                                      s.fileTransferWindowScale.clamp(0, 2),
+                                  onSelectedIndexChange: (i) => _update(
+                                    s.copyWith(fileTransferWindowScale: i),
+                                  ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixOverlayDropdownPreference(
+                                  title: '多线程分片阈值',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.splitscreen_rounded,
+                                  ),
+                                  items: const [
+                                    '自动（2 MB）',
+                                    '1 MB',
+                                    '4 MB',
+                                    '8 MB',
+                                    '16 MB',
+                                  ],
+                                  selectedIndex: const [0, 1, 4, 8, 16]
+                                      .indexOf(s.fileTransferMultiThreadMinMb)
+                                      .clamp(0, 4),
+                                  onSelectedIndexChange: (i) {
+                                    const vals = [0, 1, 4, 8, 16];
+                                    _update(
+                                      s.copyWith(
+                                        fileTransferMultiThreadMinMb: vals[i],
+                                      ),
+                                    );
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixOverlayDropdownPreference(
+                                  title: '单次传输大小上限',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.data_saver_off_rounded,
+                                  ),
+                                  items: const [
+                                    '无上限',
+                                    '500 MB',
+                                    '2 GB',
+                                    '10 GB',
+                                  ],
+                                  selectedIndex: const [0, 500, 2048, 10240]
+                                      .indexOf(s.fileTransferMaxSizeMb)
+                                      .clamp(0, 3),
+                                  onSelectedIndexChange: (i) {
+                                    const vals = [0, 500, 2048, 10240];
+                                    _update(
+                                      s.copyWith(
+                                        fileTransferMaxSizeMb: vals[i],
+                                      ),
+                                    );
+                                  },
                                 ),
                               ],
                             ),
@@ -2151,6 +2388,35 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                   onClick: () => _showQuickMessageDialog(app),
                                 ),
                                 const OsmiumCardDivider(),
+                                MiuixOverlayDropdownPreference(
+                                  title: '通知历史保留上限',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.history_rounded,
+                                  ),
+                                  items: const ['50 条', '100 条', '200 条', '500 条'],
+                                  selectedIndex: const [50, 100, 200, 500]
+                                      .indexOf(s.notificationHistoryLimit)
+                                      .clamp(0, 3),
+                                  onSelectedIndexChange: (i) {
+                                    const vals = [50, 100, 200, 500];
+                                    _update(
+                                      s.copyWith(
+                                        notificationHistoryLimit: vals[i],
+                                      ),
+                                    );
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
+                                  title: '自动识别并提取验证码',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.key_rounded,
+                                  ),
+                                  value: s.autoExtractOtp,
+                                  onChanged: (v) =>
+                                      _update(s.copyWith(autoExtractOtp: v)),
+                                ),
+                                const OsmiumCardDivider(),
                                 MiuixSwitchPreference(
                                   title: '允许本机被远程控制（Android 被控）',
                                   startAction: const OsmiumPrefIcon(
@@ -2355,7 +2621,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               left: 0,
               right: 0,
               child: OsmiumTopHeader(
-                title: '我的',
+                title: '设置',
                 scrolled: _scrolled,
                 actions: [
                   if (app.isLoggedIn)

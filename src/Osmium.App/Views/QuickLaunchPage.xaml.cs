@@ -229,11 +229,73 @@ public sealed partial class QuickLaunchPage : Page
 
             DeviceFilterCombo.SelectedIndex = match;
             _selectedDeviceFilter = (DeviceFilterCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "ALL";
+            RebuildDeviceFilterPills();
         }
         finally
         {
             _suppressFilter = prev;
         }
+    }
+
+    private void RebuildDeviceFilterPills()
+    {
+        if (DeviceFilterPillsPanel == null) return;
+        DeviceFilterPillsPanel.Children.Clear();
+
+        void AddPill(string label, string tag)
+        {
+            bool selected = string.Equals(_selectedDeviceFilter, tag, StringComparison.Ordinal);
+            var btn = new Button
+            {
+                Content = label,
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(12, 5, 12, 5),
+                FontSize = 12.5,
+                Tag = tag
+            };
+            if (selected)
+            {
+                btn.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+            }
+            btn.Click += (_, _) =>
+            {
+                _selectedDeviceFilter = tag;
+                for (int i = 0; i < DeviceFilterCombo.Items.Count; i++)
+                {
+                    if (DeviceFilterCombo.Items[i] is ComboBoxItem cbi &&
+                        string.Equals(cbi.Tag?.ToString(), tag, StringComparison.Ordinal))
+                    {
+                        bool p = _suppressFilter;
+                        _suppressFilter = true;
+                        DeviceFilterCombo.SelectedIndex = i;
+                        _suppressFilter = p;
+                        break;
+                    }
+                }
+                RebuildDeviceFilterPills();
+                RenderLauncherGrid();
+            };
+            DeviceFilterPillsPanel.Children.Add(btn);
+        }
+
+        AddPill($"全部设备 ({_apps.Count})", "ALL");
+        string localId = DeviceIdentity.NormalizeDeviceId(App.Engine.SettingsService.Identity.DeviceId);
+        foreach (var grp in _apps.GroupBy(a => DeviceIdentity.NormalizeDeviceId(a.DeviceId), StringComparer.Ordinal))
+        {
+            string devId = grp.Key;
+            if (string.IsNullOrEmpty(devId)) continue;
+            var first = grp.First();
+            string name = ResolveDeviceDisplayName(devId, first.DeviceName);
+            if (string.Equals(devId, localId, StringComparison.Ordinal)) name += " (本机)";
+            var st = GetLiveDeviceStatus(first);
+            string dot = st.IsOnline ? "● " : "○ ";
+            AddPill($"{dot}{name} ({grp.Count()})", devId);
+        }
+    }
+
+    private void AppSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        RenderLauncherGrid();
     }
 
     private void DeviceFilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -242,6 +304,7 @@ public sealed partial class QuickLaunchPage : Page
         if (DeviceFilterCombo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
         {
             _selectedDeviceFilter = tag;
+            RebuildDeviceFilterPills();
             RenderLauncherGrid();
         }
     }
@@ -391,10 +454,15 @@ public sealed partial class QuickLaunchPage : Page
 
         LoadingPanel.Visibility = Visibility.Collapsed;
 
-        var filtered = _selectedDeviceFilter == "ALL"
-            ? _apps
-            : _apps.Where(a => string.Equals(DeviceIdentity.NormalizeDeviceId(a.DeviceId), _selectedDeviceFilter,
-                StringComparison.Ordinal)).ToList();
+        string query = (AppSearchBox?.Text ?? string.Empty).Trim();
+        var filtered = (_selectedDeviceFilter == "ALL"
+                ? _apps
+                : _apps.Where(a => string.Equals(DeviceIdentity.NormalizeDeviceId(a.DeviceId), _selectedDeviceFilter,
+                    StringComparison.Ordinal)))
+            .Where(a => string.IsNullOrEmpty(query) ||
+                        a.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                        ResolveDeviceDisplayName(a.DeviceId, a.DeviceName).Contains(query, StringComparison.OrdinalIgnoreCase))
+            .ToList();
 
         AppsGridView.Items.Clear();
         if (filtered.Count == 0)

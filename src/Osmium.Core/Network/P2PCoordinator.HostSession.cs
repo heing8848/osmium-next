@@ -1020,6 +1020,11 @@ public sealed partial class P2PCoordinator : IDisposable
                     reliableUnderlyingTransport: reliableUnderlying);
 
                 auxChannel.DirectDownloadDirectory = _settings.Settings.ResolveFileReceiveDirectory();
+                auxChannel.ConfigureTransferTuning(
+                    threadsOverride: s.FileTransferThreads,
+                    bufferSizeKb: s.FileTransferBufferSizeKb,
+                    windowScaleMode: s.FileTransferWindowScale,
+                    multiThreadMinMb: s.FileTransferMultiThreadMinMb);
 
                 auxChannel.GetHostAllowsFileTransfer = () =>
                     !_hostViewOnlySession && _settings.Settings.HostAllowFileTransfer;

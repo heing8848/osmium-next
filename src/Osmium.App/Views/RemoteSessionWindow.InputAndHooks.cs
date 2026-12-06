@@ -383,8 +383,16 @@ public sealed partial class RemoteSessionWindow : Window
         switch (key)
         {
             case VirtualKey.F11:
-                SetFullscreenState(!_isFullscreen);
+            case VirtualKey.F:
+            {
+                bool nextFs = !_isFullscreen;
+                SetFullscreenState(nextFs);
+                App.Engine.SettingsService.Settings.WindowMode = nextFs
+                    ? StreamWindowMode.Fullscreen
+                    : StreamWindowMode.Windowed;
+                App.Engine.SettingsService.SaveSettings();
                 return true;
+            }
             case VirtualKey.M:
                 if (_isCursorCaptured)
                 {
@@ -401,6 +409,8 @@ public sealed partial class RemoteSessionWindow : Window
                     // Allow instant 3D-game relative mouse capture toggle from any mode via Ctrl+Alt+Shift+M
                     _mouseMode = 1;
                     _userPausedVirtualCapture = false;
+                    App.Engine.SettingsService.Settings.PreferredMouseMode = RemoteMouseMode.VirtualMouse;
+                    App.Engine.SettingsService.SaveSettings();
                     UpdateMouseModeStatusLabel();
                     NativeMethods.Osmium_ClientSetMouseMode(_clientHandle, 1, 0);
                     SyncKeyboardHookAndCursorCapture();
@@ -409,9 +419,6 @@ public sealed partial class RemoteSessionWindow : Window
                 return true;
             case VirtualKey.Q:
                 Close();
-                return true;
-            case VirtualKey.F:
-                SetFullscreenState(!_isFullscreen);
                 return true;
             case VirtualKey.O:
                 var s = App.Engine.SettingsService.Settings;

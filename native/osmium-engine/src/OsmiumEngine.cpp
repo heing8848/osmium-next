@@ -3211,6 +3211,34 @@ namespace
                         }
                         ctx->injector.InjectPacket(up.data(), up.size());
                     }
+                    // Immediately nudge HostTextFocus after a remote left-click or touch-up so
+                    // mobile touch mode pops up / dismisses the keyboard with ~40ms latency.
+                    if (type == proto::AppPacketType::InputMouseButton &&
+                        plain.size() >= sizeof(proto::InputMouseButtonPayload))
+                    {
+                        const auto* mb = reinterpret_cast<const proto::InputMouseButtonPayload*>(plain.data());
+                        if (mb->button == 1 && (mb->isDown == 0 || replayAsTap))
+                        {
+                            ctx->textFocus.NotifyPointerClick();
+                        }
+                    }
+                    else if (type == proto::AppPacketType::InputTouch &&
+                             plain.size() >= proto::kInputTouchHeaderSize)
+                    {
+                        const auto* tp = reinterpret_cast<const proto::InputTouchPayload*>(plain.data());
+                        const uint8_t cnt = std::min<uint8_t>(tp->count, proto::kMaxTouchContacts);
+                        if (plain.size() >= proto::kInputTouchHeaderSize + cnt * sizeof(proto::InputTouchContact))
+                        {
+                            for (uint8_t i = 0; i < cnt; ++i)
+                            {
+                                if (tp->contacts[i].phase == static_cast<uint8_t>(proto::TouchPhase::Up))
+                                {
+                                    ctx->textFocus.NotifyPointerClick();
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if (closed) break;

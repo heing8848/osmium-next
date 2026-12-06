@@ -1958,6 +1958,90 @@ class AccountService {
     }
   }
 
+  Future<AccountApiResult<QuickLaunchAppDto>> addQuickLaunchApp({
+    required String deviceId,
+    required String name,
+    required String exePath,
+    required String iconData,
+  }) async {
+    if (!isLoggedIn) {
+      return const AccountApiResult(
+        ok: false,
+        httpStatusCode: 401,
+        message: '未登录',
+      );
+    }
+    try {
+      final resp = await _sendAuthed(
+        'POST',
+        '/api/account/quick-launch/apps',
+        body: {
+          'device_id': DeviceIdentity.normalizeDeviceId(deviceId),
+          'name': name.trim(),
+          'exe_path': exePath.trim(),
+          'icon_data': iconData,
+        },
+      );
+      final status = resp.statusCode ?? 0;
+      final body = resp.data;
+      if (status >= 200 && status < 300 && body is Map<String, dynamic>) {
+        final rawApp = (body['data'] is Map<String, dynamic>)
+            ? body['data']['app']
+            : body['app'];
+        if (rawApp is Map<String, dynamic>) {
+          return AccountApiResult(
+            ok: true,
+            httpStatusCode: status,
+            data: QuickLaunchAppDto.fromJson(rawApp),
+          );
+        }
+        return AccountApiResult(ok: true, httpStatusCode: status);
+      }
+      final errMsg = (body is Map<String, dynamic>)
+          ? (body['message'] ?? body['error'] ?? '添加快速启动程序失败').toString()
+          : '添加快速启动程序失败';
+      return AccountApiResult(
+        ok: false,
+        httpStatusCode: status,
+        message: errMsg,
+      );
+    } catch (e) {
+      return AccountApiResult(ok: false, httpStatusCode: 0, message: '$e');
+    }
+  }
+
+  Future<AccountApiResult<void>> deleteQuickLaunchApp(String id) async {
+    if (!isLoggedIn) {
+      return const AccountApiResult(
+        ok: false,
+        httpStatusCode: 401,
+        message: '未登录',
+      );
+    }
+    try {
+      final resp = await _sendAuthed(
+        'POST',
+        '/api/account/quick-launch/apps/delete',
+        body: {'id': id},
+      );
+      final status = resp.statusCode ?? 0;
+      if (status >= 200 && status < 300) {
+        return AccountApiResult(ok: true, httpStatusCode: status);
+      }
+      final body = resp.data;
+      final errMsg = (body is Map<String, dynamic>)
+          ? (body['message'] ?? body['error'] ?? '删除快速启动程序失败').toString()
+          : '删除快速启动程序失败';
+      return AccountApiResult(
+        ok: false,
+        httpStatusCode: status,
+        message: errMsg,
+      );
+    } catch (e) {
+      return AccountApiResult(ok: false, httpStatusCode: 0, message: '$e');
+    }
+  }
+
   Future<AccountApiResult<List<AccountDeviceDto>>> renameDevice(
     String deviceId,
     String customName,

@@ -12,8 +12,10 @@ namespace Osmium.Core.Services;
 public sealed class MirroredNotificationDto
 {
     public string Id { get; init; } = string.Empty;
+    public string Direction { get; init; } = "incoming"; // "incoming" | "outgoing"
     public string SourceDeviceId { get; init; } = string.Empty;
     public string SourceDeviceName { get; init; } = string.Empty;
+    public string TargetSummary { get; init; } = string.Empty;
     public string AppName { get; init; } = string.Empty;
     public string Title { get; init; } = string.Empty;
     public string Body { get; init; } = string.Empty;
@@ -22,6 +24,7 @@ public sealed class MirroredNotificationDto
     public string OtpCode { get; init; } = string.Empty;
     public string TransportLabel { get; init; } = "Direct";
     public long TimestampMs { get; init; }
+    public bool IsRead { get; set; }
 }
 
 public sealed record NotificationBroadcastResult(
@@ -65,11 +68,13 @@ public sealed partial class NotificationMirrorService : IDisposable
         new(StringComparer.Ordinal);
     private readonly object _historyLock = new();
     private readonly List<MirroredNotificationDto> _recentReceived = new();
+    private readonly string _historyPath;
     private readonly Timer _wpnPollTimer;
     private long _lastWpnId = -1;
     private int _wpnPolling;
 
     public event Action<MirroredNotificationDto>? RemoteNotificationReceived;
+    public event Action? HistoryChanged;
 
     public NotificationMirrorService(
         SettingsService settings,
@@ -81,6 +86,8 @@ public sealed partial class NotificationMirrorService : IDisposable
         _account = account;
         _signaling = signaling;
         _log = log;
+        _historyPath = Path.Combine(_settings.DataDirectory, "notification_history.json");
+        LoadPersistedHistory();
 
         _signaling.DirectNotificationHandler = HandleDirectNotification;
         _signaling.NotifyPushReceived += OnSignalingNotifyPushReceived;
@@ -91,12 +98,121 @@ public sealed partial class NotificationMirrorService : IDisposable
             TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(2));
     }
 
+    public int UnreadCount
+    {
+        get
+        {
+            lock (_historyLock)
+            {
+                return _recentReceived.Count(n => n.Direction == "incoming" && !n.IsRead);
+            }
+        }
+    }
+
     public IReadOnlyList<MirroredNotificationDto> GetRecentNotifications()
     {
         lock (_historyLock)
         {
             return _recentReceived.ToList();
         }
+    }
+
+    public void MarkAllRead()
+    {
+        bool changed = false;
+        lock (_historyLock)
+        {
+            foreach (var n in _recentReceived)
+            {
+                if (!n.IsRead)
+                {
+                    n.IsRead = true;
+                    changed = true;
+                }
+            }
+        }
+        if (changed)
+        {
+            SavePersistedHistoryAsync();
+            HistoryChanged?.Invoke();
+        }
+    }
+
+    public void DeleteNotification(string id)
+    {
+        bool removed;
+        lock (_historyLock)
+        {
+            removed = _recentReceived.RemoveAll(n => string.Equals(n.Id, id, StringComparison.Ordinal)) > 0;
+        }
+        if (removed)
+        {
+            SavePersistedHistoryAsync();
+            HistoryChanged?.Invoke();
+        }
+    }
+
+    public void ClearHistory()
+    {
+        lock (_historyLock)
+        {
+            if (_recentReceived.Count == 0) return;
+            _recentReceived.Clear();
+        }
+        SavePersistedHistoryAsync();
+        HistoryChanged?.Invoke();
+    }
+
+    private void RecordHistoryItem(MirroredNotificationDto dto)
+    {
+        int cap = Math.Clamp(_settings.Settings.NotificationHistoryLimit, 20, 500);
+        lock (_historyLock)
+        {
+            _recentReceived.Insert(0, dto);
+            if (_recentReceived.Count > cap)
+                _recentReceived.RemoveRange(cap, _recentReceived.Count - cap);
+        }
+        SavePersistedHistoryAsync();
+        HistoryChanged?.Invoke();
+    }
+
+    private void LoadPersistedHistory()
+    {
+        try
+        {
+            if (!File.Exists(_historyPath)) return;
+            string json = File.ReadAllText(_historyPath);
+            var list = JsonSerializer.Deserialize<List<MirroredNotificationDto>>(json);
+            if (list == null) return;
+            int cap = Math.Clamp(_settings.Settings.NotificationHistoryLimit, 20, 500);
+            lock (_historyLock)
+            {
+                _recentReceived.Clear();
+                _recentReceived.AddRange(list.Take(cap));
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void SavePersistedHistoryAsync()
+    {
+        List<MirroredNotificationDto> snap;
+        lock (_historyLock) snap = _recentReceived.ToList();
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_historyPath)!);
+                string tmp = _historyPath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(snap));
+                File.Move(tmp, _historyPath, overwrite: true);
+            }
+            catch
+            {
+            }
+        });
     }
 
     public static string ExtractOtpCode(string? title, string? body)
@@ -222,6 +338,7 @@ public sealed partial class NotificationMirrorService : IDisposable
             var dto = new MirroredNotificationDto
             {
                 Id = Guid.NewGuid().ToString("N")[..10],
+                Direction = "incoming",
                 SourceDeviceId = normSender,
                 SourceDeviceName = string.IsNullOrWhiteSpace(srcName) ? (string.IsNullOrEmpty(normSender) ? "远端设备" : normSender) : srcName,
                 AppName = string.IsNullOrWhiteSpace(appName) ? "远端设备" : appName,
@@ -229,16 +346,13 @@ public sealed partial class NotificationMirrorService : IDisposable
                 Body = body,
                 Kind = kind,
                 ExtraJson = extra,
-                OtpCode = otp,
+                OtpCode = _settings.Settings.AutoExtractOtp ? otp : string.Empty,
                 TransportLabel = transportLabel,
-                TimestampMs = ts
+                TimestampMs = ts,
+                IsRead = false
             };
 
-            lock (_historyLock)
-            {
-                _recentReceived.Insert(0, dto);
-                if (_recentReceived.Count > 50) _recentReceived.RemoveRange(50, _recentReceived.Count - 50);
-            }
+            RecordHistoryItem(dto);
 
             _log.Info($"[NotifyMirror] Delivered from {dto.SourceDeviceName} via {transportLabel}: [{dto.AppName}] {dto.Title}");
             RemoteNotificationReceived?.Invoke(dto);
@@ -257,7 +371,8 @@ public sealed partial class NotificationMirrorService : IDisposable
         string body,
         string kind = "notification",
         string extraJson = "",
-        bool forceEvenIfMirrorDisabled = false)
+        bool forceEvenIfMirrorDisabled = false,
+        string? targetDeviceId = null)
     {
         if (!forceEvenIfMirrorDisabled && !_settings.Settings.EnableNotificationMirroring)
         {
@@ -281,6 +396,9 @@ public sealed partial class NotificationMirrorService : IDisposable
         string localName = string.IsNullOrWhiteSpace(_settings.Identity.DeviceName)
             ? Environment.MachineName
             : _settings.Identity.DeviceName;
+        string filterTarget = string.IsNullOrWhiteSpace(targetDeviceId)
+            ? string.Empty
+            : DeviceIdentity.NormalizeDeviceId(targetDeviceId);
 
         string payloadJson = JsonSerializer.Serialize(new
         {
@@ -295,16 +413,21 @@ public sealed partial class NotificationMirrorService : IDisposable
 
         var onlineTargets = _account.SameAccountDevices
             .Where(d => d.IsOnline &&
-                        !string.Equals(DeviceIdentity.NormalizeDeviceId(d.DeviceId), localId, StringComparison.Ordinal))
+                        !string.Equals(DeviceIdentity.NormalizeDeviceId(d.DeviceId), localId, StringComparison.Ordinal) &&
+                        (string.IsNullOrEmpty(filterTarget) ||
+                         string.Equals(DeviceIdentity.NormalizeDeviceId(d.DeviceId), filterTarget, StringComparison.Ordinal)))
             .Take(8)
             .ToList();
 
         // 1. Primary path (NectarLink local-first): Direct LAN / Tailscale TCP 47991 with real ACK!
         string directReqId = "dntf_" + Guid.NewGuid().ToString("N")[..12];
+        var preferredIds = !string.IsNullOrEmpty(filterTarget)
+            ? new[] { filterTarget }
+            : onlineTargets.Select(t => t.DeviceId).ToArray();
         var directRes = await _signaling.SendDirectNotificationAsync(
             directReqId,
             payloadJson,
-            onlineTargets.Select(t => t.DeviceId));
+            preferredIds);
 
         var deliveredIds = new HashSet<string>(directRes.DeliveredDeviceIds, StringComparer.OrdinalIgnoreCase);
         int directDelivered = directRes.DeliveredCount;
@@ -377,6 +500,30 @@ public sealed partial class NotificationMirrorService : IDisposable
         else
         {
             summary = "未检测到同局域网/Tailscale 在线设备（请确认对方已打开 Osmium Next 并连接同一 Wi-Fi 或 Tailscale）";
+        }
+
+        if (kind == "message" || kind == "test" || totalDelivered > 0)
+        {
+            string targetSummary = !string.IsNullOrEmpty(filterTarget)
+                ? (_account.SameAccountDevices.FirstOrDefault(d =>
+                    string.Equals(DeviceIdentity.NormalizeDeviceId(d.DeviceId), filterTarget, StringComparison.Ordinal))?.DeviceName ?? filterTarget)
+                : (totalDelivered > 0 ? $"已送达 {totalDelivered} 台设备" : "广播至在线设备");
+            RecordHistoryItem(new MirroredNotificationDto
+            {
+                Id = "out_" + Guid.NewGuid().ToString("N")[..12],
+                Direction = "outgoing",
+                SourceDeviceId = localId,
+                SourceDeviceName = localName,
+                TargetSummary = targetSummary,
+                AppName = string.IsNullOrWhiteSpace(appName) ? "信息助手" : Truncate(appName, 48),
+                Title = cleanTitle,
+                Body = cleanBody,
+                Kind = kind,
+                OtpCode = _settings.Settings.AutoExtractOtp ? ExtractOtpCode(cleanTitle, cleanBody) : string.Empty,
+                TransportLabel = directDelivered > 0 ? "LAN/Tailscale 直连" : (sigDelivered > 0 ? "信令通道" : "未送达"),
+                TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                IsRead = true
+            });
         }
 
         return new NotificationBroadcastResult(totalDelivered, directDelivered, sigDelivered, attempted, summary);

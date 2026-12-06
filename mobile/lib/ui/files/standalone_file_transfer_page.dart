@@ -422,7 +422,6 @@ class _StandaloneFileTransferPageState
     final targetDir = _remotePath.isNotEmpty ? _remotePath : null;
     final gid = await ctrl.sendDirectPaths(
       paths,
-      threadCount: 6,
       targetDirectory: targetDir,
     );
     if (!mounted) return;
@@ -454,7 +453,6 @@ class _StandaloneFileTransferPageState
     final targetDir = _remotePath.isNotEmpty ? _remotePath : null;
     final gid = await ctrl.sendDirectPaths(
       paths,
-      threadCount: 8,
       targetDirectory: targetDir,
     );
     if (!mounted) return;

@@ -562,9 +562,10 @@ class RemoteSessionController extends ChangeNotifier {
     _audioTransportAttached = false;
     _virtualDisplayAutoApplied = false;
     _virtualDisplayMatchedHost = false;
+    _privacyAutoApplied = false;
     _audioMuted = !_settings.enableAudio;
     _virtualSpeaker = _settings.muteHostSpeakers;
-    _micEnabled = false;
+    _micEnabled = _settings.enableVirtualMic && !req.fileTransferOnly;
     _localImeMicPaused = false;
     _lastHostMouseModeSent = null;
     _orientationMode = _settings.screenOrientationMode;
@@ -1434,12 +1435,36 @@ class RemoteSessionController extends ChangeNotifier {
         if (_audioMuted) {
           engine.setAudioMute(_sessionHandle, true);
         }
-        if (_virtualSpeaker) {
+        if (_virtualSpeaker || _micEnabled) {
+          var micReady = false;
+          if (_micEnabled) {
+            final granted = await Permission.microphone.isGranted;
+            if (granted) {
+              micReady =
+                  _localImeMicPaused ||
+                  engine.setMicCaptureEnabled(_sessionHandle, true);
+            }
+            if (!micReady) {
+              _micEnabled = false;
+            }
+          }
           _lastVirtualAudioToggleMs = DateTime.now().millisecondsSinceEpoch;
           engine.setVirtualAudio(
             _sessionHandle,
-            virtualSpeaker: true,
-            virtualMic: false,
+            virtualSpeaker: _virtualSpeaker,
+            virtualMic: _micEnabled,
+          );
+        }
+        if (_settings.pointerCaptureEnabled && !req.fileTransferOnly) {
+          unawaited(
+            platformBridge.setPointerCapture(true).then((ok) {
+              if (!_disposed && _phase == SessionPhase.streaming) {
+                _pointerCaptureActive = ok;
+                _lastHostMouseModeSent = null;
+                _syncHostMouseMode();
+                notifyListeners();
+              }
+            }),
           );
         }
       }
@@ -1447,14 +1472,19 @@ class RemoteSessionController extends ChangeNotifier {
       // Step 13: Wire Aux / events / stats / native inputs.
       _setupRuntimePipelines();
 
+      final fullSpeed = switch (_settings.fileTransferBandwidthProfileMode) {
+        1 => true,
+        2 => false,
+        _ => req.fileTransferOnly,
+      };
       if (req.fileTransferOnly) {
-        _auxChannel?.sendBandwidthProfile(standaloneFullSpeed: true);
+        _auxChannel?.sendBandwidthProfile(standaloneFullSpeed: fullSpeed);
         _confirmSessionAfterFirstFrame();
         _diagnostics = _diagnostics.copyWith(
           stage: MobileConnectionStage.connected,
         );
       } else {
-        _auxChannel?.sendBandwidthProfile(standaloneFullSpeed: false);
+        _auxChannel?.sendBandwidthProfile(standaloneFullSpeed: fullSpeed);
         unawaited(platformBridge.setOrientationLock(_orientationMode));
       }
       _setPhase(SessionPhase.streaming, '已连接');
@@ -2064,6 +2094,11 @@ class RemoteSessionController extends ChangeNotifier {
       sendRaw: (bytes) => engine.sendAuxData(_sessionHandle, bytes),
       reliableUnderlyingTransport: _reliableAuxTransport,
     );
+    _auxChannel!.configureTransferTuning(
+      bufferSizeKb: _settings.fileTransferBufferSizeKb,
+      windowScaleMode: _settings.fileTransferWindowScale,
+      multiThreadMinMb: _settings.fileTransferMultiThreadMinMb,
+    );
     _auxChannel!.sendFeatureConfig(
       sharedClipboard: _settings.sharedClipboardEnabled,
       fileTransfer: _settings.fileTransferEnabled,
@@ -2280,6 +2315,14 @@ class RemoteSessionController extends ChangeNotifier {
                     _emitToast('被控端拒绝了驱动操作请求');
                     break;
                 }
+              }
+              if (!_privacyAutoApplied &&
+                  !_viewOnly &&
+                  _settings.autoPrivacyScreen &&
+                  next.allowPrivacyScreen &&
+                  !next.privacyScreenActive) {
+                _privacyAutoApplied = true;
+                setPrivacyScreenEnabled(true, silentToast: true);
               }
               if (sizeChanged &&
                   next.streamWidth > 0 &&
@@ -2783,6 +2826,27 @@ class RemoteSessionController extends ChangeNotifier {
         unawaited(syncLocalClipboardIfChanged());
       }
     }
+    if (_auxChannel != null &&
+        (prev.fileTransferBufferSizeKb != next.fileTransferBufferSizeKb ||
+            prev.fileTransferWindowScale != next.fileTransferWindowScale ||
+            prev.fileTransferMultiThreadMinMb !=
+                next.fileTransferMultiThreadMinMb)) {
+      _auxChannel!.configureTransferTuning(
+        bufferSizeKb: next.fileTransferBufferSizeKb,
+        windowScaleMode: next.fileTransferWindowScale,
+        multiThreadMinMb: next.fileTransferMultiThreadMinMb,
+      );
+    }
+    if (_auxChannel != null &&
+        prev.fileTransferBandwidthProfileMode !=
+            next.fileTransferBandwidthProfileMode) {
+      final fullSpeed = switch (next.fileTransferBandwidthProfileMode) {
+        1 => true,
+        2 => false,
+        _ => _request?.fileTransferOnly == true,
+      };
+      _auxChannel!.sendBandwidthProfile(standaloneFullSpeed: fullSpeed);
+    }
     if (updateVideo && _sessionHandle != null) {
       engine.updateVideoParams(
         _sessionHandle,
@@ -3270,6 +3334,23 @@ class RemoteSessionController extends ChangeNotifier {
     await _auxChannel!.sendFile(file);
   }
 
+  bool _privacyAutoApplied = false;
+
+  void setPrivacyScreenEnabled(bool enabled, {bool silentToast = false}) {
+    if (_viewOnly || _sessionHandle == null) return;
+    // SystemActionId: 6 = EnablePrivacyScreen, 7 = DisablePrivacyScreen
+    engine.sendSystemAction(_sessionHandle, enabled ? 6 : 7);
+    if (!silentToast) {
+      _emitToast(enabled ? '已开启被控端隐私幕布' : '已关闭被控端隐私幕布');
+    }
+  }
+
+  int get effectiveTransferThreads {
+    final configured = _settings.fileTransferThreads;
+    if (configured > 0) return configured.clamp(1, 12);
+    return _request?.fileTransferOnly == true ? 6 : 3;
+  }
+
   Future<String?> sendDirectPaths(
     List<String> paths, {
     int? threadCount,
@@ -3277,7 +3358,7 @@ class RemoteSessionController extends ChangeNotifier {
   }) async {
     if (_auxChannel == null || paths.isEmpty) return null;
     final effectiveThreads =
-        threadCount ?? (_request?.fileTransferOnly == true ? 6 : 3);
+        (threadCount ?? effectiveTransferThreads).clamp(1, 12);
     final gid = await _auxChannel!.startDirectTransfer(
       paths,
       threadCount: effectiveThreads,
@@ -3311,7 +3392,7 @@ class RemoteSessionController extends ChangeNotifier {
   }) async {
     if (_auxChannel == null || remotePaths.isEmpty) return null;
     final effectiveThreads =
-        threads ?? (_request?.fileTransferOnly == true ? 6 : 3);
+        (threads ?? effectiveTransferThreads).clamp(1, 12);
     return _auxChannel!.requestRemotePull(
       remotePaths,
       destDir: destDir,

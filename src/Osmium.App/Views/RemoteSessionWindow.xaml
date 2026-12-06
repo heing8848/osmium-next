@@ -259,7 +259,8 @@
                                        Foreground="#F8FAFC"
                                        FontSize="15"
                                        FontWeight="SemiBold" />
-                            <TextBlock Text="4 线程并发 · 无大小上限 · 支持文件夹与拖放"
+                            <TextBlock x:Name="FileTransferHeaderSubtitle"
+                                       Text="多线程并发 · 无大小上限 · 支持文件夹与拖放"
                                        Foreground="#94A3B8"
                                        FontSize="11.5" />
                         </StackPanel>

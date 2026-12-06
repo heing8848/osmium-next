@@ -546,8 +546,39 @@ public sealed partial class SettingsPage : Page
         if (FileTransferMaxSizeCombo.SelectedItem is ComboBoxItem fileSizeItem &&
             int.TryParse(fileSizeItem.Tag?.ToString(), out int fileMb))
             s.FileTransferMaxSizeMb = fileMb <= 0 ? 0 : Math.Clamp(fileMb, 16, 65535);
+        if (FileTransferThreadsCombo?.SelectedItem is ComboBoxItem threadsItem &&
+            int.TryParse(threadsItem.Tag?.ToString(), out int threadsVal))
+            s.FileTransferThreads = Math.Clamp(threadsVal, 0, 12);
+        if (FileTransferProfileCombo?.SelectedItem is ComboBoxItem profItem &&
+            int.TryParse(profItem.Tag?.ToString(), out int profVal))
+            s.FileTransferBandwidthProfileMode = Math.Clamp(profVal, 0, 2);
+        if (FileTransferBufferCombo?.SelectedItem is ComboBoxItem bufItem &&
+            int.TryParse(bufItem.Tag?.ToString(), out int bufVal))
+            s.FileTransferBufferSizeKb = Math.Clamp(bufVal, 64, 1024);
+        if (FileTransferWindowCombo?.SelectedItem is ComboBoxItem winItem &&
+            int.TryParse(winItem.Tag?.ToString(), out int winVal))
+            s.FileTransferWindowScale = Math.Clamp(winVal, 0, 2);
+        if (FileTransferSplitMinCombo?.SelectedItem is ComboBoxItem splitItem &&
+            int.TryParse(splitItem.Tag?.ToString(), out int splitVal))
+            s.FileTransferMultiThreadMinMb = Math.Clamp(splitVal, 0, 32);
+        if (NotificationHistoryLimitCombo?.SelectedItem is ComboBoxItem nCapItem &&
+            int.TryParse(nCapItem.Tag?.ToString(), out int nCapVal))
+            s.NotificationHistoryLimit = Math.Clamp(nCapVal, 20, 500);
+        if (PreferredMouseModeCombo?.SelectedItem is ComboBoxItem mmItem &&
+            int.TryParse(mmItem.Tag?.ToString(), out int mmVal))
+            s.PreferredMouseMode = (RemoteMouseMode)Math.Clamp(mmVal, 0, 2);
 
         App.Engine.SettingsService.SaveSettings();
+    }
+
+    private void OpenNotificationsCenterBtn_Click(object sender, RoutedEventArgs e)
+    {
+        App.MainWindowInstance?.NavigateToNotifications();
+    }
+
+    private void OpenGamepadMapperBtn_Click(object sender, RoutedEventArgs e)
+    {
+        App.MainWindowInstance?.NavigateToGamepadMapper();
     }
 
     private void GpuCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -719,7 +750,10 @@ public sealed partial class SettingsPage : Page
         s.ShowConfigurationWarnings = ConfWarningsSwitch.IsOn;
 
         s.MuteHostSpeakers = MuteHostSpeakersSwitch.IsOn;
+        if (EnableVirtualMicSwitch != null) s.EnableVirtualMic = EnableVirtualMicSwitch.IsOn;
+        if (MuteRemoteAudioSwitch != null) s.MuteRemoteAudio = MuteRemoteAudioSwitch.IsOn;
         s.MuteOnFocusLoss = MuteOnFocusLossSwitch.IsOn;
+        if (AutoExtractOtpSwitch != null) s.AutoExtractOtp = AutoExtractOtpSwitch.IsOn;
 
         s.AbsoluteMouseMode = AbsMouseSwitch.IsOn;
         s.AbsoluteTouchMode = AbsTouchSwitch.IsOn;

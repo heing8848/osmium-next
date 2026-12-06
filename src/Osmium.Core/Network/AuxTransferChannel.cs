@@ -181,13 +181,40 @@ public sealed partial class AuxTransferChannel : IDisposable
     public event Action<FileTransferBandwidthProfile>? BandwidthProfileChanged;
     public event Action<string>? HostContextReceived;
 
+    private int _configuredThreadsOverride;
+    private int _ioBufferSizeBytes = 262144;
+    private int _windowScaleMode; // 0 = Balanced (1x), 1 = Conservative (0.5x), 2 = High (2x)
+    private long _multiThreadMinBytesOverride;
+
+    public void ConfigureTransferTuning(
+        int threadsOverride = 0,
+        int bufferSizeKb = 256,
+        int windowScaleMode = 0,
+        int multiThreadMinMb = 0)
+    {
+        Volatile.Write(ref _configuredThreadsOverride, Math.Clamp(threadsOverride, 0, MaxTransferThreads));
+        Volatile.Write(ref _ioBufferSizeBytes, Math.Clamp(bufferSizeKb, 64, 1024) * 1024);
+        Volatile.Write(ref _windowScaleMode, Math.Clamp(windowScaleMode, 0, 2));
+        Volatile.Write(ref _multiThreadMinBytesOverride,
+            multiThreadMinMb <= 0 ? 0L : Math.Clamp(multiThreadMinMb, 1, 32) * 1024L * 1024L);
+    }
+
+    internal int EffectiveIoBufferSizeBytes => Volatile.Read(ref _ioBufferSizeBytes);
+
     public FileTransferBandwidthProfile BandwidthProfile =>
         (FileTransferBandwidthProfile)Volatile.Read(ref _bandwidthProfile);
 
-    public int RecommendedThreadCount =>
-        BandwidthProfile == FileTransferBandwidthProfile.StandaloneFullSpeed
-            ? StandaloneDefaultTransferThreads
-            : RemoteYieldTransferThreads;
+    public int RecommendedThreadCount
+    {
+        get
+        {
+            int custom = Volatile.Read(ref _configuredThreadsOverride);
+            if (custom > 0) return Math.Clamp(custom, 1, MaxTransferThreads);
+            return BandwidthProfile == FileTransferBandwidthProfile.StandaloneFullSpeed
+                ? StandaloneDefaultTransferThreads
+                : RemoteYieldTransferThreads;
+        }
+    }
 
     private int LocalAdvertisedMaxChunkPayload =>
         _reliableUnderlyingTransport ? ReliableBulkChunkPayloadSize : NonFragUdpChunkPayloadSize;
@@ -206,38 +233,33 @@ public sealed partial class AuxTransferChannel : IDisposable
             or AuxTransferType.UsbDriveRpc
             or AuxTransferType.UsbIpTunnel;
 
+    private double WindowScaleMultiplier => Volatile.Read(ref _windowScaleMode) switch
+    {
+        1 => 0.5,
+        2 => 2.0,
+        _ => 1.0
+    };
+
     private int EffectiveWindowSizeForChunk(int chunkSize, int activeLanes = 1)
     {
         bool full = BandwidthProfile == FileTransferBandwidthProfile.StandaloneFullSpeed;
         int lanes = Math.Max(1, activeLanes);
-        if (chunkSize >= 8192)
-        {
-            // Allow up to ~2.88 MB aggregate app-layer window in standalone mode so Gigabit LAN &
-            // 50ms+ WAN/Tailscale pipes stay 100% saturated; KCP's 2048-seg BBR+RACK prevents bufferbloat.
-            return full
-                ? Math.Clamp(192 / lanes, 16, 128)
-                : Math.Clamp(64 / lanes, 12, 48);
-        }
-
-        return full
-            ? Math.Clamp(768 / lanes, 64, 384)
-            : Math.Clamp(192 / lanes, 32, 128);
+        int baseWin = chunkSize >= 8192
+            ? (full ? Math.Clamp(192 / lanes, 16, 128) : Math.Clamp(64 / lanes, 12, 48))
+            : (full ? Math.Clamp(768 / lanes, 64, 384) : Math.Clamp(192 / lanes, 32, 128));
+        return Math.Clamp((int)Math.Round(baseWin * WindowScaleMultiplier), 8, MaxReceiveWindowSize);
     }
 
     private int EffectiveMaxBurstForChunk(int chunkSize, int activeLanes = 1)
     {
         bool full = BandwidthProfile == FileTransferBandwidthProfile.StandaloneFullSpeed;
         int lanes = Math.Max(1, activeLanes);
-        if (chunkSize >= 8192)
-        {
-            return full
-                ? Math.Clamp(24 / lanes, 4, 16)
-                : Math.Clamp(12 / lanes, 3, 8);
-        }
-
-        return full
-            ? Math.Clamp((_reliableUnderlyingTransport ? 64 : 80) / lanes, 8, 32)
-            : Math.Clamp((_reliableUnderlyingTransport ? 32 : 24) / lanes, 4, 16);
+        int baseBurst = chunkSize >= 8192
+            ? (full ? Math.Clamp(24 / lanes, 4, 16) : Math.Clamp(12 / lanes, 3, 8))
+            : (full
+                ? Math.Clamp((_reliableUnderlyingTransport ? 64 : 80) / lanes, 8, 32)
+                : Math.Clamp((_reliableUnderlyingTransport ? 32 : 24) / lanes, 4, 16));
+        return Math.Clamp((int)Math.Round(baseBurst * WindowScaleMultiplier), 3, 96);
     }
 
     private int EffectiveAckChunkInterval =>

@@ -51,6 +51,8 @@ class HostSessionStatusDto {
     this.smartFullscreenEngaged = false,
     this.virtualSpeakerActive = false,
     this.virtualMicActive = false,
+    this.allowPrivacyScreen = false,
+    this.privacyScreenActive = false,
     this.screenLocked = false,
     this.credentialPromptActive = false,
     this.authPromptKind = 'none',
@@ -84,6 +86,8 @@ class HostSessionStatusDto {
   final bool smartFullscreenEngaged;
   final bool virtualSpeakerActive;
   final bool virtualMicActive;
+  final bool allowPrivacyScreen;
+  final bool privacyScreenActive;
   final bool screenLocked;
   final bool credentialPromptActive;
   final String authPromptKind;
@@ -133,6 +137,8 @@ class HostSessionStatusDto {
       smartFullscreenEngaged: json['smartFullscreenEngaged'] == true,
       virtualSpeakerActive: json['virtualSpeakerActive'] == true,
       virtualMicActive: json['virtualMicActive'] == true,
+      allowPrivacyScreen: json['allowPrivacyScreen'] == true,
+      privacyScreenActive: json['privacyScreenActive'] == true,
       screenLocked: json['screenLocked'] == true,
       credentialPromptActive: json['credentialPromptActive'] == true,
       authPromptKind: (json['authPromptKind'] ?? 'none').toString(),

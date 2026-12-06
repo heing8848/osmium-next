@@ -5,10 +5,12 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/constants/osmium_constants.dart';
 import '../core/models/account_models.dart';
 import '../core/models/device_identity.dart';
+import '../core/models/mirrored_notification.dart';
 import '../core/models/osmium_settings.dart';
 import '../main.dart' show OsmiumHttpOverrides;
 import '../services/account/account_service.dart';
@@ -136,6 +138,12 @@ class AppController extends ChangeNotifier {
 
   bool _refreshingQuickLaunch = false;
   bool get refreshingQuickLaunch => _refreshingQuickLaunch;
+
+  static const String _notifHistoryPrefsKey = 'osmium_notification_history_v1';
+  List<MirroredNotificationItem> _notifications = const [];
+  List<MirroredNotificationItem> get notifications => _notifications;
+  int get unreadNotificationCount =>
+      _notifications.where((n) => !n.isOutgoing && !n.isRead).length;
 
   Map<String, String> _deviceWallpapers = const {};
   String? wallpaperPathFor(String deviceId) =>
@@ -316,6 +324,7 @@ class AppController extends ChangeNotifier {
     OsmiumHttpOverrides.bypassLocalProxy = _settings.bypassLocalProxy;
     accountService.configureFromSignalingUrl(_settings.signalingServerUrl);
     _history = await settingsRepo.loadHistory();
+    await _loadNotificationHistory();
     _deviceWallpapers = Map.unmodifiable(await wallpaperStore.loadAll());
     _account = await accountService.initialize();
     signaling.directSameAccountProvider = () {
@@ -1136,6 +1145,184 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<void> _loadNotificationHistory() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_notifHistoryPrefsKey);
+      if (raw == null || raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      final items = decoded
+          .whereType<Map>()
+          .map((m) => MirroredNotificationItem.fromJson(Map<String, dynamic>.from(m)))
+          .where((n) => n.title.isNotEmpty || n.body.isNotEmpty)
+          .toList();
+      final cap = _settings.notificationHistoryLimit.clamp(20, 500);
+      _notifications = List.unmodifiable(items.take(cap));
+    } catch (_) {}
+  }
+
+  Future<void> _saveNotificationHistory() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _notifHistoryPrefsKey,
+        jsonEncode(_notifications.map((e) => e.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  void _recordNotificationItem(MirroredNotificationItem item) {
+    final cap = _settings.notificationHistoryLimit.clamp(20, 500);
+    final next = <MirroredNotificationItem>[item, ..._notifications];
+    if (next.length > cap) {
+      next.removeRange(cap, next.length);
+    }
+    _notifications = List.unmodifiable(next);
+    notifyListeners();
+    unawaited(_saveNotificationHistory());
+  }
+
+  void markAllNotificationsRead() {
+    if (unreadNotificationCount == 0) return;
+    _notifications = List.unmodifiable(
+      _notifications.map((n) => n.isRead ? n : n.copyWith(isRead: true)),
+    );
+    notifyListeners();
+    unawaited(_saveNotificationHistory());
+  }
+
+  void deleteNotification(String id) {
+    final next = _notifications.where((n) => n.id != id).toList();
+    if (next.length == _notifications.length) return;
+    _notifications = List.unmodifiable(next);
+    notifyListeners();
+    unawaited(_saveNotificationHistory());
+  }
+
+  void clearNotifications() {
+    if (_notifications.isEmpty) return;
+    _notifications = const [];
+    notifyListeners();
+    unawaited(_saveNotificationHistory());
+  }
+
+  Future<QuickLaunchBrowseResponseEvent> browseQuickLaunchHost({
+    required String targetDeviceId,
+    String path = '',
+  }) async {
+    final normTarget = DeviceIdentity.normalizeDeviceId(targetDeviceId);
+    final reqId =
+        'qlb_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(0xFFFF)}';
+    final completer = Completer<QuickLaunchBrowseResponseEvent>();
+    late final StreamSubscription<QuickLaunchBrowseResponseEvent> sub;
+    sub = signaling.quickLaunchBrowseResponseStream.listen((evt) {
+      if (evt.requestId == reqId && !completer.isCompleted) {
+        completer.complete(evt);
+      }
+    });
+    try {
+      final sent = signaling.sendQuickLaunchBrowseRequest(
+        requestId: reqId,
+        targetDeviceId: normTarget,
+        path: path,
+      );
+      if (!sent) {
+        return QuickLaunchBrowseResponseEvent(
+          requestId: reqId,
+          hostDeviceId: normTarget,
+          ok: false,
+          code: -1,
+          reason: '信令服务未连接',
+        );
+      }
+      return await completer.future.timeout(
+        const Duration(seconds: 12),
+        onTimeout: () => QuickLaunchBrowseResponseEvent(
+          requestId: reqId,
+          hostDeviceId: normTarget,
+          ok: false,
+          code: -2,
+          reason: '浏览远程目录超时，请确认目标电脑在线且已开启快速启动',
+        ),
+      );
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  Future<QuickLaunchValidateResponseEvent> validateQuickLaunchPath({
+    required String targetDeviceId,
+    required String path,
+  }) async {
+    final normTarget = DeviceIdentity.normalizeDeviceId(targetDeviceId);
+    final reqId =
+        'qlv_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(0xFFFF)}';
+    final completer = Completer<QuickLaunchValidateResponseEvent>();
+    late final StreamSubscription<QuickLaunchValidateResponseEvent> sub;
+    sub = signaling.quickLaunchValidateResponseStream.listen((evt) {
+      if (evt.requestId == reqId && !completer.isCompleted) {
+        completer.complete(evt);
+      }
+    });
+    try {
+      final sent = signaling.sendQuickLaunchValidateRequest(
+        requestId: reqId,
+        targetDeviceId: normTarget,
+        path: path,
+      );
+      if (!sent) {
+        return QuickLaunchValidateResponseEvent(
+          requestId: reqId,
+          ok: false,
+          code: -1,
+          reason: '信令服务未连接',
+        );
+      }
+      return await completer.future.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () => QuickLaunchValidateResponseEvent(
+          requestId: reqId,
+          ok: false,
+          code: -2,
+          reason: '校验目标程序超时',
+        ),
+      );
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  Future<AccountApiResult<QuickLaunchAppDto>> addQuickLaunchApp({
+    required String deviceId,
+    required String name,
+    required String exePath,
+    required String iconData,
+  }) async {
+    final res = await accountService.addQuickLaunchApp(
+      deviceId: deviceId,
+      name: name,
+      exePath: exePath,
+      iconData: iconData,
+    );
+    if (res.ok) {
+      await refreshQuickLaunchApps();
+    }
+    return res;
+  }
+
+  Future<AccountApiResult<void>> deleteQuickLaunchApp(String id) async {
+    final res = await accountService.deleteQuickLaunchApp(id);
+    if (res.ok) {
+      _quickLaunchApps = _quickLaunchApps
+          .where((a) => a.id != id)
+          .toList(growable: false);
+      notifyListeners();
+      unawaited(refreshQuickLaunchApps());
+    }
+    return res;
+  }
+
   Future<({bool delivered, String reason})> _handleDirectNotification(
     DirectIncomingNotification incoming,
   ) {
@@ -1143,6 +1330,7 @@ class AppController extends ChangeNotifier {
       senderDeviceId: incoming.senderDeviceId,
       fallbackSrcName: incoming.senderDeviceName,
       payload: incoming.payload,
+      transportLabel: 'LAN/Tailscale 直连',
     );
   }
 
@@ -1158,6 +1346,7 @@ class AppController extends ChangeNotifier {
           senderDeviceId: ev.senderDeviceId,
           fallbackSrcName: ev.senderDeviceName,
           payload: decoded,
+          transportLabel: '信令中继',
         );
       }
     } catch (_) {}
@@ -1175,6 +1364,7 @@ class AppController extends ChangeNotifier {
     required String senderDeviceId,
     required String fallbackSrcName,
     required Map<String, dynamic> payload,
+    String transportLabel = '跨设备同步',
   }) async {
     final appName = (payload['app'] ?? '').toString().trim();
     final title = (payload['title'] ?? '').toString().trim();
@@ -1207,6 +1397,25 @@ class AppController extends ChangeNotifier {
     final displaySender = srcName.isNotEmpty
         ? srcName
         : (fallbackSrcName.isNotEmpty ? fallbackSrcName : senderDeviceId);
+    final otp = _settings.autoExtractOtp
+        ? MirroredNotificationItem.extractOtpCode(title, body)
+        : '';
+    _recordNotificationItem(
+      MirroredNotificationItem(
+        id: 'in_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(0xFFFF)}',
+        direction: 'incoming',
+        sourceDeviceId: normSender,
+        sourceDeviceName: displaySender,
+        appName: appName.isNotEmpty ? appName : '跨设备通知',
+        title: title.isNotEmpty ? title : appName,
+        body: body.isNotEmpty ? body : title,
+        kind: kind,
+        otpCode: otp,
+        transportLabel: transportLabel,
+        timestampMs: DateTime.now().millisecondsSinceEpoch,
+        isRead: _activeTabIndex == 1,
+      ),
+    );
     final shown = await platformBridge.showMirroredNotification(
       title: title.isNotEmpty ? title : appName,
       body: body.isNotEmpty ? body : title,
@@ -1272,6 +1481,7 @@ class AppController extends ChangeNotifier {
     required String body,
     String kind = 'notification',
     bool force = false,
+    String? targetDeviceId,
   }) async {
     if (!force && !_settings.enableNotificationMirroring) {
       return (
@@ -1303,11 +1513,17 @@ class AppController extends ChangeNotifier {
     }
 
     final localId = DeviceIdentity.normalizeDeviceId(_identity.deviceId);
+    final filterTargetId = (targetDeviceId == null || targetDeviceId.trim().isEmpty)
+        ? ''
+        : DeviceIdentity.normalizeDeviceId(targetDeviceId);
     final onlineTargets = _accountDevices
         .where(
           (d) =>
               d.isOnline &&
-              DeviceIdentity.normalizeDeviceId(d.deviceId) != localId,
+              DeviceIdentity.normalizeDeviceId(d.deviceId) != localId &&
+              (filterTargetId.isEmpty ||
+                  DeviceIdentity.normalizeDeviceId(d.deviceId) ==
+                      filterTargetId),
         )
         .take(8)
         .toList();
@@ -1332,7 +1548,9 @@ class AppController extends ChangeNotifier {
     final directRes = await signaling.sendDirectNotification(
       requestId: directReqId,
       payload: payloadMap,
-      preferredDeviceIds: onlineTargets.map((t) => t.deviceId),
+      preferredDeviceIds: filterTargetId.isNotEmpty
+          ? [filterTargetId]
+          : onlineTargets.map((t) => t.deviceId),
     );
 
     final deliveredIds = <String>{...directRes.deliveredDeviceIds};
@@ -1414,6 +1632,34 @@ class AppController extends ChangeNotifier {
       summary = '未送达：${failureReasons.take(2).join('；')}';
     } else {
       summary = '未发现同局域网/Tailscale 在线设备';
+    }
+
+    if (kind == 'message' || kind == 'test' || total > 0) {
+      final targetLabel = filterTargetId.isNotEmpty
+          ? (findAccountDevice(filterTargetId)?.displayName ?? filterTargetId)
+          : (total > 0 ? '已送达 $total 台设备' : '广播至在线设备');
+      final otp = _settings.autoExtractOtp
+          ? MirroredNotificationItem.extractOtpCode(cleanTitle, cleanBody)
+          : '';
+      _recordNotificationItem(
+        MirroredNotificationItem(
+          id: 'out_${DateTime.now().microsecondsSinceEpoch}_${rng.nextInt(0xFFFF)}',
+          direction: 'outgoing',
+          sourceDeviceId: localId,
+          sourceDeviceName: _identity.deviceName,
+          targetSummary: targetLabel,
+          appName: appName.trim().isNotEmpty ? appName.trim() : '信息助手',
+          title: cleanTitle,
+          body: cleanBody,
+          kind: kind,
+          otpCode: otp,
+          transportLabel: directRes.deliveredCount > 0
+              ? 'LAN/Tailscale 直连'
+              : (sigDelivered > 0 ? '信令中继' : '未送达'),
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          isRead: true,
+        ),
+      );
     }
 
     return (

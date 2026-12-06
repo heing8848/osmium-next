@@ -86,9 +86,12 @@ public sealed partial class AuxTransferChannel
 
         int requestedThreads = threadCount > 0 ? threadCount : RecommendedThreadCount;
         int workers = Math.Clamp(requestedThreads, 1, MaxTransferThreads);
-        long splitMinBytes = BandwidthProfile == FileTransferBandwidthProfile.StandaloneFullSpeed
-            ? StandaloneMultiThreadMinFileBytes
-            : RemoteYieldMultiThreadMinFileBytes;
+        long customSplitMin = Volatile.Read(ref _multiThreadMinBytesOverride);
+        long splitMinBytes = customSplitMin > 0
+            ? customSplitMin
+            : (BandwidthProfile == FileTransferBandwidthProfile.StandaloneFullSpeed
+                ? StandaloneMultiThreadMinFileBytes
+                : RemoteYieldMultiThreadMinFileBytes);
         string? normalizedTargetDir = string.IsNullOrWhiteSpace(targetDirectory) ? null : targetDirectory.Trim();
 
         return Task.Run(() =>
@@ -1206,7 +1209,7 @@ public sealed partial class AuxTransferChannel
 
     private sealed class FileSegmentWriteSink : IDisposable
     {
-        private const int WriteBufferSize = 262144; // 256 KB sequential write coalescing
+        private readonly int _writeBufferSize;
         private readonly AuxTransferChannel _owner;
         private readonly long _expectedTotalBytes;
         private readonly byte[] _lenBuf = new byte[4];
@@ -1228,6 +1231,7 @@ public sealed partial class AuxTransferChannel
         {
             _owner = owner;
             _expectedTotalBytes = expectedTotalBytes;
+            _writeBufferSize = Math.Clamp(owner.EffectiveIoBufferSizeBytes, 65536, 1048576);
         }
 
         private void FlushWriteBuffer()
@@ -1289,17 +1293,17 @@ public sealed partial class AuxTransferChannel
                     ReadOnlySpan<byte> slice = data.Slice(offset, toWrite);
                     if (_writeBuf == null)
                     {
-                        _writeBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(WriteBufferSize);
+                        _writeBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(_writeBufferSize);
                         _writeBufFileOffset = _meta.Offset + _writtenInSeg;
                         _writeBufLen = 0;
                     }
 
-                    if (_writeBufLen + slice.Length > WriteBufferSize)
+                    if (_writeBufLen + slice.Length > _writeBufferSize)
                     {
                         FlushWriteBuffer();
                     }
 
-                    if (slice.Length >= WriteBufferSize)
+                    if (slice.Length >= _writeBufferSize)
                     {
                         _fileState.WriteAt(_writeBufFileOffset, slice);
                         _writeBufFileOffset += slice.Length;

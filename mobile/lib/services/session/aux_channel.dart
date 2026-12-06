@@ -430,7 +430,9 @@ class _IncomingDirectFileState {
     required this.finalPath,
     required this.fileSize,
     required this.segCount,
-  }) : partPath = '$finalPath.osmium.part' {
+    int writeBufCap = 262144,
+  }) : partPath = '$finalPath.osmium.part',
+       _writeBufCap = writeBufCap.clamp(65536, 1048576) {
     final parent = File(finalPath).parent;
     if (!parent.existsSync()) {
       parent.createSync(recursive: true);
@@ -451,7 +453,7 @@ class _IncomingDirectFileState {
   int completedSegments = 0;
   bool finalized = false;
 
-  static const int _writeBufCap = 262144; // 256 KB sequential write coalescing
+  final int _writeBufCap;
   Uint8List? _writeBuf;
   int _writeBufLen = 0;
   int _writeBufStartOffset = -1;
@@ -545,6 +547,7 @@ class _IncomingDirectGroup {
     required this.totalFiles,
     required this.totalBytes,
     required this.baseDownloadDir,
+    this.writeBufCap = 262144,
   }) : _lastReportMs = DateTime.now().millisecondsSinceEpoch,
        _speedWindowStartMs = DateTime.now().millisecondsSinceEpoch;
 
@@ -554,6 +557,7 @@ class _IncomingDirectGroup {
   final int totalFiles;
   final int totalBytes;
   final String baseDownloadDir;
+  final int writeBufCap;
 
   final Map<String, _IncomingDirectFileState> files = {};
   final List<String> completedPaths = [];
@@ -581,6 +585,7 @@ class _IncomingDirectGroup {
         finalPath: finalPath,
         fileSize: fileSize,
         segCount: math.max(1, segCount),
+        writeBufCap: writeBufCap,
       );
     });
   }
@@ -868,6 +873,32 @@ class AuxTransferChannel {
   final int _maxBurst;
   int _peerMaxChunkSize = _chunkSize;
   bool _standaloneFullSpeed = false;
+  int _writeBufferBytes = 262144;
+  int _windowScaleMode = 0; // 0=Balanced (1x), 1=Conservative (0.5x), 2=High (2x)
+  int _multiThreadMinBytesOverride = 0; // 0=Auto (2MB)
+
+  void configureTransferTuning({
+    int bufferSizeKb = 256,
+    int windowScaleMode = 0,
+    int multiThreadMinMb = 0,
+  }) {
+    _writeBufferBytes = (bufferSizeKb.clamp(64, 1024)) * 1024;
+    _windowScaleMode = windowScaleMode.clamp(0, 2);
+    _multiThreadMinBytesOverride = multiThreadMinMb <= 0
+        ? 0
+        : (multiThreadMinMb.clamp(1, 32) * 1024 * 1024);
+  }
+
+  int get _effectiveMultiThreadMinBytes =>
+      _multiThreadMinBytesOverride > 0
+          ? _multiThreadMinBytesOverride
+          : _multiThreadMinBytes;
+
+  double get _windowMultiplier => switch (_windowScaleMode) {
+    1 => 0.5,
+    2 => 2.0,
+    _ => 1.0,
+  };
 
   Uint8List? _pendingFeatureConfigPacket;
   int _pendingFeatureConfigSeq = 0;
@@ -888,26 +919,26 @@ class AuxTransferChannel {
 
   int _effectiveWindowSize(int chunkSize, int activeLanes) {
     final lanes = math.max(1, activeLanes);
-    if (chunkSize >= 8192) {
-      return _standaloneFullSpeed
-          ? (192 ~/ lanes).clamp(16, 128)
-          : (64 ~/ lanes).clamp(12, 48);
-    }
-    return _standaloneFullSpeed
-        ? (768 ~/ lanes).clamp(64, 384)
-        : (192 ~/ lanes).clamp(32, 128);
+    final base = chunkSize >= 8192
+        ? (_standaloneFullSpeed
+              ? (192 ~/ lanes).clamp(16, 128)
+              : (64 ~/ lanes).clamp(12, 48))
+        : (_standaloneFullSpeed
+              ? (768 ~/ lanes).clamp(64, 384)
+              : (192 ~/ lanes).clamp(32, 128));
+    return (base * _windowMultiplier).round().clamp(8, _maxReceiveWindowSize);
   }
 
   int _effectiveMaxBurst(int chunkSize, int activeLanes) {
     final lanes = math.max(1, activeLanes);
-    if (chunkSize >= 8192) {
-      return _standaloneFullSpeed
-          ? (24 ~/ lanes).clamp(4, 16)
-          : (12 ~/ lanes).clamp(3, 8);
-    }
-    return _standaloneFullSpeed
-        ? ((_reliableUnderlyingTransport ? 64 : 80) ~/ lanes).clamp(8, 32)
-        : (_maxBurst ~/ lanes).clamp(8, _maxBurst);
+    final base = chunkSize >= 8192
+        ? (_standaloneFullSpeed
+              ? (24 ~/ lanes).clamp(4, 16)
+              : (12 ~/ lanes).clamp(3, 8))
+        : (_standaloneFullSpeed
+              ? ((_reliableUnderlyingTransport ? 64 : 80) ~/ lanes).clamp(8, 32)
+              : (_maxBurst ~/ lanes).clamp(8, _maxBurst));
+    return (base * _windowMultiplier).round().clamp(3, 96);
   }
 
   bool get hasActiveTransfers => _outgoing.isNotEmpty || _incoming.isNotEmpty;
@@ -1310,8 +1341,9 @@ class AuxTransferChannel {
     void enqueueFile(String fullPath, String relPath, int fileSize) {
       totalFiles++;
       totalBytes += fileSize;
-      if (fileSize >= _multiThreadMinBytes * 2 && workers > 1) {
-        final segCount = (fileSize ~/ _multiThreadMinBytes).clamp(1, workers);
+      final splitMin = _effectiveMultiThreadMinBytes;
+      if (fileSize >= splitMin * 2 && workers > 1) {
+        final segCount = (fileSize ~/ splitMin).clamp(1, workers);
         final baseSeg = fileSize ~/ segCount;
         var off = 0;
         for (var si = 0; si < segCount; si++) {
@@ -1999,6 +2031,7 @@ class AuxTransferChannel {
             totalFiles: parsed.groupTotalFiles,
             totalBytes: parsed.groupTotalBytes,
             baseDownloadDir: resolvedBaseDir,
+            writeBufCap: _writeBufferBytes,
           ),
         );
         inc.directGroup = group;

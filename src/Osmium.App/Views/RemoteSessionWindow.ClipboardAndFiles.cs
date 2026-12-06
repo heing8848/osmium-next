@@ -134,6 +134,30 @@ public sealed partial class RemoteSessionWindow : Window
             log: App.Engine.Logging,
             reliableUnderlyingTransport: _launchArgs.TransportRoute == 4 || _launchArgs.KcpEnabled);
 
+        var ftSettings = App.Engine.SettingsService.Settings;
+        channel.ConfigureTransferTuning(
+            threadsOverride: ftSettings.FileTransferThreads,
+            bufferSizeKb: ftSettings.FileTransferBufferSizeKb,
+            windowScaleMode: ftSettings.FileTransferWindowScale,
+            multiThreadMinMb: ftSettings.FileTransferMultiThreadMinMb);
+        var desiredProfile = ftSettings.FileTransferBandwidthProfileMode switch
+        {
+            1 => FileTransferBandwidthProfile.StandaloneFullSpeed,
+            2 => FileTransferBandwidthProfile.YieldForRemoteControl,
+            _ => _launchArgs.FileTransferOnly
+                ? FileTransferBandwidthProfile.StandaloneFullSpeed
+                : FileTransferBandwidthProfile.YieldForRemoteControl
+        };
+        channel.SetBandwidthProfile(desiredProfile, notifyPeer: false);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            string maxLabel = ftSettings.FileTransferMaxSizeMb > 0
+                ? $"单次上限 {ftSettings.FileTransferMaxSizeMb} MB"
+                : "无大小上限";
+            FileTransferHeaderSubtitle.Text =
+                $"{channel.RecommendedThreadCount} 线程并发 · {maxLabel} · 支持文件夹与拖放";
+        });
+
         channel.ValidateIncomingTransfer = (type, totalBytes) =>
         {
             if (type == AuxTransferType.DesktopWallpaper)

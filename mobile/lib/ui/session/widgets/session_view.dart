@@ -79,11 +79,9 @@ class SessionView extends StatefulWidget {
 
 class _SessionViewState extends State<SessionView>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
-  static bool _savedRailFolded = false;
-
   late final AnimationController _videoReveal;
   final ValueNotifier<double> _keyboardBar = ValueNotifier(0);
-  bool _railFolded = _savedRailFolded;
+  bool _railFolded = false;
   bool _editingGameOverlay = false;
   int _activeTransferCount = 0;
 
@@ -95,17 +93,18 @@ class _SessionViewState extends State<SessionView>
   bool _autoUnlockAttempted = false;
   bool _sendingCredential = false;
 
-  // The last host focus the IME came up for, and whether the IME is up only
-  // because of it (so focus leaving may take it down again).
+  // Touch Mode smartphone-style auto-keyboard state:
+  // Only applies in ControlMode.directTouch (never hijacks precisionMouse).
   int? _raisedForSerial;
   bool _imeRaisedByFocus = false;
-  // Focus hopping between two fields passes through nothing for a poll or
-  // two; the IME waits that out instead of flickering.
+  int _lastDirectTouchTapMs = 0;
   Timer? _lowerTimer;
+  Timer? _tapFallbackTimer;
 
   @override
   void initState() {
     super.initState();
+    _railFolded = widget.settings.edgeRailFolded;
     WidgetsBinding.instance.addObserver(this);
     _videoReveal = AnimationController(
       vsync: this,
@@ -117,6 +116,7 @@ class _SessionViewState extends State<SessionView>
     widget.signals.textFocus.addListener(_onTextFocus);
     widget.signals.hostStatus.addListener(_onAuthPromptSignalChanged);
     widget.signals.appContext.addListener(_onAuthPromptSignalChanged);
+    widget.signals.appContext.addListener(_onAppContextCaretChanged);
     widget.signals.directTransfers.addListener(_onDirectTransfersChanged);
     _activeTransferCount = widget.controller.activeDirectTransferCount;
     _onFirstFrame();
@@ -448,7 +448,14 @@ class _SessionViewState extends State<SessionView>
             widget.filePanelOpen && !oldWidget.filePanelOpen) &&
         _railFolded) {
       _railFolded = false;
-      _savedRailFolded = false;
+      if (widget.settings.edgeRailFolded) {
+        widget.onSettingsChanged(
+          widget.settings.copyWith(edgeRailFolded: false),
+        );
+      }
+    }
+    if (widget.settings.edgeRailFolded != oldWidget.settings.edgeRailFolded) {
+      _railFolded = widget.settings.edgeRailFolded;
     }
   }
 
@@ -460,8 +467,10 @@ class _SessionViewState extends State<SessionView>
     widget.signals.textFocus.removeListener(_onTextFocus);
     widget.signals.hostStatus.removeListener(_onAuthPromptSignalChanged);
     widget.signals.appContext.removeListener(_onAuthPromptSignalChanged);
+    widget.signals.appContext.removeListener(_onAppContextCaretChanged);
     widget.signals.directTransfers.removeListener(_onDirectTransfersChanged);
     _lowerTimer?.cancel();
+    _tapFallbackTimer?.cancel();
     _videoReveal.dispose();
     _keyboardBar.dispose();
     super.dispose();
@@ -477,8 +486,10 @@ class _SessionViewState extends State<SessionView>
     if (_railFolded == folded) return;
     setState(() {
       _railFolded = folded;
-      _savedRailFolded = folded;
     });
+    if (widget.settings.edgeRailFolded != folded) {
+      widget.onSettingsChanged(widget.settings.copyWith(edgeRailFolded: folded));
+    }
   }
 
   void _onFirstFrame() {
@@ -491,27 +502,107 @@ class _SessionViewState extends State<SessionView>
     }
   }
 
-  /// A text field taking focus on the host brings up the phone IME; focus
-  /// leaving takes it down again, unless the user has since taken over.
+  bool get _touchAutoImeEnabled =>
+      widget.settings.autoShowIme &&
+      widget.settings.controlMode == ControlMode.directTouch &&
+      !widget.signals.hostStatus.value.smartFullscreenEngaged;
+
+  void _onDirectTouchTap(Offset norm) {
+    if (!mounted || !_touchAutoImeEnabled) return;
+    if (widget.panelOpen ||
+        widget.signals.phase.value != SessionPhase.streaming) {
+      return;
+    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    _lastDirectTouchTapMs = nowMs;
+    _tapFallbackTimer?.cancel();
+
+    final wasKeyboardOpen = widget.keyboardMode == KeyboardOverlayMode.systemIme;
+    _tapFallbackTimer = Timer(const Duration(milliseconds: 260), () {
+      if (!mounted || !_touchAutoImeEnabled) return;
+      if (widget.panelOpen ||
+          widget.signals.phase.value != SessionPhase.streaming) {
+        return;
+      }
+      final focus = widget.signals.textFocus.value;
+      final isEditable =
+          focus.active || widget.signals.appContext.value.caretActive;
+      if (wasKeyboardOpen &&
+          widget.keyboardMode == KeyboardOverlayMode.systemIme &&
+          !isEditable) {
+        _lowerTimer?.cancel();
+        _imeRaisedByFocus = false;
+        _raisedForSerial = null;
+        widget.onKeyboardModeChanged(KeyboardOverlayMode.none);
+      } else if (!wasKeyboardOpen &&
+          widget.keyboardMode == KeyboardOverlayMode.none &&
+          isEditable) {
+        _raisedForSerial = focus.serial;
+        _imeRaisedByFocus = true;
+        widget.onKeyboardModeChanged(KeyboardOverlayMode.systemIme);
+      }
+    });
+  }
+
+  void _onAppContextCaretChanged() {
+    if (!mounted || !_touchAutoImeEnabled) return;
+    if (widget.panelOpen ||
+        widget.signals.phase.value != SessionPhase.streaming) {
+      return;
+    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final recentTap = (nowMs - _lastDirectTouchTapMs) <= 650;
+    if (!recentTap) return;
+    final caretActive = widget.signals.appContext.value.caretActive;
+    if (caretActive && widget.keyboardMode == KeyboardOverlayMode.none) {
+      _tapFallbackTimer?.cancel();
+      _lowerTimer?.cancel();
+      _imeRaisedByFocus = true;
+      widget.onKeyboardModeChanged(KeyboardOverlayMode.systemIme);
+    }
+  }
+
+  /// Smartphone-style auto-keyboard in Touch Mode:
+  /// - Tapping an editable text input immediately raises the soft keyboard
+  ///   (including re-tapping an already-focused input box).
+  /// - Tapping outside an editable field immediately lowers the keyboard and
+  ///   restores the full-screen viewport.
+  /// - In Mouse Mode (`precisionMouse`), keyboard open/close stays fully manual.
   void _onTextFocus() {
-    if (!mounted || !widget.settings.autoShowIme) return;
+    if (!mounted || !_touchAutoImeEnabled) return;
     final focus = widget.signals.textFocus.value;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final recentTap = (nowMs - _lastDirectTouchTapMs) <= 650;
+
     if (focus.active) {
       _lowerTimer?.cancel();
-      if (focus.serial == _raisedForSerial) return;
+      final serialChanged = focus.serial != _raisedForSerial;
+      if (!serialChanged && !recentTap) return;
       _raisedForSerial = focus.serial;
       if (widget.keyboardMode != KeyboardOverlayMode.none ||
           widget.panelOpen ||
           widget.signals.phase.value != SessionPhase.streaming) {
+        if (widget.keyboardMode == KeyboardOverlayMode.systemIme) {
+          _tapFallbackTimer?.cancel();
+        }
         return;
       }
+      _tapFallbackTimer?.cancel();
       _imeRaisedByFocus = true;
       widget.onKeyboardModeChanged(KeyboardOverlayMode.systemIme);
+    } else if (recentTap &&
+        widget.keyboardMode == KeyboardOverlayMode.systemIme) {
+      _tapFallbackTimer?.cancel();
+      _lowerTimer?.cancel();
+      _imeRaisedByFocus = false;
+      _raisedForSerial = null;
+      widget.onKeyboardModeChanged(KeyboardOverlayMode.none);
     } else if (_imeRaisedByFocus) {
       _lowerTimer?.cancel();
-      _lowerTimer = Timer(const Duration(milliseconds: 400), () {
+      _lowerTimer = Timer(const Duration(milliseconds: 240), () {
         if (!mounted || !_imeRaisedByFocus) return;
         _imeRaisedByFocus = false;
+        _raisedForSerial = null;
         if (widget.keyboardMode == KeyboardOverlayMode.systemIme) {
           widget.onKeyboardModeChanged(KeyboardOverlayMode.none);
         }
@@ -521,7 +612,11 @@ class _SessionViewState extends State<SessionView>
 
   void _setKeyboardMode(KeyboardOverlayMode mode) {
     _lowerTimer?.cancel();
+    _tapFallbackTimer?.cancel();
     _imeRaisedByFocus = false;
+    if (mode == KeyboardOverlayMode.none) {
+      _raisedForSerial = null;
+    }
     if (mode != KeyboardOverlayMode.none && widget.panelOpen) {
       widget.onClosePanel();
     }
@@ -594,14 +689,22 @@ class _SessionViewState extends State<SessionView>
                     settings.copyWith(controlMode: ControlMode.precisionMouse),
                   ),
                   sensitivity: settings.cursorSensitivity,
+                  scrollSensitivity: settings.scrollSensitivity,
+                  reverseScrollDirection: settings.reverseScrollDirection,
                   magnifierEnabled: settings.precisionMagnifierEnabled,
                   pinchZoomEnabled: settings.pinchZoomEnabled,
                   enableHaptics: settings.enableHaptics,
                   onUserInteraction: () {},
+                  onDirectTouchTap: _onDirectTouchTap,
                   keyboardBar: _keyboardBar,
                   keyboardOpen: widget.keyboardMode != KeyboardOverlayMode.none,
                   showBottomDock: useEdgeRail,
                   showPrecisionMousePad: settings.showPrecisionMousePad,
+                  mousePadCollapsed: settings.mousePadCollapsed,
+                  onMousePadCollapsedChanged: (collapsed) =>
+                      widget.onSettingsChanged(
+                        settings.copyWith(mousePadCollapsed: collapsed),
+                      ),
                   mousePadAlignment: Alignment(
                     settings.mousePadAlignX,
                     settings.mousePadAlignY,
@@ -641,6 +744,10 @@ class _SessionViewState extends State<SessionView>
           // Draggable OSD telemetry capsule, avoiding the docked rail
           _DraggableOsd(
             keyboardBar: _keyboardBar,
+            initialAlignment: Alignment(settings.osdAlignX, settings.osdAlignY),
+            onAlignmentChanged: (align) => widget.onSettingsChanged(
+              settings.copyWith(osdAlignX: align.x, osdAlignY: align.y),
+            ),
             rightInset: railRightInset,
             // Clear the docked bottom rail (portrait) and precision mouse dock.
             bottomInset:
@@ -850,6 +957,8 @@ class _SessionViewState extends State<SessionView>
 class _DraggableOsd extends StatefulWidget {
   const _DraggableOsd({
     required this.keyboardBar,
+    required this.initialAlignment,
+    required this.onAlignmentChanged,
     required this.rightInset,
     required this.bottomInset,
     required this.onTap,
@@ -858,6 +967,8 @@ class _DraggableOsd extends StatefulWidget {
 
   /// Visible height of the keyboard bar above the system IME.
   final ValueListenable<double> keyboardBar;
+  final Alignment initialAlignment;
+  final ValueChanged<Alignment> onAlignmentChanged;
   final double rightInset;
   final double bottomInset;
   final VoidCallback onTap;
@@ -868,9 +979,22 @@ class _DraggableOsd extends StatefulWidget {
 }
 
 class _DraggableOsdState extends State<_DraggableOsd> {
-  // Shared across sessions, like the orb's resting spot.
-  static Alignment _alignment = Alignment.bottomRight;
+  late Alignment _alignment;
   final GlobalKey _capsuleKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _alignment = widget.initialAlignment;
+  }
+
+  @override
+  void didUpdateWidget(covariant _DraggableOsd oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialAlignment != oldWidget.initialAlignment) {
+      _alignment = widget.initialAlignment;
+    }
+  }
 
   void _drag(DragUpdateDetails d, BoxConstraints area, double covered) {
     final box = _capsuleKey.currentContext?.findRenderObject() as RenderBox?;
@@ -917,6 +1041,7 @@ class _DraggableOsdState extends State<_DraggableOsd> {
                   behavior: HitTestBehavior.opaque,
                   onTap: widget.onTap,
                   onPanUpdate: (d) => _drag(d, area, covered),
+                  onPanEnd: (_) => widget.onAlignmentChanged(_alignment),
                   child: capsule,
                 ),
               ),

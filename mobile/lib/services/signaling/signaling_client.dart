@@ -190,6 +190,50 @@ class QuickLaunchStartResponseEvent {
   final int pid;
 }
 
+class QuickLaunchBrowseEntry {
+  const QuickLaunchBrowseEntry({
+    required this.name,
+    required this.path,
+    this.isDrive = false,
+  });
+
+  final String name;
+  final String path;
+  final bool isDrive;
+
+  factory QuickLaunchBrowseEntry.fromJson(Map<String, dynamic> json) {
+    return QuickLaunchBrowseEntry(
+      name: (json['name'] ?? '').toString(),
+      path: (json['path'] ?? '').toString(),
+      isDrive: json['isDrive'] == true,
+    );
+  }
+}
+
+class QuickLaunchBrowseResponseEvent {
+  const QuickLaunchBrowseResponseEvent({
+    required this.requestId,
+    required this.hostDeviceId,
+    required this.ok,
+    required this.code,
+    required this.reason,
+    this.currentPath = '',
+    this.parentPath = '',
+    this.directories = const [],
+    this.executables = const [],
+  });
+
+  final String requestId;
+  final String hostDeviceId;
+  final bool ok;
+  final int code;
+  final String reason;
+  final String currentPath;
+  final String parentPath;
+  final List<QuickLaunchBrowseEntry> directories;
+  final List<QuickLaunchBrowseEntry> executables;
+}
+
 class QuickLaunchValidateResponseEvent {
   const QuickLaunchValidateResponseEvent({
     required this.requestId,
@@ -198,6 +242,10 @@ class QuickLaunchValidateResponseEvent {
     required this.reason,
     this.iconData = '',
     this.suggestedName = '',
+    this.resolvedExePath = '',
+    this.directoryPath = '',
+    this.needsExeSelection = false,
+    this.candidates = const [],
   });
 
   final String requestId;
@@ -206,6 +254,10 @@ class QuickLaunchValidateResponseEvent {
   final String reason;
   final String iconData;
   final String suggestedName;
+  final String resolvedExePath;
+  final String directoryPath;
+  final bool needsExeSelection;
+  final List<QuickLaunchBrowseEntry> candidates;
 }
 
 class IncomingQuickLaunchValidateReqEvent {
@@ -1347,6 +1399,8 @@ class SignalingClient {
   final _quickLaunchSyncCtrl = StreamController<void>.broadcast();
   final _quickLaunchStartResCtrl =
       StreamController<QuickLaunchStartResponseEvent>.broadcast();
+  final _quickLaunchBrowseResCtrl =
+      StreamController<QuickLaunchBrowseResponseEvent>.broadcast();
   final _quickLaunchValidateResCtrl =
       StreamController<QuickLaunchValidateResponseEvent>.broadcast();
   final _incomingValidateReqCtrl =
@@ -1380,6 +1434,8 @@ class SignalingClient {
   Stream<void> get quickLaunchSyncStream => _quickLaunchSyncCtrl.stream;
   Stream<QuickLaunchStartResponseEvent> get quickLaunchStartResponseStream =>
       _quickLaunchStartResCtrl.stream;
+  Stream<QuickLaunchBrowseResponseEvent> get quickLaunchBrowseResponseStream =>
+      _quickLaunchBrowseResCtrl.stream;
   Stream<QuickLaunchValidateResponseEvent>
       get quickLaunchValidateResponseStream =>
           _quickLaunchValidateResCtrl.stream;
@@ -2236,7 +2292,37 @@ class SignalingClient {
         );
         break;
 
+      case 'quick_launch_browse_res':
+        List<QuickLaunchBrowseEntry> parseEntries(dynamic raw) {
+          if (raw is! List) return const [];
+          return raw
+              .whereType<Map<String, dynamic>>()
+              .map(QuickLaunchBrowseEntry.fromJson)
+              .toList(growable: false);
+        }
+        _quickLaunchBrowseResCtrl.add(
+          QuickLaunchBrowseResponseEvent(
+            requestId: (root['requestId'] ?? '').toString(),
+            hostDeviceId: (root['hostDeviceId'] ?? '').toString(),
+            ok: root['ok'] == true,
+            code: (root['code'] as num?)?.toInt() ?? 0,
+            reason: (root['reason'] ?? '').toString(),
+            currentPath: (root['currentPath'] ?? '').toString(),
+            parentPath: (root['parentPath'] ?? '').toString(),
+            directories: parseEntries(root['directories']),
+            executables: parseEntries(root['executables']),
+          ),
+        );
+        break;
+
       case 'quick_launch_validate_res':
+        final rawCandidates = root['candidates'];
+        final candidates = rawCandidates is List
+            ? rawCandidates
+                  .whereType<Map<String, dynamic>>()
+                  .map(QuickLaunchBrowseEntry.fromJson)
+                  .toList(growable: false)
+            : const <QuickLaunchBrowseEntry>[];
         _quickLaunchValidateResCtrl.add(
           QuickLaunchValidateResponseEvent(
             requestId: (root['requestId'] ?? '').toString(),
@@ -2245,6 +2331,10 @@ class SignalingClient {
             reason: (root['reason'] ?? '').toString(),
             iconData: (root['iconData'] ?? '').toString(),
             suggestedName: (root['suggestedName'] ?? '').toString(),
+            resolvedExePath: (root['resolvedExePath'] ?? '').toString(),
+            directoryPath: (root['directoryPath'] ?? '').toString(),
+            needsExeSelection: root['needsExeSelection'] == true,
+            candidates: candidates,
           ),
         );
         break;
@@ -2752,6 +2842,20 @@ class SignalingClient {
     });
   }
 
+  bool sendQuickLaunchBrowseRequest({
+    required String requestId,
+    required String targetDeviceId,
+    required String path,
+  }) {
+    if (!_registered) return false;
+    return sendJson({
+      'type': 'quick_launch_browse_req',
+      'requestId': requestId,
+      'targetDeviceId': DeviceIdentity.normalizeDeviceId(targetDeviceId),
+      'path': path,
+    });
+  }
+
   bool sendQuickLaunchValidateRequest({
     required String requestId,
     required String targetDeviceId,
@@ -2833,6 +2937,7 @@ class SignalingClient {
     _unreachableCtrl.close();
     _quickLaunchSyncCtrl.close();
     _quickLaunchStartResCtrl.close();
+    _quickLaunchBrowseResCtrl.close();
     _quickLaunchValidateResCtrl.close();
     _incomingValidateReqCtrl.close();
     _incomingConnectCtrl.close();

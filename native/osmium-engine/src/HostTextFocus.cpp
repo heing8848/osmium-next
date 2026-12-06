@@ -107,35 +107,117 @@ namespace osmium
             return readOnly;
         }
 
-        bool TakesText(IUIAutomationElement* el)
+        bool IsExplicitlyNonEditableControl(CONTROLTYPEID type)
         {
-            CONTROLTYPEID type = 0;
-            if (FAILED(el->get_CurrentControlType(&type))) return false;
-            if (type != UIA_EditControlTypeId && type != UIA_DocumentControlTypeId &&
-                type != UIA_ComboBoxControlTypeId)
+            switch (type)
             {
+            case UIA_ButtonControlTypeId:
+            case UIA_CheckBoxControlTypeId:
+            case UIA_RadioButtonControlTypeId:
+            case UIA_HyperlinkControlTypeId:
+            case UIA_ImageControlTypeId:
+            case UIA_MenuControlTypeId:
+            case UIA_MenuBarControlTypeId:
+            case UIA_MenuItemControlTypeId:
+            case UIA_ScrollBarControlTypeId:
+            case UIA_SliderControlTypeId:
+            case UIA_TabControlTypeId:
+            case UIA_TabItemControlTypeId:
+            case UIA_TitleBarControlTypeId:
+            case UIA_ToolBarControlTypeId:
+            case UIA_ToolTipControlTypeId:
+            case UIA_ThumbControlTypeId:
+            case UIA_StatusBarControlTypeId:
+            case UIA_HeaderControlTypeId:
+            case UIA_HeaderItemControlTypeId:
+            case UIA_ListItemControlTypeId:
+            case UIA_TreeItemControlTypeId:
+            case UIA_TextControlTypeId:
+                return true;
+            default:
                 return false;
             }
-            BOOL enabled = TRUE;
-            if (SUCCEEDED(el->get_CurrentIsEnabled(&enabled)) && !enabled) return false;
+        }
 
+        bool IsIbeamCursorActive()
+        {
+            static const HCURSOR kIbeam = LoadCursorW(nullptr, IDC_IBEAM);
+            if (!kIbeam) return false;
+            CURSORINFO ci{};
+            ci.cbSize = sizeof(ci);
+            if (!GetCursorInfo(&ci)) return false;
+            return (ci.flags & CURSOR_SHOWING) != 0 && ci.hCursor == kIbeam;
+        }
+
+        bool HasActiveTextCaret(IUIAutomationElement* el)
+        {
+            IUIAutomationTextPattern2* text2 = nullptr;
+            if (FAILED(el->GetCurrentPatternAs(UIA_TextPattern2Id, IID_PPV_ARGS(&text2))) || !text2) return false;
+            BOOL caretActive = FALSE;
+            IUIAutomationTextRange* range = nullptr;
+            HRESULT hr = text2->GetCaretRange(&caretActive, &range);
+            if (range) range->Release();
+            text2->Release();
+            return SUCCEEDED(hr) && caretActive != FALSE;
+        }
+
+        bool HasTextEditPattern(IUIAutomationElement* el)
+        {
+            IUIAutomationTextEditPattern* editPat = nullptr;
+            if (SUCCEEDED(el->GetCurrentPatternAs(UIA_TextEditPatternId, IID_PPV_ARGS(&editPat))) && editPat)
+            {
+                editPat->Release();
+                return true;
+            }
+            return false;
+        }
+
+        // Returns: 1 = definitely editable, 0 = definitely NOT editable, -1 = ambiguous container
+        // (e.g. Chromium/Electron/WeChat/QQ Pane/Custom/Group/Document without explicit read-only).
+        int ClassifyUiaEditable(IUIAutomationElement* el)
+        {
+            BOOL enabled = TRUE;
+            if (SUCCEEDED(el->get_CurrentIsEnabled(&enabled)) && !enabled) return 0;
+
+            CONTROLTYPEID type = 0;
+            if (FAILED(el->get_CurrentControlType(&type))) return -1;
+            if (IsExplicitlyNonEditableControl(type)) return 0;
+
+            // 1. ValuePattern works on Edit, ComboBox, AND custom/ARIA role="textbox" controls.
             IUIAutomationValuePattern* value = nullptr;
             if (SUCCEEDED(el->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&value))) && value)
             {
                 BOOL readOnly = TRUE;
                 HRESULT hr = value->get_CurrentIsReadOnly(&readOnly);
                 value->Release();
-                if (SUCCEEDED(hr)) return !readOnly;
+                if (SUCCEEDED(hr)) return readOnly ? 0 : 1;
             }
-            // A drop-down without a value pattern only picks from a list.
-            if (type == UIA_ComboBoxControlTypeId) return false;
+
+            // A drop-down without a writable value pattern only selects from a list.
+            if (type == UIA_ComboBoxControlTypeId) return 0;
+
+            // 2. TextReadOnly via TextPattern2/TextPattern.
             const int readOnly = TextReadOnly(el);
-            if (readOnly >= 0) return readOnly == 0;
-            return type == UIA_EditControlTypeId;
+            if (readOnly == 1) return 0;
+            if (readOnly == 0) return 1;
+
+            // 3. Explicit Edit control or TextEditPattern / active UIA TextPattern2 caret.
+            if (type == UIA_EditControlTypeId) return 1;
+            if (HasTextEditPattern(el) || HasActiveTextCaret(el)) return 1;
+
+            // 4. Generic host containers (Electron/Chromium/WeChat/QQ/Qt/WinUI canvases) are ambiguous
+            //    and should fall through to Win32 caret / post-click I-beam checks.
+            if (type == UIA_DocumentControlTypeId || type == UIA_PaneControlTypeId ||
+                type == UIA_CustomControlTypeId || type == UIA_GroupControlTypeId ||
+                type == UIA_WindowControlTypeId || type == UIA_DataItemControlTypeId)
+            {
+                return -1;
+            }
+            return 0;
         }
 
         // The classic Win32 caret of the foreground thread, for windows UI
-        // Automation can't see (an elevated app, say).
+        // Automation can't see (elevated apps, Chromium/Electron/Qt/WeChat/custom controls).
         bool Win32Caret(RECT& out, bool& hasRect, HWND& focus)
         {
             hasRect = false;
@@ -145,19 +227,24 @@ namespace osmium
             GUITHREADINFO gti{};
             gti.cbSize = sizeof(gti);
             if (!GetGUIThreadInfo(GetWindowThreadProcessId(fg, nullptr), &gti)) return false;
-            focus = gti.hwndFocus;
-            if (!gti.hwndCaret) return false;
-            // Caret coordinates are physical only for per-monitor aware windows.
-            const DPI_AWARENESS awareness =
-                GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(gti.hwndCaret));
-            if (awareness == DPI_AWARENESS_PER_MONITOR_AWARE)
+            focus = gti.hwndFocus ? gti.hwndFocus : gti.hwndActive;
+            const bool hasCaretWindow = (gti.hwndCaret != nullptr);
+            const bool hasCaretRect = (gti.rcCaret.bottom > gti.rcCaret.top);
+            if (!hasCaretWindow && (gti.flags & GUI_CARETBLINKING) == 0) return false;
+            if (hasCaretWindow && hasCaretRect)
             {
-                POINT tl{gti.rcCaret.left, gti.rcCaret.top};
-                POINT br{gti.rcCaret.right, gti.rcCaret.bottom};
-                if (ClientToScreen(gti.hwndCaret, &tl) && ClientToScreen(gti.hwndCaret, &br) && br.y > tl.y)
+                // Caret coordinates are physical only for per-monitor aware windows.
+                const DPI_AWARENESS awareness =
+                    GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(gti.hwndCaret));
+                if (awareness == DPI_AWARENESS_PER_MONITOR_AWARE)
                 {
-                    out = RECT{tl.x, tl.y, std::max(br.x, tl.x + 1), br.y};
-                    hasRect = true;
+                    POINT tl{gti.rcCaret.left, gti.rcCaret.top};
+                    POINT br{gti.rcCaret.right, gti.rcCaret.bottom};
+                    if (ClientToScreen(gti.hwndCaret, &tl) && ClientToScreen(gti.hwndCaret, &br) && br.y > tl.y)
+                    {
+                        out = RECT{tl.x, tl.y, std::max(br.x, tl.x + 1), br.y};
+                        hasRect = true;
+                    }
                 }
             }
             return true;
@@ -207,6 +294,18 @@ namespace osmium
         m_DisplayRect = rect;
     }
 
+    void HostTextFocus::NotifyPointerClick()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_Mutex);
+            if (m_Stop) return;
+            // Schedule 2 quick follow-up probes (+35ms and +110ms) so apps finish moving focus.
+            m_PendingClickProbes = 2;
+            m_LastClickMs = NowMillis();
+        }
+        m_Cv.notify_all();
+    }
+
     void HostTextFocus::Run()
     {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -245,34 +344,49 @@ namespace osmium
         State sent{};
         bool haveSent = false;
         uint64_t lastSendMs = 0;
+        bool lastIbeamSticky = false;
+        uint64_t lastHandledClickMs = 0;
 
         for (;;)
         {
             RECT display{};
+            int clickProbes = 0;
+            uint64_t clickMs = 0;
             {
                 std::lock_guard<std::mutex> lock(m_Mutex);
                 if (m_Stop) break;
                 display = m_DisplayRect;
+                clickProbes = m_PendingClickProbes;
+                clickMs = m_LastClickMs;
+                if (m_PendingClickProbes > 0) --m_PendingClickProbes;
             }
+
+            const uint64_t probeNowMs = NowMillis();
+            const bool recentClick = (clickMs > 0 && probeNowMs >= clickMs && (probeNowMs - clickMs) <= 450ULL);
+            const bool isNewClickEvent = (clickMs > 0 && clickMs != lastHandledClickMs);
 
             State next{};
             RECT box{};
             bool hasBox = false;
             bool fieldBox = false;
+            bool elementChanged = false;
 
             IUIAutomationElement* focus = nullptr;
+            int uiaClass = -1;
             if (uia && SUCCEEDED(uia->GetFocusedElement(&focus)) && focus)
             {
                 BOOL same = FALSE;
                 if (!lastFocus || FAILED(uia->CompareElements(focus, lastFocus, &same)) || !same)
                 {
                     ++serial;
+                    elementChanged = true;
                     SafeRelease(lastFocus);
                     lastFocus = focus;
                     lastFocus->AddRef();
                 }
                 lastHwnd = nullptr;
-                next.active = TakesText(focus);
+                uiaClass = ClassifyUiaEditable(focus);
+                next.active = (uiaClass == 1);
                 if (next.active)
                 {
                     hasBox = CaretRect(focus, box);
@@ -290,12 +404,69 @@ namespace osmium
             else
             {
                 SafeRelease(lastFocus);
-                HWND hwnd = nullptr;
-                next.active = Win32Caret(box, hasBox, hwnd);
-                if (hwnd != lastHwnd)
+            }
+
+            // Fallback #1: Win32 GUITHREADINFO caret ALWAYS runs when UIA returned false or ambiguous
+            // (previously unreachable whenever UIA returned a generic Pane/Custom/Document wrapper!).
+            if (!next.active)
+            {
+                HWND caretHwnd = nullptr;
+                RECT caretBox{};
+                bool hasCaretBox = false;
+                if (Win32Caret(caretBox, hasCaretBox, caretHwnd))
+                {
+                    next.active = true;
+                    if (hasCaretBox)
+                    {
+                        box = caretBox;
+                        hasBox = true;
+                        fieldBox = false;
+                    }
+                    if (!lastFocus && caretHwnd != lastHwnd)
+                    {
+                        ++serial;
+                        elementChanged = true;
+                        lastHwnd = caretHwnd;
+                    }
+                }
+                else if (!lastFocus && caretHwnd != lastHwnd)
                 {
                     ++serial;
-                    lastHwnd = hwnd;
+                    elementChanged = true;
+                    lastHwnd = caretHwnd;
+                }
+            }
+
+            // Fallback #2: Post-click I-beam cursor check for Chromium/Electron/WeChat/QQ canvas inputs
+            // whose UIA wrapper is ambiguous (uiaClass == -1) and which draw software carets without Win32 caret.
+            if (!next.active && uiaClass == -1)
+            {
+                const bool ibeam = IsIbeamCursorActive();
+                if ((recentClick && ibeam) || (lastIbeamSticky && !recentClick && ibeam))
+                {
+                    next.active = true;
+                    lastIbeamSticky = true;
+                }
+                else if (recentClick && !ibeam)
+                {
+                    lastIbeamSticky = false;
+                }
+            }
+            else
+            {
+                lastIbeamSticky = false;
+            }
+
+            // On a fresh pointer click, bump serial once even if focus stayed on the exact same
+            // control so the mobile touch client gets an unambiguous fresh tap response
+            // (re-opens keyboard if user re-tapped an already-focused input box, or immediately
+            // dismisses keyboard if the tap landed outside an editable field).
+            if (isNewClickEvent && clickProbes <= 1)
+            {
+                lastHandledClickMs = clickMs;
+                if (!elementChanged)
+                {
+                    ++serial;
                 }
             }
 
@@ -325,8 +496,17 @@ namespace osmium
                 lastSendMs = now;
             }
 
+            const DWORD waitMs = (clickProbes > 0) ? 45 : kPollMs;
             std::unique_lock<std::mutex> lock(m_Mutex);
-            m_Cv.wait_for(lock, std::chrono::milliseconds(kPollMs), [this] { return m_Stop; });
+            m_Cv.wait_for(lock, std::chrono::milliseconds(waitMs), [this]
+            {
+                return m_Stop || m_PendingClickProbes > 0;
+            });
+            // Small settle delay when woken right on click so Windows processes the mouse-up first.
+            if (!m_Stop && m_PendingClickProbes == 2)
+            {
+                m_Cv.wait_for(lock, std::chrono::milliseconds(35), [this] { return m_Stop; });
+            }
         }
 
         SafeRelease(lastFocus);

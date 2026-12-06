@@ -118,6 +118,25 @@
                     </NavigationViewItem.Content>
                 </NavigationViewItem>
 
+                <NavigationViewItem x:Name="NavNotificationsItem" Tag="Notifications">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE7E7;"
+                                  FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                  Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                    </NavigationViewItem.Icon>
+                    <NavigationViewItem.Content>
+                        <TextBlock x:Name="NavNotificationsText"
+                                   Text="跨设备通知"
+                                   FontFamily="{StaticResource AppGlobalFont}"
+                                   TextTrimming="CharacterEllipsis"
+                                   TextWrapping="NoWrap" />
+                    </NavigationViewItem.Content>
+                    <NavigationViewItem.InfoBadge>
+                        <InfoBadge x:Name="NavNotificationsBadge"
+                                   Visibility="Collapsed" />
+                    </NavigationViewItem.InfoBadge>
+                </NavigationViewItem>
+
                 <NavigationViewItem x:Name="NavQuickLaunchItem" Tag="QuickLaunch">
                     <NavigationViewItem.Icon>
                         <PathIcon Foreground="{ThemeResource TextFillColorPrimaryBrush}"
@@ -131,7 +150,7 @@
                     </NavigationViewItem.Content>
                 </NavigationViewItem>
 
-                <NavigationViewItem x:Name="NavGamepadItem" Tag="GamepadMapper">
+                <NavigationViewItem x:Name="NavGamepadItem" Tag="GamepadMapper" Visibility="Collapsed">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xEEB9;"
                                   FontFamily="{StaticResource FluentIconsFont}"

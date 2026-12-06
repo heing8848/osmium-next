@@ -541,7 +541,11 @@ public sealed partial class SettingsPage : Page
         ConfWarningsSwitch.IsOn = s.ShowConfigurationWarnings;
 
         MuteHostSpeakersSwitch.IsOn = s.MuteHostSpeakers;
+        if (EnableVirtualMicSwitch != null) EnableVirtualMicSwitch.IsOn = s.EnableVirtualMic;
+        if (MuteRemoteAudioSwitch != null) MuteRemoteAudioSwitch.IsOn = s.MuteRemoteAudio;
         MuteOnFocusLossSwitch.IsOn = s.MuteOnFocusLoss;
+        if (PreferredMouseModeCombo != null)
+            SelectByTag(PreferredMouseModeCombo, ((int)s.PreferredMouseMode).ToString());
 
         AbsMouseSwitch.IsOn = s.AbsoluteMouseMode;
         AbsTouchSwitch.IsOn = s.AbsoluteTouchMode;
@@ -561,6 +565,20 @@ public sealed partial class SettingsPage : Page
         SelectByTag(FileTransferDirectionCombo, ((int)s.FileTransferDirection).ToString());
         SelectByTag(FileTransferMaxSizeCombo,
             s.FileTransferMaxSizeMb <= 0 ? "0" : Math.Clamp(s.FileTransferMaxSizeMb, 64, 2048).ToString());
+        if (FileTransferThreadsCombo != null)
+            SelectByTag(FileTransferThreadsCombo, Math.Clamp(s.FileTransferThreads, 0, 12).ToString());
+        if (FileTransferProfileCombo != null)
+            SelectByTag(FileTransferProfileCombo, Math.Clamp(s.FileTransferBandwidthProfileMode, 0, 2).ToString());
+        if (FileTransferBufferCombo != null)
+            SelectByTag(FileTransferBufferCombo, Math.Clamp(s.FileTransferBufferSizeKb, 64, 1024).ToString());
+        if (FileTransferWindowCombo != null)
+            SelectByTag(FileTransferWindowCombo, Math.Clamp(s.FileTransferWindowScale, 0, 2).ToString());
+        if (FileTransferSplitMinCombo != null)
+            SelectByTag(FileTransferSplitMinCombo, Math.Clamp(s.FileTransferMultiThreadMinMb, 0, 16).ToString());
+        if (NotificationHistoryLimitCombo != null)
+            SelectByTag(NotificationHistoryLimitCombo, Math.Clamp(s.NotificationHistoryLimit, 50, 500).ToString());
+        if (AutoExtractOtpSwitch != null)
+            AutoExtractOtpSwitch.IsOn = s.AutoExtractOtp;
         if (FileReceiveDirPathText != null)
         {
             FileReceiveDirPathText.Text = s.ResolveFileReceiveDirectory();

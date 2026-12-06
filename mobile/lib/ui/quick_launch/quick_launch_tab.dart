@@ -5,9 +5,11 @@ import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/account_models.dart';
+import '../../core/models/device_identity.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
 import '../../services/session/remote_session_controller.dart';
+import '../../services/signaling/signaling_client.dart';
 import '../../state/app_controller.dart';
 import '../auth/login_page.dart';
 import '../shared/home_widgets.dart';
@@ -30,7 +32,10 @@ class QuickLaunchTab extends ConsumerStatefulWidget {
 
 class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
   final Map<String, GlobalKey> _tileKeys = {};
+  final TextEditingController _searchCtrl = TextEditingController();
   bool _scrolled = false;
+  String _selectedDeviceId = ''; // empty = All devices (unified view)
+  String _searchQuery = '';
 
   bool _launchDialogVisible = false;
   String _launchTitle = '';
@@ -47,10 +52,64 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
 
   @override
   void dispose() {
+    _searchCtrl.dispose();
     _cancelToken?.value = true;
     _cancelToken?.dispose();
     _dockHidden?.value = false;
     super.dispose();
+  }
+
+  Future<void> _openAddQuickAppSheet(AppController app) async {
+    final eligibleHosts = app.accountDevices
+        .where((d) => d.isOnline && d.allowQuickLaunch)
+        .toList(growable: false);
+    if (eligibleHosts.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('暂无已在线且开启「快速启动」的电脑设备，请先在电脑端启用快速启动'),
+        ),
+      );
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _AddRemoteQuickAppSheet(
+        app: app,
+        hosts: eligibleHosts,
+        initialDeviceId: _selectedDeviceId.isNotEmpty
+            ? _selectedDeviceId
+            : eligibleHosts.first.deviceId,
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteApp(AppController app, QuickLaunchAppDto item) async {
+    OsmiumHaptics.selection();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('删除「${item.name}」？'),
+        content: Text('将从多设备快速启动面板移除 ${item.deviceName} 上的此快捷方式（不会影响电脑上的原程序）。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    final res = await app.deleteQuickLaunchApp(item.id);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(res.ok ? '已移除「${item.name}」' : res.message)),
+    );
   }
 
   GlobalKey _tileKey(String id) => _tileKeys.putIfAbsent(id, GlobalKey.new);
@@ -141,7 +200,43 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
     final isDark = theme.brightness == Brightness.dark;
     final topPad = MediaQuery.paddingOf(context).top;
     final headerHeight = topPad + OsmiumTopHeader.barHeight;
-    final apps = app.quickLaunchApps;
+    final allApps = app.quickLaunchApps;
+    // Build unique device filter pills across all configured devices (Device A, Device B, ...)
+    final deviceMap = <String, ({String id, String name, bool online, int count})>{};
+    for (final item in allApps) {
+      final norm = DeviceIdentity.normalizeDeviceId(item.deviceId);
+      final liveDev = app.findAccountDevice(item.deviceId);
+      final existing = deviceMap[norm];
+      deviceMap[norm] = (
+        id: norm,
+        name: liveDev?.displayName ?? item.deviceName,
+        online: liveDev?.isOnline ?? item.deviceOnline,
+        count: (existing?.count ?? 0) + 1,
+      );
+    }
+    final deviceFilters = deviceMap.values.toList(growable: false);
+    if (_selectedDeviceId.isNotEmpty &&
+        !deviceFilters.any((d) => d.id == _selectedDeviceId)) {
+      _selectedDeviceId = '';
+    }
+    final q = _searchQuery.trim().toLowerCase();
+    final apps = allApps.where((item) {
+      if (_selectedDeviceId.isNotEmpty &&
+          DeviceIdentity.normalizeDeviceId(item.deviceId) !=
+              _selectedDeviceId) {
+        return false;
+      }
+      if (q.isNotEmpty) {
+        final devName =
+            (app.findAccountDevice(item.deviceId)?.displayName ??
+                    item.deviceName)
+                .toLowerCase();
+        if (!item.name.toLowerCase().contains(q) && !devName.contains(q)) {
+          return false;
+        }
+      }
+      return true;
+    }).toList(growable: false);
 
     return MiuixScaffold(
       content: (_) {
@@ -178,10 +273,107 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                         parent: BouncingScrollPhysics(),
                       ),
                       slivers: [
+                        if (app.isLoggedIn && allApps.isNotEmpty)
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              16,
+                              headerHeight + 8,
+                              16,
+                              10,
+                            ),
+                            sliver: SliverToBoxAdapter(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  // Multi-device filter bar (All / Device A / Device B ...)
+                                  SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: Row(
+                                      children: [
+                                        _DeviceFilterChip(
+                                          label: '全部设备 (${allApps.length})',
+                                          online: null,
+                                          selected: _selectedDeviceId.isEmpty,
+                                          onTap: () => setState(
+                                            () => _selectedDeviceId = '',
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        for (final df in deviceFilters) ...[
+                                          _DeviceFilterChip(
+                                            label: '${df.name} (${df.count})',
+                                            online: df.online,
+                                            selected:
+                                                _selectedDeviceId == df.id,
+                                            onTap: () => setState(
+                                              () => _selectedDeviceId = df.id,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                  if (allApps.length > 6) ...[
+                                    const SizedBox(height: 10),
+                                    TextField(
+                                      controller: _searchCtrl,
+                                      onChanged: (v) =>
+                                          setState(() => _searchQuery = v),
+                                      style: TextStyle(
+                                        fontFamily: OsmiumTheme.fontFamily,
+                                        fontSize: 13.5,
+                                        color: colors.onSurface,
+                                      ),
+                                      decoration: InputDecoration(
+                                        prefixIcon: Icon(
+                                          Icons.search_rounded,
+                                          size: 18,
+                                          color: colors.onSurface.withValues(
+                                            alpha: 0.5,
+                                          ),
+                                        ),
+                                        suffixIcon: _searchQuery.isNotEmpty
+                                            ? IconButton(
+                                                onPressed: () {
+                                                  _searchCtrl.clear();
+                                                  setState(
+                                                    () => _searchQuery = '',
+                                                  );
+                                                },
+                                                icon: const Icon(
+                                                  Icons.close_rounded,
+                                                  size: 16,
+                                                ),
+                                              )
+                                            : null,
+                                        hintText: '搜索任意设备上的快捷程序…',
+                                        isDense: true,
+                                        filled: true,
+                                        fillColor: isDark
+                                            ? Colors.white.withValues(
+                                                alpha: 0.06,
+                                              )
+                                            : colors.surfaceContainer,
+                                        border: OutlineInputBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                          borderSide: BorderSide.none,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
                         SliverPadding(
                           padding: EdgeInsets.fromLTRB(
                             16,
-                            headerHeight + 10,
+                            (app.isLoggedIn && allApps.isNotEmpty)
+                                ? 4
+                                : headerHeight + 10,
                             16,
                             widget.bottomInset + 24,
                           ),
@@ -189,14 +381,14 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                               ? SliverToBoxAdapter(
                                   child: _EmptyPromptCard(
                                     icon: Icons.apps_rounded,
-                                    title: '登录账号以使用快速启动',
+                                    title: '登录账号以聚合多设备快速启动',
                                     subtitle:
-                                        '登录同一账户后，即可一键启动已在电脑端添加的游戏或程序，窗口就绪后自动进入远程控制。',
+                                        '登录同一账户后，可把多台电脑上的常用游戏与应用集合在同一面板，一键直达目标设备。',
                                     actionLabel: '前往登录',
                                     onAction: _openLogin,
                                   ),
                                 )
-                              : apps.isEmpty && app.refreshingQuickLaunch
+                              : allApps.isEmpty && app.refreshingQuickLaunch
                               ? SliverToBoxAdapter(
                                   child: Padding(
                                     padding: const EdgeInsets.only(top: 72),
@@ -212,16 +404,31 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                                     ),
                                   ),
                                 )
-                              : apps.isEmpty
+                              : allApps.isEmpty
                               ? SliverToBoxAdapter(
                                   child: _EmptyPromptCard(
                                     icon: Icons.rocket_launch_rounded,
                                     title: '暂无快速启动程序',
                                     subtitle:
-                                        '请在电脑端「快速启动」页面中选择已开启该功能的计算机并添加程序，添加后将自动同步到这里。',
-                                    actionLabel: '刷新列表',
+                                        '点击右上角「+」即可直接选择任意在线电脑并浏览添加程序，所有设备的应用都会汇总于此。',
+                                    actionLabel: '添加程序',
+                                    onAction: () =>
+                                        unawaited(_openAddQuickAppSheet(app)),
+                                  ),
+                                )
+                              : apps.isEmpty
+                              ? SliverToBoxAdapter(
+                                  child: _EmptyPromptCard(
+                                    icon: Icons.filter_list_off_rounded,
+                                    title: '当前筛选下无匹配程序',
+                                    subtitle: '可切换「全部设备」或清空关键词查看所有已配置的快捷启动项。',
+                                    actionLabel: '显示全部',
                                     onAction: () {
-                                      unawaited(app.refreshQuickLaunchApps());
+                                      _searchCtrl.clear();
+                                      setState(() {
+                                        _selectedDeviceId = '';
+                                        _searchQuery = '';
+                                      });
                                     },
                                   ),
                                 )
@@ -276,6 +483,8 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                                           isBusy: busy,
                                           isDark: isDark,
                                           onTap: () => _handleAppTap(item),
+                                          onLongPress: () =>
+                                              _confirmDeleteApp(app, item),
                                         );
                                       }, childCount: apps.length),
                                     );
@@ -296,7 +505,15 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                 title: '快速启动',
                 scrolled: _scrolled,
                 actions: [
-                  if (app.isLoggedIn)
+                  if (app.isLoggedIn) ...[
+                    IconButton(
+                      onPressed: () => unawaited(_openAddQuickAppSheet(app)),
+                      icon: Icon(
+                        Icons.add_rounded,
+                        color: colors.onSurface,
+                        size: 24,
+                      ),
+                    ),
                     IconButton(
                       onPressed: app.refreshingQuickLaunch
                           ? null
@@ -311,6 +528,7 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                         size: 22,
                       ),
                     ),
+                  ],
                 ],
               ),
             ),
@@ -379,6 +597,7 @@ class _LauncherIconTile extends StatelessWidget {
     required this.isBusy,
     required this.isDark,
     required this.onTap,
+    this.onLongPress,
   });
 
   final QuickLaunchAppDto app;
@@ -390,6 +609,7 @@ class _LauncherIconTile extends StatelessWidget {
   final bool isBusy;
   final bool isDark;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -440,11 +660,13 @@ class _LauncherIconTile extends StatelessWidget {
       );
     }
 
-    return MiuixPressable(
-      onPressed: onTap,
-      borderRadius: BorderRadius.circular(18),
-      feedbackType: MiuixPressFeedbackType.sink,
-      sinkAmount: 0.93,
+    return GestureDetector(
+      onLongPress: onLongPress,
+      child: MiuixPressable(
+        onPressed: onTap,
+        borderRadius: BorderRadius.circular(18),
+        feedbackType: MiuixPressFeedbackType.sink,
+        sinkAmount: 0.93,
       child: Opacity(
         opacity: isCacheLost ? 1.0 : (ready ? 1.0 : 0.66),
         child: Column(
@@ -527,6 +749,379 @@ class _LauncherIconTile extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    ),
+    );
+  }
+}
+
+class _DeviceFilterChip extends StatelessWidget {
+  const _DeviceFilterChip({
+    required this.label,
+    required this.online,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool? online;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = MiuixTheme.of(context).colors;
+    return GestureDetector(
+      onTap: () {
+        OsmiumHaptics.selection();
+        onTap();
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected
+              ? colors.primary.withValues(alpha: 0.18)
+              : colors.onSurface.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected
+                ? colors.primary.withValues(alpha: 0.55)
+                : Colors.transparent,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (online != null) ...[
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: online!
+                      ? const Color(0xFF22C55E)
+                      : const Color(0xFF8E8E93),
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected
+                    ? colors.primary
+                    : colors.onSurface.withValues(alpha: 0.78),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AddRemoteQuickAppSheet extends StatefulWidget {
+  const _AddRemoteQuickAppSheet({
+    required this.app,
+    required this.hosts,
+    required this.initialDeviceId,
+  });
+
+  final AppController app;
+  final List<AccountDeviceDto> hosts;
+  final String initialDeviceId;
+
+  @override
+  State<_AddRemoteQuickAppSheet> createState() =>
+      _AddRemoteQuickAppSheetState();
+}
+
+class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
+  late String _hostDeviceId;
+  String _currentPath = '';
+  String _parentPath = '';
+  List<QuickLaunchBrowseEntry> _dirs = const [];
+  List<QuickLaunchBrowseEntry> _exes = const [];
+  bool _loading = false;
+  bool _saving = false;
+  String _error = '';
+
+  final TextEditingController _pathCtrl = TextEditingController();
+  final TextEditingController _nameCtrl = TextEditingController();
+  String _validatedPath = '';
+  String _iconData = '';
+
+  @override
+  void initState() {
+    super.initState();
+    final matched = widget.hosts.any(
+      (h) =>
+          DeviceIdentity.normalizeDeviceId(h.deviceId) ==
+          DeviceIdentity.normalizeDeviceId(widget.initialDeviceId),
+    );
+    _hostDeviceId = matched
+        ? DeviceIdentity.normalizeDeviceId(widget.initialDeviceId)
+        : DeviceIdentity.normalizeDeviceId(widget.hosts.first.deviceId);
+    unawaited(_browse(''));
+  }
+
+  @override
+  void dispose() {
+    _pathCtrl.dispose();
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _browse(String path) async {
+    setState(() {
+      _loading = true;
+      _error = '';
+    });
+    final res = await widget.app.browseQuickLaunchHost(
+      targetDeviceId: _hostDeviceId,
+      path: path,
+    );
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      if (res.ok) {
+        _currentPath = res.currentPath;
+        _parentPath = res.parentPath;
+        _dirs = res.directories;
+        _exes = res.executables;
+      } else {
+        _error = res.reason.isNotEmpty ? res.reason : '浏览远程目录失败';
+      }
+    });
+  }
+
+  Future<void> _validatePath(String path) async {
+    final clean = path.trim();
+    if (clean.isEmpty) return;
+    setState(() {
+      _loading = true;
+      _error = '';
+    });
+    final res = await widget.app.validateQuickLaunchPath(
+      targetDeviceId: _hostDeviceId,
+      path: clean,
+    );
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      if (res.ok) {
+        _validatedPath = res.resolvedExePath.isNotEmpty
+            ? res.resolvedExePath
+            : clean;
+        _pathCtrl.text = _validatedPath;
+        if (res.suggestedName.isNotEmpty) {
+          _nameCtrl.text = res.suggestedName;
+        }
+        _iconData = res.iconData;
+      } else {
+        _error = res.reason.isNotEmpty ? res.reason : '目标路径无效';
+      }
+    });
+  }
+
+  Future<void> _save() async {
+    final exePath = (_validatedPath.isNotEmpty ? _validatedPath : _pathCtrl.text)
+        .trim();
+    final name = _nameCtrl.text.trim();
+    if (exePath.isEmpty || name.isEmpty) {
+      setState(() => _error = '请选择程序并填写显示名称');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = '';
+    });
+    final res = await widget.app.addQuickLaunchApp(
+      deviceId: _hostDeviceId,
+      name: name,
+      exePath: exePath,
+      iconData: _iconData,
+    );
+    if (!mounted) return;
+    if (res.ok) {
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('已添加「$name」至快速启动')));
+    } else {
+      setState(() {
+        _saving = false;
+        _error = res.message;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = MiuixTheme.of(context);
+    final colors = theme.colors;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    return Container(
+      margin: const EdgeInsets.only(top: 72),
+      padding: EdgeInsets.fromLTRB(16, 14, 16, bottomInset + 16),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                '添加跨设备快速启动程序',
+                style: TextStyle(
+                  fontFamily: OsmiumTheme.fontFamily,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: colors.onSurface,
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Icons.close_rounded, size: 20),
+              ),
+            ],
+          ),
+          // Target host selector (Device A / Device B / ...)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final h in widget.hosts) ...[
+                  _DeviceFilterChip(
+                    label: h.displayName,
+                    online: h.isOnline,
+                    selected:
+                        _hostDeviceId ==
+                        DeviceIdentity.normalizeDeviceId(h.deviceId),
+                    onTap: () {
+                      final id = DeviceIdentity.normalizeDeviceId(h.deviceId);
+                      if (id == _hostDeviceId) return;
+                      setState(() {
+                        _hostDeviceId = id;
+                        _validatedPath = '';
+                        _iconData = '';
+                        _pathCtrl.clear();
+                        _nameCtrl.clear();
+                      });
+                      unawaited(_browse(''));
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          // Remote browser breadcrumb + list
+          Row(
+            children: [
+              if (_currentPath.isNotEmpty)
+                IconButton(
+                  onPressed: _loading ? null : () => unawaited(_browse(_parentPath)),
+                  icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                  tooltip: '上级目录',
+                ),
+              Expanded(
+                child: Text(
+                  _currentPath.isEmpty ? '选择磁盘或文件夹' : _currentPath,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: OsmiumTheme.fontFamily,
+                    fontSize: 12,
+                    color: colors.onSurface.withValues(alpha: 0.65),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          SizedBox(
+            height: 190,
+            child: _loading
+                ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                : ListView(
+                    children: [
+                      for (final d in _dirs)
+                        ListTile(
+                          dense: true,
+                          leading: Icon(
+                            d.isDrive
+                                ? Icons.storage_rounded
+                                : Icons.folder_rounded,
+                            size: 18,
+                            color: colors.primary,
+                          ),
+                          title: Text(d.name, maxLines: 1),
+                          onTap: () => unawaited(_browse(d.path)),
+                        ),
+                      for (final exe in _exes)
+                        ListTile(
+                          dense: true,
+                          leading: const Icon(
+                            Icons.apps_rounded,
+                            size: 18,
+                            color: Color(0xFF22C55E),
+                          ),
+                          title: Text(exe.name, maxLines: 1),
+                          subtitle: Text(
+                            exe.path,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          onTap: () => unawaited(_validatePath(exe.path)),
+                        ),
+                    ],
+                  ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _pathCtrl,
+            decoration: InputDecoration(
+              labelText: '程序路径 (.exe)',
+              isDense: true,
+              suffixIcon: TextButton(
+                onPressed: _loading
+                    ? null
+                    : () => unawaited(_validatePath(_pathCtrl.text)),
+                child: const Text('校验'),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _nameCtrl,
+            decoration: const InputDecoration(
+              labelText: '显示名称',
+              isDense: true,
+            ),
+          ),
+          if (_error.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              _error,
+              style: const TextStyle(color: Color(0xFFEF4444), fontSize: 12),
+            ),
+          ],
+          const SizedBox(height: 12),
+          FilledButton(
+            onPressed: _saving ? null : () => unawaited(_save()),
+            child: Text(_saving ? '保存中…' : '保存到多设备快速启动'),
+          ),
+        ],
       ),
     );
   }

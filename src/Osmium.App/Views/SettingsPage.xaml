@@ -225,6 +225,89 @@
 
                                 <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
 
+                                <controls:SettingsRowCard x:Name="RowFileTransferThreads" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="下载 / 传输并发线程数"
+                                                          Description="控制单次大文件或多文件传输的并发通道数（默认自动：独立传输 6 线程 / 远控伴随 3 线程）">
+                                    <ComboBox x:Name="FileTransferThreadsCombo"
+                                              Style="{StaticResource OsmiumRowComboBoxStyle}"
+                                              SelectionChanged="ClientCombo_Changed">
+                                        <ComboBoxItem Content="自动（独立6 / 远控3）" Tag="0" />
+                                        <ComboBoxItem Content="2 线程（低占用）" Tag="2" />
+                                        <ComboBoxItem Content="4 线程" Tag="4" />
+                                        <ComboBoxItem Content="6 线程" Tag="6" />
+                                        <ComboBoxItem Content="8 线程（高速）" Tag="8" />
+                                        <ComboBoxItem Content="10 线程" Tag="10" />
+                                        <ComboBoxItem Content="12 线程（满速上限）" Tag="12" />
+                                    </ComboBox>
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                <controls:SettingsRowCard x:Name="RowFileTransferProfile" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="传输带宽策略"
+                                                          Description="可在远控伴随传输时自动避让画面，或始终以全速优先传输">
+                                    <ComboBox x:Name="FileTransferProfileCombo"
+                                              Style="{StaticResource OsmiumRowComboBoxStyle}"
+                                              SelectionChanged="ClientCombo_Changed">
+                                        <ComboBoxItem Content="自动（按场景切换）" Tag="0" />
+                                        <ComboBoxItem Content="全速优先" Tag="1" />
+                                        <ComboBoxItem Content="远控画面流畅优先" Tag="2" />
+                                    </ComboBox>
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                <controls:SettingsRowCard x:Name="RowFileTransferBuffer" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="磁盘读写缓冲区"
+                                                          Description="调整顺序读写聚合缓冲大小（机械硬盘/大文件可适当调大，默认 256 KB）">
+                                    <ComboBox x:Name="FileTransferBufferCombo"
+                                              Style="{StaticResource OsmiumRowComboBoxStyle}"
+                                              SelectionChanged="ClientCombo_Changed">
+                                        <ComboBoxItem Content="64 KB（省内存）" Tag="64" />
+                                        <ComboBoxItem Content="128 KB" Tag="128" />
+                                        <ComboBoxItem Content="256 KB（默认）" Tag="256" />
+                                        <ComboBoxItem Content="512 KB" Tag="512" />
+                                        <ComboBoxItem Content="1024 KB（大文件优化）" Tag="1024" />
+                                    </ComboBox>
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                <controls:SettingsRowCard x:Name="RowFileTransferWindow" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="传输滑动窗口规模"
+                                                          Description="在千兆局域网或高延迟高速链路下可切至 2.0x 提高带宽利用率">
+                                    <ComboBox x:Name="FileTransferWindowCombo"
+                                              Style="{StaticResource OsmiumRowComboBoxStyle}"
+                                              SelectionChanged="ClientCombo_Changed">
+                                        <ComboBoxItem Content="均衡 1.0x（推荐）" Tag="0" />
+                                        <ComboBoxItem Content="稳健省内存 0.5x" Tag="1" />
+                                        <ComboBoxItem Content="高吞吐 2.0x（千兆局域网）" Tag="2" />
+                                    </ComboBox>
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                <controls:SettingsRowCard x:Name="RowFileTransferSplitMin" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="多线程分片阈值"
+                                                          Description="单个文件超过该阈值两倍时自动拆分并发传输">
+                                    <ComboBox x:Name="FileTransferSplitMinCombo"
+                                              Style="{StaticResource OsmiumRowComboBoxStyle}"
+                                              SelectionChanged="ClientCombo_Changed">
+                                        <ComboBoxItem Content="自动（独立2MB / 远控4MB）" Tag="0" />
+                                        <ComboBoxItem Content="1 MB" Tag="1" />
+                                        <ComboBoxItem Content="4 MB" Tag="4" />
+                                        <ComboBoxItem Content="8 MB" Tag="8" />
+                                        <ComboBoxItem Content="16 MB" Tag="16" />
+                                    </ComboBox>
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
                                 <controls:SettingsRowCard x:Name="RowFileReceiveDirectory" IsGrouped="True"
                                                           ShowIcon="False"
                                                           Title="文件接收保存目录"
@@ -260,6 +343,10 @@
                                                           Description="仿 NectarLink 本地直连架构：同一 Wi-Fi 或 Tailscale 下双向秒传手机/电脑通知、验证码一键复制与快捷消息，免登录也可直连送达">
                                     <controls:SettingsRowCard.ActionContent>
                                         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <Button x:Name="OpenNotificationsCenterBtn"
+                                                    Content="打开通知中心"
+                                                    CornerRadius="6"
+                                                    Click="OpenNotificationsCenterBtn_Click" />
                                             <Button x:Name="TestNotifyMirrorBtn"
                                                     Content="发送测试"
                                                     CornerRadius="6"
@@ -293,6 +380,30 @@
                                                        TextWrapping="Wrap" />
                                         </StackPanel>
                                     </controls:SettingsRowCard.FooterContent>
+                                </controls:SettingsRowCard>
+                                <controls:SettingsRowCard x:Name="RowNotificationHistoryLimit" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="跨设备通知历史上限"
+                                                          Description="本地持久化保存的跨设备通知与快捷消息条数上限">
+                                    <ComboBox x:Name="NotificationHistoryLimitCombo"
+                                              Style="{StaticResource OsmiumRowComboBoxStyle}"
+                                              SelectionChanged="ClientCombo_Changed">
+                                        <ComboBoxItem Content="50 条" Tag="50" />
+                                        <ComboBoxItem Content="100 条" Tag="100" />
+                                        <ComboBoxItem Content="200 条（默认）" Tag="200" />
+                                        <ComboBoxItem Content="500 条" Tag="500" />
+                                    </ComboBox>
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                <controls:SettingsRowCard x:Name="RowAutoExtractOtp" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="自动识别并提取验证码"
+                                                          Description="收到含验证码的跨设备通知时自动显示「一键复制验证码」按钮">
+                                    <ToggleSwitch x:Name="AutoExtractOtpSwitch"
+                                                  Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                  Toggled="SettingSwitch_Toggled" />
                                 </controls:SettingsRowCard>
                             </StackPanel>
                         </Border>
@@ -887,6 +998,28 @@
 
                                 <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
 
+                                <controls:SettingsRowCard x:Name="RowEnableVirtualMic" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="默认开启麦克风穿透（自动记忆）"
+                                                          Description="在远控工具栏切换麦克风状态会自动保存，下次重连直接恢复">
+                                    <ToggleSwitch x:Name="EnableVirtualMicSwitch"
+                                                  Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                  Toggled="SettingSwitch_Toggled" />
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                <controls:SettingsRowCard x:Name="RowMuteRemoteAudio" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="默认静音远端声音（自动记忆）"
+                                                          Description="记住远控会话中的远端静音开关状态">
+                                    <ToggleSwitch x:Name="MuteRemoteAudioSwitch"
+                                                  Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                  Toggled="SettingSwitch_Toggled" />
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
                                 <controls:SettingsRowCard x:Name="RowMuteFocus" IsGrouped="True" ShowIcon="False">
                                     <ToggleSwitch x:Name="MuteOnFocusLossSwitch"
                                                   Style="{StaticResource OsmiumCompactToggleStyle}"
@@ -897,6 +1030,21 @@
 
                         <Border Style="{StaticResource OsmiumGroupedCardContainerStyle}">
                             <StackPanel>
+                                <controls:SettingsRowCard x:Name="RowPreferredMouseMode" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="默认鼠标模式（自动记忆）"
+                                                          Description="在远控会话中切换鼠标模式或按 Ctrl+Alt+Shift+M 也会自动记住">
+                                    <ComboBox x:Name="PreferredMouseModeCombo"
+                                              Style="{StaticResource OsmiumRowComboBoxStyle}"
+                                              SelectionChanged="ClientCombo_Changed">
+                                        <ComboBoxItem Content="智能模式（3D 游戏自动切相对视角）" Tag="2" />
+                                        <ComboBoxItem Content="桌面光标模式（绝对定位）" Tag="0" />
+                                        <ComboBoxItem Content="游戏虚拟鼠标（锁定相对视角）" Tag="1" />
+                                    </ComboBox>
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
                                 <controls:SettingsRowCard x:Name="RowSysKeys" IsGrouped="True" Glyph="&#xE496;">
                                     <ComboBox x:Name="CaptureSysKeysCombo"
                                               Style="{StaticResource OsmiumRowComboBoxStyle}"
@@ -967,6 +1115,18 @@
                                     <ToggleSwitch x:Name="BackgroundGamepadSwitch"
                                                   Style="{StaticResource OsmiumCompactToggleStyle}"
                                                   Toggled="SettingSwitch_Toggled" />
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                <controls:SettingsRowCard x:Name="RowOpenGamepadMapper" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="自定义手柄键位映射"
+                                                          Description="可视化配置手柄按键映射至键鼠或宏操作">
+                                    <Button x:Name="OpenGamepadMapperBtn"
+                                            Content="打开手柄映射"
+                                            CornerRadius="6"
+                                            Click="OpenGamepadMapperBtn_Click" />
                                 </controls:SettingsRowCard>
                             </StackPanel>
                         </Border>

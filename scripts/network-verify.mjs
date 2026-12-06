@@ -484,7 +484,35 @@ function verifyCrossPlatformSourceInvariants(mode) {
       throw new Error('P2PCoordinator must allow Mainland China login-free Direct LAN / Tailscale connections');
     }
 
-    console.log('[PASS] Osmium IDD, Virtual Display, next-2.8 & next-2.9 (double-cursor/privacy/direct_notify/2nd-screen/login-free) invariants verified');
+    // next-2.10 Touch Smart IME + Mouse Cursor Viewport + Icon-Only Mouse Pad + State Persistence + 4-Tab Hub + Transfer Tuning
+    const hostTextFocusCpp = fs.readFileSync(
+      path.join(repoRoot, 'native', 'osmium-engine', 'src', 'HostTextFocus.cpp'),
+      'utf8',
+    );
+    if (!hostTextFocusCpp.includes('NotifyPointerClick') || !hostTextFocusCpp.includes('ClassifyUiaEditable') || !hostTextFocusCpp.includes('IDC_IBEAM')) {
+      throw new Error('HostTextFocus.cpp must include NotifyPointerClick fast double-probe, ClassifyUiaEditable, and IDC_IBEAM fallback');
+    }
+    const auxBrowserCs = fs.readFileSync(
+      path.join(repoRoot, 'src', 'Osmium.Core', 'Network', 'AuxTransferChannel.FileBrowser.cs'),
+      'utf8',
+    );
+    if (!auxBrowserCs.includes('Math.Clamp(env.Threads, 1, MaxTransferThreads)')) {
+      throw new Error('AuxTransferChannel.FileBrowser.cs must honor client-requested multi-thread count up to MaxTransferThreads');
+    }
+    const winNotifyPage = path.join(repoRoot, 'src', 'Osmium.App', 'Views', 'NotificationsPage.xaml');
+    const mobNotifyTab = path.join(repoRoot, 'mobile', 'lib', 'ui', 'notifications', 'notifications_tab.dart');
+    if (!fs.existsSync(winNotifyPage) || !fs.existsSync(mobNotifyTab)) {
+      throw new Error('Missing dedicated NotificationsPage.xaml (Windows) or notifications_tab.dart (Android)');
+    }
+    const mobHomeShell = fs.readFileSync(
+      path.join(repoRoot, 'mobile', 'lib', 'ui', 'shell', 'home_shell.dart'),
+      'utf8',
+    );
+    if (!mobHomeShell.includes("'设备连接'") || !mobHomeShell.includes("'跨设备通知'") || !mobHomeShell.includes("'快速启动'") || !mobHomeShell.includes("'设置'")) {
+      throw new Error('Android HomeShell must expose the 4 core tabs: 设备连接 / 跨设备通知 / 快速启动 / 设置');
+    }
+
+    console.log('[PASS] Osmium IDD, Virtual Display, next-2.8, next-2.9 & next-2.10 invariants verified');
   }
 }
 
