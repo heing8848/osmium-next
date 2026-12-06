@@ -373,6 +373,49 @@ public sealed partial class SignalingClient : IDisposable
                     QuickLaunchAppsSyncReceived?.Invoke();
                     break;
                 }
+                case "notify_push":
+                {
+                    string reqId = root.TryGetProperty("requestId", out var rid) && rid.ValueKind == JsonValueKind.String
+                        ? rid.GetString() ?? string.Empty
+                        : string.Empty;
+                    string senderId = root.TryGetProperty("senderDeviceId", out var sidEl) && sidEl.ValueKind == JsonValueKind.String
+                        ? sidEl.GetString() ?? string.Empty
+                        : (root.TryGetProperty("requesterDeviceId", out var rdidEl) && rdidEl.ValueKind == JsonValueKind.String
+                            ? rdidEl.GetString() ?? string.Empty
+                            : string.Empty);
+                    string senderName = root.TryGetProperty("senderDeviceName", out var snEl) && snEl.ValueKind == JsonValueKind.String
+                        ? snEl.GetString() ?? string.Empty
+                        : string.Empty;
+                    string payloadJson = root.TryGetProperty("payloadJson", out var pjEl) && pjEl.ValueKind == JsonValueKind.String
+                        ? pjEl.GetString() ?? string.Empty
+                        : (root.TryGetProperty("payload", out var pObj) && pObj.ValueKind == JsonValueKind.Object
+                            ? pObj.GetRawText()
+                            : string.Empty);
+                    if (!string.IsNullOrWhiteSpace(payloadJson))
+                    {
+                        NotifyPushReceived?.Invoke(reqId, senderId, senderName, payloadJson);
+                    }
+                    break;
+                }
+                case "notify_ack":
+                {
+                    string reqId = root.TryGetProperty("requestId", out var rid) && rid.ValueKind == JsonValueKind.String
+                        ? rid.GetString() ?? string.Empty
+                        : string.Empty;
+                    bool delivered = (root.TryGetProperty("delivered", out var dEl) && dEl.ValueKind == JsonValueKind.True) ||
+                                     (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True);
+                    string respDevId = root.TryGetProperty("responderDeviceId", out var respEl) && respEl.ValueKind == JsonValueKind.String
+                        ? respEl.GetString() ?? string.Empty
+                        : string.Empty;
+                    string reason = root.TryGetProperty("reason", out var rEl) && rEl.ValueKind == JsonValueKind.String
+                        ? rEl.GetString() ?? string.Empty
+                        : string.Empty;
+                    if (!string.IsNullOrWhiteSpace(reqId))
+                    {
+                        NotifyAckReceived?.Invoke(reqId, delivered, respDevId, reason);
+                    }
+                    break;
+                }
                 case "quick_launch_browse_req":
                 {
                     var args = new QuickLaunchBrowseRequestEventArgs

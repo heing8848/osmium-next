@@ -348,6 +348,16 @@ class MainActivity : FlutterActivity() {
                         notificationSink?.success(payload)
                     }
                 }
+                if (events != null) {
+                    val buffered = OsmiumNotificationListenerService.drainPendingNotifications()
+                    if (buffered.isNotEmpty()) {
+                        runOnUiThread {
+                            for (item in buffered) {
+                                notificationSink?.success(item)
+                            }
+                        }
+                    }
+                }
             }
 
             override fun onCancel(arguments: Any?) {
@@ -503,6 +513,13 @@ class MainActivity : FlutterActivity() {
                 }
                 "requestPostNotificationsPermission" -> {
                     result.success(requestPostNotificationsPermission())
+                }
+                "isPostNotificationsGranted" -> {
+                    result.success(isPostNotificationsGranted())
+                }
+                "setNotificationSyncKeepAlive" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    result.success(setNotificationSyncKeepAlive(enabled))
                 }
                 "isNotificationListenerEnabled" -> {
                     result.success(isNotificationListenerEnabled())
@@ -1002,6 +1019,49 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    private fun isPostNotificationsGranted(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun setNotificationSyncKeepAlive(enabled: Boolean): Boolean {
+        return try {
+            val intent = Intent(this, NotificationSyncService::class.java).apply {
+                action = if (enabled) NotificationSyncService.ACTION_START else NotificationSyncService.ACTION_STOP
+            }
+            if (enabled) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(intent)
+                } else {
+                    startService(intent)
+                }
+            } else if (NotificationSyncService.isRunning) {
+                startService(intent)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun extractOtpCode(title: String, body: String): String? {
+        val combined = "$title\n$body"
+        val lower = combined.lowercase()
+        val keywords = listOf(
+            "验证码", "校验码", "动态码", "确认码", "安全码", "认证码", "口令",
+            "code", "otp", "pin", "passcode", "verification", "verify"
+        )
+        if (keywords.none { lower.contains(it) }) return null
+        val specific = Regex(
+            "(?:验证码|校验码|动态码|确认码|安全码|认证码|code|otp|pin|passcode)[\\s:：是为]*([0-9]{4,8})",
+            RegexOption.IGNORE_CASE
+        )
+        specific.find(combined)?.groupValues?.getOrNull(1)?.let { return it }
+        val generic = Regex("(?<!\\d)([0-9]{4,8})(?!\\d)")
+        return generic.find(combined)?.groupValues?.getOrNull(1)
+    }
+
     private fun requestPostNotificationsPermission(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
@@ -1041,10 +1101,12 @@ class MainActivity : FlutterActivity() {
                     "跨设备通知同步",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "来自其他 Osmium 设备的通知与 AI Agent 审批提醒"
+                    description = "来自其他 Osmium 设备的通知、快捷消息与 AI Agent 审批提醒"
+                    enableVibration(true)
                 }
                 nm.createNotificationChannel(ch)
             }
+            val notifId = mirrorNotifIdGen.incrementAndGet()
             val openIntent = Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -1053,7 +1115,7 @@ class MainActivity : FlutterActivity() {
             } else {
                 PendingIntent.FLAG_UPDATE_CURRENT
             }
-            val pendingIntent = PendingIntent.getActivity(this, 0, openIntent, piFlags)
+            val pendingIntent = PendingIntent.getActivity(this, notifId, openIntent, piFlags)
             val prefix = buildString {
                 if (fromDevice.isNotEmpty()) append("[").append(fromDevice).append("]")
                 if (appName.isNotEmpty() && !title.contains(appName, ignoreCase = true)) {
@@ -1068,16 +1130,28 @@ class MainActivity : FlutterActivity() {
                 else -> "Osmium 跨设备通知"
             }
             val displayBody = body.ifEmpty { displayTitle }
-            val notif = NotificationCompat.Builder(this, MIRROR_NOTIF_CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+            val builder = NotificationCompat.Builder(this, MIRROR_NOTIF_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_osmium_notify)
                 .setContentTitle(displayTitle)
                 .setContentText(displayBody)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(displayBody))
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setContentIntent(pendingIntent)
-                .build()
-            nm.notify(mirrorNotifIdGen.incrementAndGet(), notif)
+
+            val otp = extractOtpCode(title, body)
+            if (!otp.isNullOrEmpty()) {
+                val copyIntent = Intent(this, NotificationActionReceiver::class.java).apply {
+                    action = NotificationActionReceiver.ACTION_COPY_OTP
+                    putExtra(NotificationActionReceiver.EXTRA_OTP, otp)
+                    putExtra(NotificationActionReceiver.EXTRA_NOTIF_ID, notifId)
+                }
+                val copyPi = PendingIntent.getBroadcast(this, notifId + 10000, copyIntent, piFlags)
+                builder.addAction(0, "复制验证码 $otp", copyPi)
+            }
+
+            nm.notify(notifId, builder.build())
             true
         } catch (_: Exception) {
             false

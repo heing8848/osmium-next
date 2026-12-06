@@ -1647,7 +1647,25 @@ namespace osmium
 
             outSnap.locked3D = st.smoothedLocked;
             outSnap.lockReason = st.lastLockReason;
-            outSnap.visible = !outSnap.locked3D && ciShowing && !cursorTransparent && curW > 0 && curH > 0;
+            // On MttVDD virtual displays / HDR / MPO overlays, DWM software-composites the pointer directly
+            // into the captured desktop frame and reports DXGI PointerPosition.Visible == FALSE while
+            // GetCursorInfo still reports an opaque visible cursor. In that case the cursor is ALREADY
+            // baked into the video stream — instruct the client to hide both its local OS cursor and its
+            // XAML overlay so there is never a double-cursor or fast-movement ghost trail!
+            const bool dwmBakedCursor =
+                !outSnap.locked3D &&
+                dxgiSeen && dxgiAgeMs <= 4000ULL && !dxgiVisible &&
+                ciShowing && !cursorTransparent && cursorOnTargetDisplay;
+            if (dwmBakedCursor)
+            {
+                outSnap.useVideoCursor = true;
+                outSnap.visible = false;
+            }
+            else
+            {
+                outSnap.useVideoCursor = false;
+                outSnap.visible = !outSnap.locked3D && ciShowing && !cursorTransparent && curW > 0 && curH > 0;
+            }
             if (outSnap.visible)
             {
                 outSnap.width = curW;

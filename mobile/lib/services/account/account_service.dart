@@ -33,6 +33,46 @@ class AccountService {
 
   final SecureStorageService _secureStorage;
   late final Dio _dio;
+  String _apiBaseUrl = OsmiumConstants.defaultApiBaseUrl;
+
+  String get apiBaseUrl => _apiBaseUrl;
+
+  /// Updates the HTTP account API base URL derived from a custom self-hosted
+  /// signaling server URL (matching Windows `AccountService.SetSignalingServer`).
+  void configureFromSignalingUrl(String? signalingUrl) {
+    final next = deriveApiBaseUrl(signalingUrl);
+    if (next == _apiBaseUrl) return;
+    _apiBaseUrl = next;
+    _dio.options.baseUrl = next;
+  }
+
+  static String deriveApiBaseUrl(String? rawSignalingUrl) {
+    final trimmed = (rawSignalingUrl ?? '').trim();
+    if (trimmed.isEmpty) return OsmiumConstants.defaultApiBaseUrl;
+    String normalized = trimmed;
+    if (normalized.toLowerCase().startsWith('wss://')) {
+      normalized = 'https://${normalized.substring(6)}';
+    } else if (normalized.toLowerCase().startsWith('ws://')) {
+      normalized = 'http://${normalized.substring(5)}';
+    } else if (!normalized.contains('://')) {
+      normalized = 'https://$normalized';
+    }
+    final uri = Uri.tryParse(normalized);
+    if (uri == null || uri.host.isEmpty) {
+      return OsmiumConstants.defaultApiBaseUrl;
+    }
+    final hostLower = uri.host.toLowerCase();
+    if (hostLower == 'osmiumremote.org' ||
+        hostLower.endsWith('.osmiumremote.org')) {
+      return OsmiumConstants.defaultApiBaseUrl;
+    }
+    final portPart = uri.hasPort &&
+            !((uri.scheme == 'https' && uri.port == 443) ||
+                (uri.scheme == 'http' && uri.port == 80))
+        ? ':${uri.port}'
+        : '';
+    return '${uri.scheme}://${uri.host}$portPart';
+  }
 
   AccountSessionData? _session;
   Future<AccountApiResult<AccountSessionData>>? _rotateInFlight;
@@ -53,7 +93,7 @@ class AccountService {
   }
 
   Uri resolveUri(String relativeOrAbsolute) {
-    final base = Uri.parse('${OsmiumConstants.defaultApiBaseUrl}/');
+    final base = Uri.parse('$_apiBaseUrl/');
     final parsed = Uri.tryParse(relativeOrAbsolute);
     if (parsed != null && parsed.hasScheme) {
       return parsed;
@@ -927,7 +967,7 @@ class AccountService {
       );
     }
     final verifyUri = resolveUri(registration.verifyUrl);
-    final baseUri = Uri.parse(OsmiumConstants.defaultApiBaseUrl);
+    final baseUri = Uri.parse(_apiBaseUrl);
     if (verifyUri.scheme.toLowerCase() != baseUri.scheme.toLowerCase() ||
         verifyUri.host.toLowerCase() != baseUri.host.toLowerCase() ||
         verifyUri.path != '/qr/login') {

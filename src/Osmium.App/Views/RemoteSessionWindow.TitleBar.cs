@@ -359,7 +359,8 @@ public sealed partial class RemoteSessionWindow : Window
         [
             (0, "仅超级屏（主屏 · 全部窗口集中，推荐）", "仅超级屏（全窗口集中主屏）"),
             (1, "同步显示（镜像主屏）", "同步显示（镜像主屏）"),
-            (2, "扩展显示（超级屏为主屏）", "扩展显示（超级屏为主屏）")
+            (2, "扩展显示（超级屏为主屏）", "扩展显示（超级屏为主屏）"),
+            (3, "扩展第二屏幕（无线副屏 · 局域网零感延迟）", "扩展第二屏幕（无线副屏模式）")
         ];
         foreach (var (modeVal, modeLabel, toastLabel) in projOpts)
         {
@@ -375,14 +376,61 @@ public sealed partial class RemoteSessionWindow : Window
             {
                 _virtualDisplayProjectionMode = capMode;
                 SaveClientVirtualDisplaySettings(enabled: true);
+                if (capMode == 3 && _enableVsync)
+                {
+                    // Disable VSync in Extended Second Display mode for ultra-low-latency LAN monitor feel
+                    _enableVsync = false;
+                    if (_clientHandle != IntPtr.Zero) NativeMethods.Osmium_ClientSetVsync(_clientHandle, 0);
+                }
                 var (reqW, reqH, reqDpi, reqOrient) = ResolveDesiredVirtualDisplayParams();
                 SendVirtualDisplayRequest(true, reqW, reqH, reqDpi, reqOrient);
                 RebuildDisplayMenuItems();
-                ShowTopToast($"正在切换投影模式：{capToast}");
+                ShowTopToast(capMode == 3
+                    ? "已切换为扩展第二屏幕（无线副屏）· 按 F11 可全屏贴合显示器"
+                    : $"正在切换投影模式：{capToast}");
             };
             vddProjSub.Items.Add(pItem);
         }
         MenuSubDisplay.Items.Add(vddProjSub);
+
+        // Quick 1-click toggle right in the Display menu for using this PC as an Extended Second Screen!
+        bool isSecondScreenActive = _hostStatus.VirtualDisplayActive && !_hostStatus.VirtualDisplayPrimary;
+        var secondScreenToggle = new ToggleMenuFlyoutItem
+        {
+            Text = isSecondScreenActive
+                ? "无线副屏模式（已开启 · 点击关闭）"
+                : "作为额外第二屏幕（扩展副屏 · 局域网超低延迟）",
+            IsChecked = isSecondScreenActive
+        };
+        secondScreenToggle.Click += (_, _) =>
+        {
+            if (isSecondScreenActive)
+            {
+                var s = App.Engine.SettingsService.Settings;
+                s.ClientVirtualDisplayEnabled = false;
+                App.Engine.SettingsService.SaveSettings();
+                var (reqW, reqH, reqDpi, reqOrient) = ResolveDesiredVirtualDisplayParams();
+                SendVirtualDisplayRequest(false, reqW, reqH, reqDpi, reqOrient);
+                RebuildDisplayMenuItems();
+                ShowTopToast("正在关闭扩展第二屏幕并恢复被控端原始显示器布局...");
+            }
+            else
+            {
+                _virtualDisplayProjectionMode = 3;
+                _virtualDisplayMatchClientScreen = true;
+                SaveClientVirtualDisplaySettings(enabled: true);
+                if (_enableVsync && _clientHandle != IntPtr.Zero)
+                {
+                    _enableVsync = false;
+                    NativeMethods.Osmium_ClientSetVsync(_clientHandle, 0);
+                }
+                var (reqW, reqH, reqDpi, reqOrient) = ResolveDesiredVirtualDisplayParams();
+                SendVirtualDisplayRequest(true, reqW, reqH, reqDpi, reqOrient);
+                RebuildDisplayMenuItems();
+                ShowTopToast($"正在启用扩展第二屏幕 ({reqW}×{reqH} · {reqDpi}%) · 主电脑鼠标可直接滑入本机屏幕！");
+            }
+        };
+        MenuSubDisplay.Items.Add(secondScreenToggle);
 
         var vddDpiSub = new MenuFlyoutSubItem
         {
@@ -590,7 +638,7 @@ public sealed partial class RemoteSessionWindow : Window
         s.ClientVirtualDisplayHeight = _virtualDisplayReqHeight;
         s.ClientVirtualDisplayDpiPercent = _virtualDisplayReqDpi;
         s.ClientVirtualDisplayOrientation = _virtualDisplayReqOrientation;
-        s.ClientVirtualDisplayProjectionMode = Math.Clamp(_virtualDisplayProjectionMode, 0, 2);
+        s.ClientVirtualDisplayProjectionMode = Math.Clamp(_virtualDisplayProjectionMode, 0, 3);
         App.Engine.SettingsService.SaveSettings();
     }
 
@@ -618,7 +666,10 @@ public sealed partial class RemoteSessionWindow : Window
         int w = width > 0 ? width : metrics.LandscapeWidth;
         int h = height > 0 ? height : metrics.LandscapeHeight;
         int hz = Math.Clamp(_currentFps > 0 ? _currentFps : metrics.RefreshRate, 30, 240);
-        int packedMakePrimary = 1 | (Math.Clamp(_virtualDisplayProjectionMode, 0, 2) << 1);
+        // Mode 3 = Extended Second Display: makePrimary = 0 (non-primary), projectionMode = 2 (extend) => packed = 4!
+        int packedMakePrimary = _virtualDisplayProjectionMode == 3
+            ? (0 | (2 << 1))
+            : (1 | (Math.Clamp(_virtualDisplayProjectionMode, 0, 2) << 1));
         NativeMethods.Osmium_ClientConfigureVirtualDisplay(
             _clientHandle,
             enabled ? 1 : 0,

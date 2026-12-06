@@ -1,15 +1,15 @@
 {
-  "version": "next-2.8",
-  "buildNumber": 37,
-  "releasedAt": "2026-12-06",
-  "notes": "Osmium next-2.8 3D 鼠标准心低延迟与 Tailscale 视频流平顺性深度修复（Windows 与 Android 双端强烈建议同步更新）：\n1. 彻底根治 3D 视角鼠标不跟手与拖尾延迟：\n   - Host USB/IP 虚拟鼠标（1-1）移除 64px/16 分片拆分，直接发单包 16-bit 相对位移，并将连续纯移动报告实时尾合并（队列深度由 191 降至 <=1，完整保留总转角且严格保序按键/滚轮），同时合并 USB/IP 头与 HID 负载为单次发送；\n   - Windows 桌面端 3D 捕获轮询提升至 >=500Hz、修复 RecenterCapturedCursorIfNeeded 每 10-20px 清空 _hasPrevRawAbs 导致 Surface 触控板丢帧的问题，并在 3D 锁定期间拦截无用的 WM_MOUSEMOVE/WM_POINTERUPDATE 避免 XAML 线程抖动；\n   - Android 端 3D 微操起手死区由 3.0px 降至 1.2px，并把 Relay 模式下的 InputMouseMove 提升至高优先级控制队列。\n2. 彻底根治 60Hz 客户端画面堆积、每 1.9 秒掉帧卡顿与 Tailscale 画面发卡：\n   - ClientVideoDecoder 新增解码追帧（skipPresent）：60Hz 屏幕（如 Surface Book）接收 90-240fps 视频流时对队列中的过渡帧只解码保 DPB 参考链、不阻塞 DWM SwapChain::Present，彻底消除 250-650ms 画面积压与每 1.9 秒触发的 IDR 重置卡顿；\n   - Tailscale 分片提升至 1152B（内层 1276B <= 1280B TUN MTU）、零丢包低延迟下 FEC 降至 10%（总包率 -20%），普通 P 帧免同步忙等，大帧/关键帧节流上限由 16ms 压缩至 3-6ms，健康直连软启动码率由 3.5 Mbps 提至 16 Mbps，VBV 提升至 300 KB；\n   - 提升 HostCapture D3D11 GPU 线程优先级（SetGPUThreadPriority），修复指针专属帧误返旧缓存与 60fps 等待上限误夹在 16ms 的问题。\n3. 修复实机日志捕获的三大隐性卡顿元凶：\n   - 修复 OsmiumTransport peer-initiated-hot-switch 缺少滞回冷却且未保护 Tailscale IPv6，导致 38Hz 隧道乒乓震荡的问题；\n   - 修复客户端 ApplyHostStatusJson 回传 Osmium_ClientSetVirtualAudio 导致的 9 秒无限虚拟声卡/麦克风断连重挂风暴；\n   - KCP 接收线程发 ACK 不再 sleep_for 阻塞 UDP 收包，收包乱序窗口由 64-bit 扩展至 256-bit，并修复双显卡笔记本 MttVDD 误选 Intel 集显导致 14 秒超时重启的问题。",
+  "version": "next-2.9",
+  "buildNumber": 38,
+  "releasedAt": "2026-12-07",
+  "notes": "Osmium Next next-2.9 全链路重磅升级（Windows 与 Android 双端强烈建议同步更新）：\n1. 参考 NectarLink 重构跨设备通知与信息传递助手（PC ↔ 手机双向秒达）：\n   - 新增局域网 / Tailscale 直连 TCP 47991 通知通道（direct_notify + HMAC-SHA256 防伪校验 + 真实回执 ACK），彻底绕开公网信令 4018/4021 拦截，不再静默丢消息或虚假提示“已发送”；\n   - 自建信令服务同步新增专用 notify_push / notify_ack 路由作为广域网兜底；\n   - Windows 端新增悬浮信息/验证码通知卡片（一键复制验证码/全文）、自动初始化托盘图标、修复 WPN 数据库 URI 与 XML 文本解析；Android 端新增独立前台保活、通知监听自动重绑与内存缓冲、单色通知图标与通知栏一键复制验证码，双端均支持快捷发送「信息传递助手」消息。\n2. 彻底消除双鼠标与高速移动残影：\n   - Host 捕获层精准识别 MttVDD / DWM 已烘焙光标（DXGI PointerPosition.Visible=false），自动置 useVideoCursor=true；并修复指针刷新跳过读回缓冲导致的半帧拖尾；\n   - Windows 控制端修正 _remoteCursorUseVideo 判断取反，视频流含光标或非聚焦时彻底隐藏本地系统光标与 XAML 叠加光标。\n3. 被控端隐私保护幕布 + 结束控制自动锁屏（不休眠）：\n   - 新增 3 种可选隐私幕布：状态保护屏（默认显示「此台电脑正在被远程控制」、主控名称、Osmium Next 标识，且底部自带仅物理鼠标可点的「脱离被控 · 立即断开控制」安全按钮与 Ctrl+Alt+Shift+Q/P 热键，防黑屏死锁）、纯黑节能屏、自定义壁纸屏；支持连接时自动开启；\n   - 新增「结束控制自动锁屏」与控制端菜单「结束控制并锁屏 / 锁定被控电脑屏幕」，严格先恢复虚拟屏与幕布再调用 LockWorkStation，安全锁屏不休眠。\n4. 新增额外第二屏幕（扩展副屏 · 局域网超低延迟模式）：\n   - 控制端显示菜单一键切换「作为额外第二屏幕」：创建非主屏扩展虚拟屏并精准贴合最右侧物理屏边缘，不锁输入让本机鼠标跨屏无缝穿梭，强制副屏视频流烘焙光标；局域网乱序缓冲下限由 35ms 压缩至 3ms 并自动关闭 VSync。\n5. 解锁免登录局域网 / Tailscale 直连（无障碍支持中国大陆环境）：\n   - Windows 与 Android 端移除主界面 Google 登录强制门禁，支持零账号局域网/Tailscale IP 或设备码直连与自建信令地址自动推导。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.8/Osmium-next-2.8-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.8/Osmium-next-2.8-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.9/Osmium-next-2.9-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.9/Osmium-next-2.9-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 37,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.8/Osmium-next-2.8-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.8/Osmium-next-2.8-Android.apk"
+    "versionCode": 38,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.9/Osmium-next-2.9-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.9/Osmium-next-2.9-Android.apk"
   }
 }

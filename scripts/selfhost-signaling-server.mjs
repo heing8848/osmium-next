@@ -624,6 +624,49 @@ export function createOsmiumSignalingServer(options = {}) {
           break;
         }
 
+        case 'notify_push': {
+          const targetId = normalizeDeviceId(msg.targetDeviceId);
+          const senderRec = devices.get(boundDeviceId);
+          const forwardMsg = {
+            type: 'notify_push',
+            requestId: String(msg.requestId || ''),
+            senderDeviceId: boundDeviceId,
+            senderDeviceName: String(msg.senderDeviceName || senderRec?.deviceName || boundDeviceId),
+            payloadJson: String(msg.payloadJson || ''),
+            payload: msg.payload ?? undefined,
+          };
+          if (targetId) {
+            const targetRec = devices.get(targetId);
+            if (targetRec && !targetRec.conn.closed) {
+              targetRec.conn.sendJson(forwardMsg);
+            }
+          } else {
+            // Broadcast to all other connected devices on this self-hosted signaling instance
+            for (const [devId, rec] of devices.entries()) {
+              if (devId !== boundDeviceId && !rec.conn.closed) {
+                rec.conn.sendJson(forwardMsg);
+              }
+            }
+          }
+          break;
+        }
+
+        case 'notify_ack': {
+          const requesterId = normalizeDeviceId(msg.requesterDeviceId);
+          const reqRec = devices.get(requesterId);
+          if (reqRec && !reqRec.conn.closed) {
+            reqRec.conn.sendJson({
+              type: 'notify_ack',
+              requestId: String(msg.requestId || ''),
+              ok: Boolean(msg.ok || msg.delivered),
+              delivered: Boolean(msg.delivered || msg.ok),
+              responderDeviceId: boundDeviceId,
+              reason: String(msg.reason || ''),
+            });
+          }
+          break;
+        }
+
         case 'quick_launch_browse_req':
         case 'quick_launch_validate_req':
         case 'quick_launch_start_req':
@@ -631,10 +674,11 @@ export function createOsmiumSignalingServer(options = {}) {
           const targetId = normalizeDeviceId(msg.targetDeviceId);
           const targetRec = devices.get(targetId);
           if (targetRec && !targetRec.conn.closed) {
+            const senderRec = devices.get(boundDeviceId);
             targetRec.conn.sendJson({
               ...msg,
               requesterDeviceId: boundDeviceId,
-              requesterUserId: devices.get(boundDeviceId)?.ltoken || 'selfhost',
+              requesterUserId: String(msg.requesterUserId || senderRec?.userId || senderRec?.ltoken || 'selfhost'),
             });
           }
           break;

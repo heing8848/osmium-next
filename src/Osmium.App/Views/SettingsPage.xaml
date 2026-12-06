@@ -256,17 +256,43 @@
 
                                 <controls:SettingsRowCard x:Name="RowNotificationMirroring" IsGrouped="True"
                                                           ShowIcon="False"
-                                                          Title="跨设备通知同步（常驻）"
-                                                          Description="开启后，即使未连接远控，同账号手机与电脑收到的通知及 AI Agent 审批提醒也会实时推送至本机">
-                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                        <Button x:Name="TestNotifyMirrorBtn"
-                                                Content="发送测试"
-                                                CornerRadius="6"
-                                                Click="TestNotifyMirrorBtn_Click" />
-                                        <ToggleSwitch x:Name="NotificationMirrorSwitch"
-                                                      Style="{StaticResource OsmiumCompactToggleStyle}"
-                                                      Toggled="NotificationMirrorSwitch_Toggled" />
-                                    </StackPanel>
+                                                          Title="跨设备通知与消息同步（局域网/Tailscale 直连）"
+                                                          Description="仿 NectarLink 本地直连架构：同一 Wi-Fi 或 Tailscale 下双向秒传手机/电脑通知、验证码一键复制与快捷消息，免登录也可直连送达">
+                                    <controls:SettingsRowCard.ActionContent>
+                                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <Button x:Name="TestNotifyMirrorBtn"
+                                                    Content="发送测试"
+                                                    CornerRadius="6"
+                                                    Click="TestNotifyMirrorBtn_Click" />
+                                            <ToggleSwitch x:Name="NotificationMirrorSwitch"
+                                                          Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                          Toggled="NotificationMirrorSwitch_Toggled" />
+                                        </StackPanel>
+                                    </controls:SettingsRowCard.ActionContent>
+                                    <controls:SettingsRowCard.FooterContent>
+                                        <StackPanel Spacing="6" Margin="0,6,0,0">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox x:Name="QuickMessageBox"
+                                                         Grid.Column="0"
+                                                         PlaceholderText="信息传递助手：输入文字、链接或验证码，一键发送到手机或其他电脑..."
+                                                         KeyDown="QuickMessageBox_KeyDown" />
+                                                <Button x:Name="SendQuickMessageBtn"
+                                                        Grid.Column="1"
+                                                        Content="发送消息"
+                                                        CornerRadius="6"
+                                                        Click="SendQuickMessageBtn_Click" />
+                                            </Grid>
+                                            <TextBlock x:Name="NotifyMirrorStatusText"
+                                                       FontSize="12"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                       Visibility="Collapsed"
+                                                       TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </controls:SettingsRowCard.FooterContent>
                                 </controls:SettingsRowCard>
                             </StackPanel>
                         </Border>
@@ -443,6 +469,43 @@
                                     <controls:SettingsRowCard x:Name="RowHostAllowPrivacyScreen" IsGrouped="True"
                                                               Glyph="&#xE48D;">
                                         <ToggleSwitch x:Name="HostAllowPrivacyScreenSwitch"
+                                                      Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                      Toggled="HostPermissionSwitch_Toggled" />
+                                    </controls:SettingsRowCard>
+
+                                    <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                    <controls:SettingsRowCard x:Name="RowHostPrivacyMode" IsGrouped="True"
+                                                              ShowIcon="False"
+                                                              Title="被控隐私保护模式"
+                                                              Description="推荐“正在被控保护屏”：显示状态且底部带有可点击的「脱离被控」按钮，避免异常黑屏无法退出">
+                                        <ComboBox x:Name="HostPrivacyModeCombo"
+                                                  Style="{StaticResource OsmiumRowComboBoxStyle}"
+                                                  SelectionChanged="HostSettingChanged">
+                                            <ComboBoxItem Content="正在被控保护屏（带脱离被控按钮 · 推荐）" Tag="0" />
+                                            <ComboBoxItem Content="纯黑屏保护（右下角快捷键提示）" Tag="1" />
+                                            <ComboBoxItem Content="自定义壁纸保护（带底部脱离栏）" Tag="2" />
+                                        </ComboBox>
+                                    </controls:SettingsRowCard>
+
+                                    <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                    <controls:SettingsRowCard x:Name="RowHostAutoPrivacyOnConnect" IsGrouped="True"
+                                                              ShowIcon="False"
+                                                              Title="被控连接时自动开启隐私保护屏"
+                                                              Description="其他设备连入本机时自动展示隐私保护屏（随时可点「脱离被控」或按 Ctrl+Alt+Shift+Q 断开）">
+                                        <ToggleSwitch x:Name="HostAutoPrivacyOnConnectSwitch"
+                                                      Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                      Toggled="HostPermissionSwitch_Toggled" />
+                                    </controls:SettingsRowCard>
+
+                                    <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                    <controls:SettingsRowCard x:Name="RowHostLockOnDisconnect" IsGrouped="True"
+                                                              ShowIcon="False"
+                                                              Title="结束控制时自动进入 Windows 锁屏"
+                                                              Description="远控结束后自动返回 Windows 登录锁屏界面（不休眠、不断网），防止离开电脑后信息泄露">
+                                        <ToggleSwitch x:Name="HostLockOnDisconnectSwitch"
                                                       Style="{StaticResource OsmiumCompactToggleStyle}"
                                                       Toggled="HostPermissionSwitch_Toggled" />
                                     </controls:SettingsRowCard>

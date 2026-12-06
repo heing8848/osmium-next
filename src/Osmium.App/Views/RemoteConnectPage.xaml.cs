@@ -86,8 +86,11 @@ public sealed partial class RemoteConnectPage : Page
     private void UpdateConnectButtonState()
     {
         bool isLoggedIn = App.Engine.AccountService.IsLoggedIn;
+        bool isAccountLocked = App.Engine.AccountService.IsLocked;
         bool isHostControlled = App.Engine.Coordinator.IsHostStreaming;
-        bool canInteractOutgoing = isLoggedIn && !isHostControlled;
+        // Never lock out unauthenticated users from entering a LAN / Tailscale direct IP
+        // or self-hosted signaling device ID (critical for Mainland China login-free mode!).
+        bool canInteractOutgoing = !isAccountLocked && !isHostControlled;
 
         TargetDeviceIdBox.IsEnabled = canInteractOutgoing;
         TargetAccessCodeBox.IsEnabled = canInteractOutgoing;
@@ -96,7 +99,7 @@ public sealed partial class RemoteConnectPage : Page
         ClearHistoryBtn.IsEnabled = !isHostControlled;
         PartnerLoginHintPanel.Visibility = isLoggedIn ? Visibility.Collapsed : Visibility.Visible;
 
-        if (!isLoggedIn || isHostControlled)
+        if (!canInteractOutgoing)
         {
             if (_cooldownTimer.IsEnabled)
             {

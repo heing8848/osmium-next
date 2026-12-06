@@ -43,7 +43,7 @@ public sealed partial class RemoteConnectPage : Page
 
     private void RecentSessionsGrid_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (!App.Engine.AccountService.IsLoggedIn || App.Engine.Coordinator.IsHostStreaming) return;
+        if (App.Engine.AccountService.IsLocked || App.Engine.Coordinator.IsHostStreaming) return;
         if (e.ClickedItem is RecentSessionRecord rec)
         {
             TargetDeviceIdBox.Text = rec.FormattedId;
@@ -72,7 +72,7 @@ public sealed partial class RemoteConnectPage : Page
     private void ConnectInput_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == VirtualKey.Enter &&
-            App.Engine.AccountService.IsLoggedIn &&
+            !App.Engine.AccountService.IsLocked &&
             !App.Engine.Coordinator.IsHostStreaming &&
             App.Engine.Coordinator.RemainingConnectCooldownMs <= 0)
         {
@@ -92,7 +92,10 @@ public sealed partial class RemoteConnectPage : Page
             return;
         }
 
-        if (!App.Engine.AccountService.IsLoggedIn || App.Engine.AccountService.IsLocked)
+        // Allow unauthenticated Direct LAN / Tailscale IP and Self-Hosted Signaling connections
+        // (essential for Mainland China users without Google OAuth). Only block if the account is
+        // explicitly locked; Coordinator will fall back to DirectPeerSignaling automatically.
+        if (App.Engine.AccountService.IsLocked)
         {
             if (XamlRoot != null)
             {

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Osmium.Core.Models;
 using Osmium.Core.Network;
@@ -16,25 +17,52 @@ public sealed class MirroredNotificationDto
     public string AppName { get; init; } = string.Empty;
     public string Title { get; init; } = string.Empty;
     public string Body { get; init; } = string.Empty;
-    public string Kind { get; init; } = "notification"; // "notification" | "agent_approval" | "agent_question"
+    public string Kind { get; init; } = "notification"; // "notification" | "test" | "message" | "agent_approval" | "agent_question"
     public string ExtraJson { get; init; } = string.Empty;
+    public string OtpCode { get; init; } = string.Empty;
+    public string TransportLabel { get; init; } = "Direct";
     public long TimestampMs { get; init; }
 }
 
+public sealed record NotificationBroadcastResult(
+    int DeliveredCount,
+    int DirectDeliveredCount,
+    int SignalingDeliveredCount,
+    int AttemptedCount,
+    string SummaryMessage);
+
 /// <summary>
-/// Cross-device always-on notification mirroring over the existing same-account signaling channel.
-/// Works even when no remote desktop session is active, and bridges local AI Agent approvals/questions
-/// as push alerts to other online devices of the same account.
+/// NectarLink-inspired local-first cross-device notification &amp; message bridge.
+/// Primary transport: direct LAN / Tailscale TCP 47991 (`direct_notify` + real `direct_notify_ack`),
+/// working even without cloud login or when upstream signaling rejects quick-launch RPCs.
+/// Secondary transport: dedicated `notify_push`/`notify_ack` (self-hosted signaling) and
+/// legacy `quick_launch_validate_req` fallback with real ACK verification (never lies on failure).
 /// </summary>
-public sealed class NotificationMirrorService : IDisposable
+public sealed partial class NotificationMirrorService : IDisposable
 {
     public const string NotifySentinelPrefix = "__OSMIUM_NOTIFY__:";
+
+    private static readonly string[] OtpKeywords =
+    [
+        "验证码", "校验码", "动态码", "确认码", "安全码", "认证码", "口令",
+        "code", "otp", "pin", "passcode", "verification", "verify"
+    ];
+
+    private static readonly Regex SpecificOtpRegex = new(
+        @"(?:验证码|校验码|动态码|确认码|安全码|认证码|code|otp|pin|passcode)[\s:：是为]*([0-9]{4,8})",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex GenericOtpRegex = new(
+        @"(?<!\d)([0-9]{4,8})(?!\d)",
+        RegexOptions.Compiled);
 
     private readonly SettingsService _settings;
     private readonly AccountService _account;
     private readonly SignalingClient _signaling;
     private readonly LoggingService _log;
     private readonly ConcurrentDictionary<string, long> _recentHashes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<(bool Delivered, string Reason)>> _pendingAcks =
+        new(StringComparer.Ordinal);
     private readonly object _historyLock = new();
     private readonly List<MirroredNotificationDto> _recentReceived = new();
     private readonly Timer _wpnPollTimer;
@@ -53,6 +81,12 @@ public sealed class NotificationMirrorService : IDisposable
         _account = account;
         _signaling = signaling;
         _log = log;
+
+        _signaling.DirectNotificationHandler = HandleDirectNotification;
+        _signaling.NotifyPushReceived += OnSignalingNotifyPushReceived;
+        _signaling.NotifyAckReceived += OnSignalingNotifyAckReceived;
+        _signaling.QuickLaunchValidateResponseReceived += OnSignalingValidateResponseReceived;
+
         _wpnPollTimer = new Timer(_ => _ = PollWindowsNotificationsAsync(), null,
             TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(2));
     }
@@ -65,41 +99,138 @@ public sealed class NotificationMirrorService : IDisposable
         }
     }
 
+    public static string ExtractOtpCode(string? title, string? body)
+    {
+        string combined = $"{title}\n{body}";
+        if (string.IsNullOrWhiteSpace(combined)) return string.Empty;
+        string lower = combined.ToLowerInvariant();
+        bool hasKeyword = false;
+        foreach (string kw in OtpKeywords)
+        {
+            if (lower.Contains(kw, StringComparison.Ordinal))
+            {
+                hasKeyword = true;
+                break;
+            }
+        }
+        if (!hasKeyword) return string.Empty;
+
+        var m1 = SpecificOtpRegex.Match(combined);
+        if (m1.Success && m1.Groups.Count > 1) return m1.Groups[1].Value;
+        var m2 = GenericOtpRegex.Match(combined);
+        return m2.Success && m2.Groups.Count > 1 ? m2.Groups[1].Value : string.Empty;
+    }
+
+    private DirectNotifyAckResult HandleDirectNotification(DirectIncomingNotification incoming)
+    {
+        var (ok, reason) = ProcessIncomingJson(
+            incoming.SenderDeviceId,
+            incoming.SenderDeviceName,
+            incoming.PayloadJson,
+            transportLabel: "局域网/Tailscale 直连");
+        return new DirectNotifyAckResult(ok, reason);
+    }
+
+    private void OnSignalingNotifyPushReceived(string reqId, string senderDeviceId, string senderName, string payloadJson)
+    {
+        var (ok, reason) = ProcessIncomingJson(senderDeviceId, senderName, payloadJson, transportLabel: "信令通道");
+        if (!string.IsNullOrWhiteSpace(reqId) && !string.IsNullOrWhiteSpace(senderDeviceId))
+        {
+            _ = _signaling.SendNotifyAckAsync(reqId, senderDeviceId, ok, reason);
+        }
+    }
+
+    private void OnSignalingNotifyAckReceived(string reqId, bool delivered, string responderDeviceId, string reason)
+    {
+        if (_pendingAcks.TryRemove(reqId, out var tcs))
+        {
+            tcs.TrySetResult((delivered, reason));
+        }
+    }
+
+    private void OnSignalingValidateResponseReceived(QuickLaunchValidateResult res)
+    {
+        if (res != null && !string.IsNullOrWhiteSpace(res.RequestId) &&
+            _pendingAcks.TryRemove(res.RequestId, out var tcs))
+        {
+            tcs.TrySetResult((res.Ok, res.Reason ?? string.Empty));
+        }
+    }
+
     public bool HandleIncomingPayload(string requesterDeviceId, string base64Payload)
     {
-        if (!_settings.Settings.EnableNotificationMirroring) return false;
         if (string.IsNullOrWhiteSpace(base64Payload)) return false;
-
         try
         {
             string json = Encoding.UTF8.GetString(Convert.FromBase64String(base64Payload));
+            var (ok, _) = ProcessIncomingJson(requesterDeviceId, string.Empty, json, transportLabel: "信令通道");
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"[NotifyMirror] Failed to decode incoming base64 notification: {ex.Message}");
+            return false;
+        }
+    }
+
+    private (bool Delivered, string Reason) ProcessIncomingJson(
+        string requesterDeviceId,
+        string fallbackSrcName,
+        string json,
+        string transportLabel)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return (false, "EMPTY_PAYLOAD");
+
+        try
+        {
             using var doc = JsonDocument.Parse(json);
             var r = doc.RootElement;
             string appName = GetStr(r, "app");
             string title = GetStr(r, "title");
             string body = GetStr(r, "body");
             string srcName = GetStr(r, "srcName");
+            if (string.IsNullOrWhiteSpace(srcName)) srcName = fallbackSrcName;
             string kind = GetStr(r, "kind");
+            if (string.IsNullOrWhiteSpace(kind)) kind = "notification";
             string extra = GetStr(r, "extra");
             long ts = r.TryGetProperty("ts", out var tsEl) && tsEl.ValueKind == JsonValueKind.Number
                 ? tsEl.GetInt64()
                 : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-            if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body)) return false;
+            bool bypassMirrorToggle = kind is "test" or "message" or "agent_approval" or "agent_question";
+            if (!bypassMirrorToggle && !_settings.Settings.EnableNotificationMirroring)
+            {
+                return (false, "MIRROR_DISABLED");
+            }
 
-            string dedupKey = $"in:{requesterDeviceId}:{appName}:{title}:{body}";
-            if (!TryMarkHash(dedupKey, 10_000)) return true;
+            if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body))
+            {
+                return (false, "EMPTY_TEXT");
+            }
 
+            string normSender = DeviceIdentity.NormalizeDeviceId(requesterDeviceId);
+            string localId = DeviceIdentity.NormalizeDeviceId(_settings.Identity.DeviceId);
+            if (!string.IsNullOrEmpty(normSender) && string.Equals(normSender, localId, StringComparison.Ordinal))
+            {
+                return (false, "SELF_ECHO");
+            }
+
+            string dedupKey = $"in:{normSender}:{appName}:{title}:{body}";
+            if (!TryMarkHash(dedupKey, 10_000)) return (true, "DEDUP_OK");
+
+            string otp = ExtractOtpCode(title, body);
             var dto = new MirroredNotificationDto
             {
                 Id = Guid.NewGuid().ToString("N")[..10],
-                SourceDeviceId = DeviceIdentity.NormalizeDeviceId(requesterDeviceId),
-                SourceDeviceName = string.IsNullOrWhiteSpace(srcName) ? requesterDeviceId : srcName,
+                SourceDeviceId = normSender,
+                SourceDeviceName = string.IsNullOrWhiteSpace(srcName) ? (string.IsNullOrEmpty(normSender) ? "远端设备" : normSender) : srcName,
                 AppName = string.IsNullOrWhiteSpace(appName) ? "远端设备" : appName,
                 Title = title,
                 Body = body,
-                Kind = string.IsNullOrWhiteSpace(kind) ? "notification" : kind,
+                Kind = kind,
                 ExtraJson = extra,
+                OtpCode = otp,
+                TransportLabel = transportLabel,
                 TimestampMs = ts
             };
 
@@ -109,17 +240,18 @@ public sealed class NotificationMirrorService : IDisposable
                 if (_recentReceived.Count > 50) _recentReceived.RemoveRange(50, _recentReceived.Count - 50);
             }
 
+            _log.Info($"[NotifyMirror] Delivered from {dto.SourceDeviceName} via {transportLabel}: [{dto.AppName}] {dto.Title}");
             RemoteNotificationReceived?.Invoke(dto);
-            return true;
+            return (true, "DELIVERED");
         }
         catch (Exception ex)
         {
-            _log.Warn($"[NotifyMirror] Failed to decode incoming notification: {ex.Message}");
-            return false;
+            _log.Warn($"[NotifyMirror] Failed to decode incoming notification JSON: {ex.Message}");
+            return (false, "INVALID_JSON");
         }
     }
 
-    public async Task BroadcastLocalNotificationAsync(
+    public async Task<NotificationBroadcastResult> BroadcastLocalNotificationAsync(
         string appName,
         string title,
         string body,
@@ -127,47 +259,127 @@ public sealed class NotificationMirrorService : IDisposable
         string extraJson = "",
         bool forceEvenIfMirrorDisabled = false)
     {
-        if (!forceEvenIfMirrorDisabled && !_settings.Settings.EnableNotificationMirroring) return;
-        if (_signaling.State != SignalingConnectionState.Connected) return;
+        if (!forceEvenIfMirrorDisabled && !_settings.Settings.EnableNotificationMirroring)
+        {
+            return new NotificationBroadcastResult(0, 0, 0, 0, "未开启跨设备通知同步");
+        }
 
-        string dedupKey = $"out:{appName}:{title}:{body}";
-        if (!TryMarkHash(dedupKey, 8_000)) return;
+        string cleanTitle = Truncate(title, 120);
+        string cleanBody = Truncate(body, 280);
+        if (string.IsNullOrWhiteSpace(cleanTitle) && string.IsNullOrWhiteSpace(cleanBody))
+        {
+            return new NotificationBroadcastResult(0, 0, 0, 0, "通知内容为空");
+        }
+
+        string dedupKey = $"out:{kind}:{appName}:{cleanTitle}:{cleanBody}";
+        if (!forceEvenIfMirrorDisabled && !TryMarkHash(dedupKey, 8_000))
+        {
+            return new NotificationBroadcastResult(0, 0, 0, 0, "已去重跳过");
+        }
 
         string localId = DeviceIdentity.NormalizeDeviceId(_settings.Identity.DeviceId);
         string localName = string.IsNullOrWhiteSpace(_settings.Identity.DeviceName)
             ? Environment.MachineName
             : _settings.Identity.DeviceName;
 
-        var targets = _account.SameAccountDevices
-            .Where(d => d.IsOnline &&
-                        !string.Equals(DeviceIdentity.NormalizeDeviceId(d.DeviceId), localId, StringComparison.Ordinal))
-            .Take(8)
-            .ToList();
-        if (targets.Count == 0) return;
-
         string payloadJson = JsonSerializer.Serialize(new
         {
             app = Truncate(appName, 48),
-            title = Truncate(title, 120),
-            body = Truncate(body, 280),
+            title = cleanTitle,
+            body = cleanBody,
             srcName = Truncate(localName, 48),
             kind,
             extra = Truncate(extraJson, 200),
             ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
         });
-        string sentinelPath = NotifySentinelPrefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
 
-        foreach (var target in targets)
+        var onlineTargets = _account.SameAccountDevices
+            .Where(d => d.IsOnline &&
+                        !string.Equals(DeviceIdentity.NormalizeDeviceId(d.DeviceId), localId, StringComparison.Ordinal))
+            .Take(8)
+            .ToList();
+
+        // 1. Primary path (NectarLink local-first): Direct LAN / Tailscale TCP 47991 with real ACK!
+        string directReqId = "dntf_" + Guid.NewGuid().ToString("N")[..12];
+        var directRes = await _signaling.SendDirectNotificationAsync(
+            directReqId,
+            payloadJson,
+            onlineTargets.Select(t => t.DeviceId));
+
+        var deliveredIds = new HashSet<string>(directRes.DeliveredDeviceIds, StringComparer.OrdinalIgnoreCase);
+        int directDelivered = directRes.DeliveredCount;
+        int sigDelivered = 0;
+        int attempted = directRes.AttemptedCount;
+        var reasons = new List<string>(directRes.FailureReasons);
+
+        // 2. Secondary path: For online same-account peers NOT reached via Direct LAN/Tailscale,
+        //    try dedicated `notify_push` (self-hosted signaling) + `quick_launch_validate_req`
+        //    and wait for a REAL ACK instead of blindly assuming delivery!
+        if (_signaling.State == SignalingConnectionState.Connected && onlineTargets.Count > 0)
         {
-            try
+            string sentinelPath = NotifySentinelPrefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
+            var remainingTargets = onlineTargets
+                .Where(t => !deliveredIds.Contains(DeviceIdentity.NormalizeDeviceId(t.DeviceId)))
+                .ToList();
+
+            var sigTasks = remainingTargets.Select(async target =>
             {
+                string normTarget = DeviceIdentity.NormalizeDeviceId(target.DeviceId);
                 string reqId = "ntf_" + Guid.NewGuid().ToString("N")[..12];
-                await _signaling.SendQuickLaunchValidateRequestAsync(reqId, target.DeviceId, sentinelPath);
-            }
-            catch
-            {
-            }
+                var tcs = new TaskCompletionSource<(bool Delivered, string Reason)>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                _pendingAcks[reqId] = tcs;
+                Interlocked.Increment(ref attempted);
+                try
+                {
+                    bool sentPush = await _signaling.SendNotifyPushAsync(reqId, normTarget, payloadJson);
+                    bool sentLegacy = await _signaling.SendQuickLaunchValidateRequestAsync(reqId, normTarget, sentinelPath);
+                    if (!sentPush && !sentLegacy) return;
+
+                    using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2200));
+                    using var reg = timeoutCts.Token.Register(() => tcs.TrySetResult((false, "NO_ACK")));
+                    var (ok, reason) = await tcs.Task;
+                    if (ok)
+                    {
+                        Interlocked.Increment(ref sigDelivered);
+                        lock (deliveredIds) deliveredIds.Add(normTarget);
+                    }
+                    else if (!string.IsNullOrWhiteSpace(reason) && reason != "NO_ACK")
+                    {
+                        lock (reasons) reasons.Add($"{target.DeviceName}: {reason}");
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    _pendingAcks.TryRemove(reqId, out _);
+                }
+            }).ToList();
+
+            await Task.WhenAll(sigTasks);
         }
+
+        int totalDelivered = directDelivered + sigDelivered;
+        string summary;
+        if (totalDelivered > 0)
+        {
+            string routeInfo = directDelivered > 0 && sigDelivered > 0
+                ? $"直连 {directDelivered} 台 + 信令 {sigDelivered} 台"
+                : (directDelivered > 0 ? $"局域网/Tailscale 直连 {directDelivered} 台" : $"信令通道 {sigDelivered} 台");
+            summary = $"已送达 {totalDelivered} 台设备（{routeInfo}）";
+        }
+        else if (reasons.Count > 0)
+        {
+            summary = $"未送达：{string.Join("；", reasons.Take(2))}";
+        }
+        else
+        {
+            summary = "未检测到同局域网/Tailscale 在线设备（请确认对方已打开 Osmium Next 并连接同一 Wi-Fi 或 Tailscale）";
+        }
+
+        return new NotificationBroadcastResult(totalDelivered, directDelivered, sigDelivered, attempted, summary);
     }
 
     private bool TryMarkHash(string key, long ttlMs)
@@ -198,7 +410,8 @@ public sealed class NotificationMirrorService : IDisposable
 
     private async Task PollWindowsNotificationsAsync()
     {
-        if (!_settings.Settings.EnableNotificationMirroring || _signaling.State != SignalingConnectionState.Connected)
+        // Note: NectarLink local-first mirroring works over LAN/Tailscale even when cloud signaling is disconnected!
+        if (!_settings.Settings.EnableNotificationMirroring)
         {
             _lastWpnId = -1; // Re-baseline when toggled on so old toasts never replay
             return;
@@ -212,7 +425,8 @@ public sealed class NotificationMirrorService : IDisposable
                 "Microsoft", "Windows", "Notifications", "wpndatabase.db");
             if (!File.Exists(dbPath)) return;
 
-            string uri = "file:" + dbPath.Replace('\\', '/') + "?mode=ro";
+            // RFC 8089 file:/// URI with percent-encoding so user profiles containing spaces never fail sqlite3_open_v2
+            string uri = new Uri(dbPath).AbsoluteUri + "?mode=ro";
             if (sqlite3_open_v2(uri, out IntPtr db, 0x00000001 | 0x00000040, IntPtr.Zero) != 0 || db == IntPtr.Zero)
             {
                 if (db != IntPtr.Zero) sqlite3_close_v2(db);
@@ -260,9 +474,11 @@ public sealed class NotificationMirrorService : IDisposable
 
             foreach (var (_, appId, xml) in newToasts)
             {
-                if (appId.Contains("Osmium", StringComparison.OrdinalIgnoreCase)) continue;
+                if (IsBlockedSelfSource(appId)) continue;
                 var (title, body) = ParseWindowsToastXml(xml);
                 if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body)) continue;
+                // Guard against echoing our own mirrored balloon notifications back out
+                if (title.StartsWith("[", StringComparison.Ordinal) && title.Contains(']')) continue;
                 string friendlyApp = FormatWindowsAppId(appId);
                 await BroadcastLocalNotificationAsync(friendlyApp, title, body);
             }
@@ -276,13 +492,21 @@ public sealed class NotificationMirrorService : IDisposable
         }
     }
 
-    private static (string Title, string Body) ParseWindowsToastXml(string xml)
+    private static bool IsBlockedSelfSource(string appId)
+    {
+        if (string.IsNullOrWhiteSpace(appId)) return false;
+        return appId.Contains("Osmium", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static (string Title, string Body) ParseWindowsToastXml(string xml)
     {
         if (string.IsNullOrWhiteSpace(xml)) return (string.Empty, string.Empty);
         try
         {
             var doc = XDocument.Parse(xml);
-            var texts = doc.Descendants("text")
+            // Match by LocalName so toast payloads with a default XML namespace still parse cleanly!
+            var texts = doc.Descendants()
+                .Where(e => string.Equals(e.Name.LocalName, "text", StringComparison.OrdinalIgnoreCase))
                 .Select(e => (e.Value ?? string.Empty).Trim())
                 .Where(s => !string.IsNullOrEmpty(s))
                 .ToList();
@@ -344,7 +568,15 @@ public sealed class NotificationMirrorService : IDisposable
 
     public void Dispose()
     {
+        if (ReferenceEquals(_signaling.DirectNotificationHandler, (Func<DirectIncomingNotification, DirectNotifyAckResult>)HandleDirectNotification))
+        {
+            _signaling.DirectNotificationHandler = null;
+        }
+        _signaling.NotifyPushReceived -= OnSignalingNotifyPushReceived;
+        _signaling.NotifyAckReceived -= OnSignalingNotifyAckReceived;
+        _signaling.QuickLaunchValidateResponseReceived -= OnSignalingValidateResponseReceived;
         _wpnPollTimer.Dispose();
         _recentHashes.Clear();
+        _pendingAcks.Clear();
     }
 }

@@ -392,6 +392,31 @@ class PlatformBridge {
     }
   }
 
+  Future<bool> isPostNotificationsGranted() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'isPostNotificationsGranted',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> setNotificationSyncKeepAlive(bool enabled) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'setNotificationSyncKeepAlive',
+            {'enabled': enabled},
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> isNotificationListenerEnabled() async {
     if (!Platform.isAndroid) return false;
     try {

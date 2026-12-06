@@ -323,6 +323,13 @@ OSMIUM_API int32_t Osmium_StartHostSession(
 OSMIUM_API void Osmium_StopHostSession(void* hostHandle);
 OSMIUM_API int32_t Osmium_AttachHostAudioTransport(void* hostHandle, void* audioTransport);
 OSMIUM_API void Osmium_HostAllowPrivacyScreen(void* hostHandle, const wchar_t* wallpaperPath);
+OSMIUM_API void Osmium_HostConfigurePrivacyScreen(
+    void* hostHandle,
+    int32_t mode,
+    const wchar_t* wallpaperPath,
+    const wchar_t* logoPath,
+    const char* controllerNameUtf8,
+    int32_t autoShow);
 OSMIUM_API int32_t Osmium_HostSendAuxData(void* hostHandle, const uint8_t* data, int32_t length);
 
 OSMIUM_API int32_t Osmium_StartClientEmbedded(

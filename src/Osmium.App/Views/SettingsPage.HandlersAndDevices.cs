@@ -111,22 +111,76 @@ public sealed partial class SettingsPage : Page
         if (_loading) return;
         App.Engine.SettingsService.Settings.EnableNotificationMirroring = NotificationMirrorSwitch.IsOn;
         App.Engine.SettingsService.SaveSettings();
+        App.MainWindowInstance?.SyncTrayIconVisibility();
     }
 
     private async void TestNotifyMirrorBtn_Click(object sender, RoutedEventArgs e)
     {
         TestNotifyMirrorBtn.IsEnabled = false;
+        if (NotifyMirrorStatusText != null)
+        {
+            NotifyMirrorStatusText.Text = "正在通过局域网 / Tailscale 直连探测并发送测试通知...";
+            NotifyMirrorStatusText.Visibility = Visibility.Visible;
+        }
         try
         {
-            await App.Engine.NotificationMirror.BroadcastLocalNotificationAsync(
-                appName: "Osmium",
+            var res = await App.Engine.NotificationMirror.BroadcastLocalNotificationAsync(
+                appName: "Osmium Next",
                 title: "跨设备通知同步测试",
-                body: $"来自 {Environment.MachineName} 的测试通知（未连接远控也可送达）",
+                body: $"来自 {Environment.MachineName} 的直连测试通知（验证码示例 849201）",
+                kind: "test",
                 forceEvenIfMirrorDisabled: true);
+            if (NotifyMirrorStatusText != null)
+            {
+                NotifyMirrorStatusText.Text = res.SummaryMessage;
+                NotifyMirrorStatusText.Visibility = Visibility.Visible;
+            }
         }
         finally
         {
             TestNotifyMirrorBtn.IsEnabled = true;
+        }
+    }
+
+    private void QuickMessageBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Enter)
+        {
+            SendQuickMessageBtn_Click(sender, e);
+        }
+    }
+
+    private async void SendQuickMessageBtn_Click(object sender, RoutedEventArgs e)
+    {
+        string text = QuickMessageBox?.Text?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(text)) return;
+        if (SendQuickMessageBtn != null) SendQuickMessageBtn.IsEnabled = false;
+        if (NotifyMirrorStatusText != null)
+        {
+            NotifyMirrorStatusText.Text = "正在发送快捷消息...";
+            NotifyMirrorStatusText.Visibility = Visibility.Visible;
+        }
+        try
+        {
+            var res = await App.Engine.NotificationMirror.BroadcastLocalNotificationAsync(
+                appName: "信息传递助手",
+                title: $"来自 {Environment.MachineName} 的消息",
+                body: text,
+                kind: "message",
+                forceEvenIfMirrorDisabled: true);
+            if (NotifyMirrorStatusText != null)
+            {
+                NotifyMirrorStatusText.Text = res.SummaryMessage;
+                NotifyMirrorStatusText.Visibility = Visibility.Visible;
+            }
+            if (res.DeliveredCount > 0 && QuickMessageBox != null)
+            {
+                QuickMessageBox.Text = string.Empty;
+            }
+        }
+        finally
+        {
+            if (SendQuickMessageBtn != null) SendQuickMessageBtn.IsEnabled = true;
         }
     }
 

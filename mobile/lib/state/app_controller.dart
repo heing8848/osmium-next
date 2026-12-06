@@ -288,6 +288,7 @@ class AppController extends ChangeNotifier {
   StreamSubscription<void>? _sigQuickLaunchSyncSub;
   StreamSubscription<(String, String?)>? _sigDeviceIdSub;
   StreamSubscription<IncomingQuickLaunchValidateReqEvent>? _sigValidateReqSub;
+  StreamSubscription<IncomingNotifyPushEvent>? _sigNotifyPushSub;
   StreamSubscription<Map<String, dynamic>>? _postedNotifSub;
   StreamSubscription<AccountSessionData?>? _acctSub;
   final Map<String, int> _recentNotifHashes = <String, int>{};
@@ -313,6 +314,7 @@ class AppController extends ChangeNotifier {
     _identity = await settingsRepo.loadOrCreateIdentity();
     _settings = await settingsRepo.loadSettings();
     OsmiumHttpOverrides.bypassLocalProxy = _settings.bypassLocalProxy;
+    accountService.configureFromSignalingUrl(_settings.signalingServerUrl);
     _history = await settingsRepo.loadHistory();
     _deviceWallpapers = Map.unmodifiable(await wallpaperStore.loadAll());
     _account = await accountService.initialize();
@@ -321,7 +323,12 @@ class AppController extends ChangeNotifier {
       if (acc == null || acc.userId.isEmpty || acc.email.isEmpty) return null;
       return (userId: acc.userId, email: acc.email);
     };
+    signaling.directNotificationHandler = _handleDirectNotification;
     unawaited(signaling.loadDirectPeerCache());
+    unawaited(signaling.startDirectPeerListener());
+    if (_settings.enableNotificationMirroring) {
+      unawaited(platformBridge.setNotificationSyncKeepAlive(true));
+    }
 
     _sigStateSub = signaling.stateStream.listen((state) {
       _signalingState = state;
@@ -371,6 +378,10 @@ class AppController extends ChangeNotifier {
 
     _sigValidateReqSub = signaling.incomingValidateReqStream.listen((req) {
       unawaited(_handleIncomingValidateRequest(req));
+    });
+
+    _sigNotifyPushSub = signaling.notifyPushStream.listen((ev) {
+      unawaited(_handleIncomingNotifyPush(ev));
     });
 
     _postedNotifSub = platformBridge.postedNotifications.listen((payload) {
@@ -446,9 +457,10 @@ class AppController extends ChangeNotifier {
 
     _foregroundPresenceTimer?.cancel();
     _foregroundPresenceTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-      if (!_appInForeground || !accountService.isLoggedIn) return;
+      if (!_appInForeground && !_settings.enableNotificationMirroring) return;
+      if (!accountService.isLoggedIn) return;
       signaling.ensureAlive();
-      if (_activeTabIndex == 0) {
+      if (_appInForeground && _activeTabIndex == 0) {
         unawaited(refreshAccountDevices(silent: true));
       }
     });
@@ -752,15 +764,24 @@ class AppController extends ChangeNotifier {
     );
     final prevBypass = _settings.bypassLocalProxy;
     final prevAllowRemote = _settings.allowRemoteControl;
+    final prevNotifyMirror = _settings.enableNotificationMirroring;
     final nextSig = SignalingClient.normalizeServerUrl(next.signalingServerUrl);
     _settings = next;
     OsmiumHttpOverrides.bypassLocalProxy = next.bypassLocalProxy;
     if (nextSig != prevSig) {
       _signalingEverConnected = false;
       _unreachableAlertArmed = true;
+      accountService.configureFromSignalingUrl(nextSig);
       signaling.updateServerUrl(nextSig);
     } else if (next.bypassLocalProxy != prevBypass) {
       signaling.forceReconnect();
+    }
+    if (next.enableNotificationMirroring != prevNotifyMirror) {
+      unawaited(
+        platformBridge.setNotificationSyncKeepAlive(
+          next.enableNotificationMirroring,
+        ),
+      );
     }
     if (next.allowRemoteControl != prevAllowRemote) {
       signaling.updateAllowRemote(next.allowRemoteControl);
@@ -1115,44 +1136,115 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<({bool delivered, String reason})> _handleDirectNotification(
+    DirectIncomingNotification incoming,
+  ) {
+    return _processIncomingNotificationMap(
+      senderDeviceId: incoming.senderDeviceId,
+      fallbackSrcName: incoming.senderDeviceName,
+      payload: incoming.payload,
+    );
+  }
+
+  Future<void> _handleIncomingNotifyPush(IncomingNotifyPushEvent ev) async {
+    ({bool delivered, String reason}) res = (
+      delivered: false,
+      reason: 'INVALID_JSON',
+    );
+    try {
+      final decoded = jsonDecode(ev.payloadJson);
+      if (decoded is Map<String, dynamic>) {
+        res = await _processIncomingNotificationMap(
+          senderDeviceId: ev.senderDeviceId,
+          fallbackSrcName: ev.senderDeviceName,
+          payload: decoded,
+        );
+      }
+    } catch (_) {}
+    if (ev.requestId.isNotEmpty && ev.senderDeviceId.isNotEmpty) {
+      signaling.sendNotifyAck(
+        requestId: ev.requestId,
+        requesterDeviceId: ev.senderDeviceId,
+        delivered: res.delivered,
+        reason: res.reason,
+      );
+    }
+  }
+
+  Future<({bool delivered, String reason})> _processIncomingNotificationMap({
+    required String senderDeviceId,
+    required String fallbackSrcName,
+    required Map<String, dynamic> payload,
+  }) async {
+    final appName = (payload['app'] ?? '').toString().trim();
+    final title = (payload['title'] ?? '').toString().trim();
+    final body = (payload['body'] ?? '').toString().trim();
+    final srcName = (payload['srcName'] ?? '').toString().trim();
+    final kind = (payload['kind'] ?? 'notification').toString().trim();
+    final bypassMirrorToggle =
+        kind == 'test' ||
+        kind == 'message' ||
+        kind == 'agent_approval' ||
+        kind == 'agent_question';
+    if (!bypassMirrorToggle && !_settings.enableNotificationMirroring) {
+      return (delivered: false, reason: 'MIRROR_DISABLED');
+    }
+    if (title.isEmpty && body.isEmpty) {
+      return (delivered: false, reason: 'EMPTY_TEXT');
+    }
+
+    final normSender = DeviceIdentity.normalizeDeviceId(senderDeviceId);
+    final localId = DeviceIdentity.normalizeDeviceId(_identity.deviceId);
+    if (normSender.isNotEmpty && normSender == localId) {
+      return (delivered: false, reason: 'SELF_ECHO');
+    }
+
+    final dedupKey = 'in:$normSender:$appName:$title:$body';
+    if (!_tryMarkNotifHash(dedupKey, 10000)) {
+      return (delivered: true, reason: 'DEDUP_OK');
+    }
+
+    final displaySender = srcName.isNotEmpty
+        ? srcName
+        : (fallbackSrcName.isNotEmpty ? fallbackSrcName : senderDeviceId);
+    final shown = await platformBridge.showMirroredNotification(
+      title: title.isNotEmpty ? title : appName,
+      body: body.isNotEmpty ? body : title,
+      appName: appName,
+      fromDevice: displaySender,
+    );
+    return (
+      delivered: shown,
+      reason: shown ? 'DELIVERED' : 'PERMISSION_DENIED',
+    );
+  }
+
   Future<void> _handleIncomingValidateRequest(
     IncomingQuickLaunchValidateReqEvent req,
   ) async {
     if (!req.path.startsWith(notifyMirrorPrefix)) {
       return;
     }
-    var ok = false;
+    ({bool delivered, String reason}) res = (
+      delivered: false,
+      reason: 'INVALID_PAYLOAD',
+    );
     try {
       final b64 = req.path.substring(notifyMirrorPrefix.length).trim();
       final decoded = jsonDecode(utf8.decode(base64Decode(b64)));
       if (decoded is Map<String, dynamic>) {
-        final appName = (decoded['app'] ?? '').toString().trim();
-        final title = (decoded['title'] ?? '').toString().trim();
-        final body = (decoded['body'] ?? '').toString().trim();
-        final srcName = (decoded['srcName'] ?? '').toString().trim();
-        final kind = (decoded['kind'] ?? 'notification').toString().trim();
-        final isAgentUrgent =
-            kind == 'agent_approval' || kind == 'agent_question';
-        if ((_settings.enableNotificationMirroring || isAgentUrgent) &&
-            (title.isNotEmpty || body.isNotEmpty)) {
-          final dedupKey = 'in:${req.requesterDeviceId}:$appName:$title:$body';
-          if (_tryMarkNotifHash(dedupKey, 10000)) {
-            await platformBridge.showMirroredNotification(
-              title: title.isNotEmpty ? title : appName,
-              body: body.isNotEmpty ? body : title,
-              appName: appName,
-              fromDevice: srcName.isNotEmpty ? srcName : req.requesterDeviceId,
-            );
-          }
-          ok = true;
-        }
+        res = await _processIncomingNotificationMap(
+          senderDeviceId: req.requesterDeviceId,
+          fallbackSrcName: req.requesterDeviceId,
+          payload: decoded,
+        );
       }
     } catch (_) {}
     signaling.sendQuickLaunchValidateResponse(
       requestId: req.requestId,
       requesterDeviceId: req.requesterDeviceId,
-      ok: ok,
-      reason: ok ? 'DELIVERED' : 'IGNORED',
+      ok: res.delivered,
+      reason: res.reason,
     );
   }
 
@@ -1163,18 +1255,55 @@ class AppController extends ChangeNotifier {
     String kind = 'notification',
     bool force = false,
   }) async {
-    if (!force && !_settings.enableNotificationMirroring) return 0;
-    if (signaling.state != SignalingConnectionState.connected) return 0;
+    final res = await broadcastLocalNotificationDetailed(
+      appName: appName,
+      title: title,
+      body: body,
+      kind: kind,
+      force: force,
+    );
+    return res.deliveredCount;
+  }
+
+  Future<({int deliveredCount, int directCount, int signalingCount, String summary})>
+  broadcastLocalNotificationDetailed({
+    required String appName,
+    required String title,
+    required String body,
+    String kind = 'notification',
+    bool force = false,
+  }) async {
+    if (!force && !_settings.enableNotificationMirroring) {
+      return (
+        deliveredCount: 0,
+        directCount: 0,
+        signalingCount: 0,
+        summary: '未开启跨设备通知同步',
+      );
+    }
     final cleanTitle = title.replaceAll('\r', '').trim();
     final cleanBody = body.replaceAll('\r', '').trim();
-    if (cleanTitle.isEmpty && cleanBody.isEmpty) return 0;
+    if (cleanTitle.isEmpty && cleanBody.isEmpty) {
+      return (
+        deliveredCount: 0,
+        directCount: 0,
+        signalingCount: 0,
+        summary: '通知内容为空',
+      );
+    }
 
-    if (!force && !_tryMarkNotifHash('out:$appName:$cleanTitle:$cleanBody', 8000)) {
-      return 0;
+    if (!force &&
+        !_tryMarkNotifHash('out:$kind:$appName:$cleanTitle:$cleanBody', 8000)) {
+      return (
+        deliveredCount: 0,
+        directCount: 0,
+        signalingCount: 0,
+        summary: '已去重跳过',
+      );
     }
 
     final localId = DeviceIdentity.normalizeDeviceId(_identity.deviceId);
-    final targets = _accountDevices
+    final onlineTargets = _accountDevices
         .where(
           (d) =>
               d.isOnline &&
@@ -1182,36 +1311,117 @@ class AppController extends ChangeNotifier {
         )
         .take(8)
         .toList();
-    if (targets.isEmpty) return 0;
 
     String clip(String s, int maxLen) =>
         s.length <= maxLen ? s : '${s.substring(0, maxLen)}…';
 
-    final payloadJson = jsonEncode({
+    final payloadMap = <String, dynamic>{
       'app': clip(appName.trim(), 48),
       'title': clip(cleanTitle, 120),
       'body': clip(cleanBody, 280),
       'srcName': clip(_identity.deviceName, 48),
       'kind': kind,
       'ts': DateTime.now().millisecondsSinceEpoch,
-    });
-    final sentinelPath =
-        '$notifyMirrorPrefix${base64Encode(utf8.encode(payloadJson))}';
+    };
+    final payloadJson = jsonEncode(payloadMap);
 
-    var sentCount = 0;
+    // 1. Primary path (NectarLink local-first): Direct LAN / Tailscale TCP 47991 with real ACK!
     final rng = Random.secure();
-    for (final target in targets) {
-      final reqId =
-          'ntf_${DateTime.now().microsecondsSinceEpoch}_${rng.nextInt(0xFFFF)}';
-      if (signaling.sendQuickLaunchValidateRequest(
-        requestId: reqId,
-        targetDeviceId: target.deviceId,
-        path: sentinelPath,
-      )) {
-        sentCount++;
-      }
+    final directReqId =
+        'dntf_${DateTime.now().microsecondsSinceEpoch}_${rng.nextInt(0xFFFF)}';
+    final directRes = await signaling.sendDirectNotification(
+      requestId: directReqId,
+      payload: payloadMap,
+      preferredDeviceIds: onlineTargets.map((t) => t.deviceId),
+    );
+
+    final deliveredIds = <String>{...directRes.deliveredDeviceIds};
+    final failureReasons = <String>[...directRes.failureReasons];
+    var sigDelivered = 0;
+
+    // 2. Secondary path: Self-hosted `notify_push` + Cloud fallback with REAL ACK verification
+    if (signaling.state == SignalingConnectionState.connected &&
+        onlineTargets.isNotEmpty) {
+      final sentinelPath =
+          '$notifyMirrorPrefix${base64Encode(utf8.encode(payloadJson))}';
+      final remaining = onlineTargets
+          .where(
+            (t) => !deliveredIds.contains(
+              DeviceIdentity.normalizeDeviceId(t.deviceId),
+            ),
+          )
+          .toList();
+
+      await Future.wait(
+        remaining.map((target) async {
+          final normTarget = DeviceIdentity.normalizeDeviceId(target.deviceId);
+          final reqId =
+              'ntf_${DateTime.now().microsecondsSinceEpoch}_${rng.nextInt(0xFFFF)}';
+          final completer = Completer<({bool ok, String reason})>();
+          late final StreamSubscription<NotifyAckEvent> ackSub;
+          late final StreamSubscription<QuickLaunchValidateResponseEvent> valSub;
+          ackSub = signaling.notifyAckStream.listen((evt) {
+            if (evt.requestId == reqId && !completer.isCompleted) {
+              completer.complete((ok: evt.delivered, reason: evt.reason));
+            }
+          });
+          valSub = signaling.quickLaunchValidateResponseStream.listen((evt) {
+            if (evt.requestId == reqId && !completer.isCompleted) {
+              completer.complete((ok: evt.ok, reason: evt.reason));
+            }
+          });
+          try {
+            final s1 = signaling.sendNotifyPush(
+              requestId: reqId,
+              targetDeviceId: normTarget,
+              payloadJson: payloadJson,
+            );
+            final s2 = signaling.sendQuickLaunchValidateRequest(
+              requestId: reqId,
+              targetDeviceId: normTarget,
+              path: sentinelPath,
+            );
+            if (!s1 && !s2) return;
+            final ack = await completer.future.timeout(
+              const Duration(milliseconds: 2200),
+              onTimeout: () => (ok: false, reason: 'NO_ACK'),
+            );
+            if (ack.ok) {
+              sigDelivered++;
+              deliveredIds.add(normTarget);
+            } else if (ack.reason.isNotEmpty && ack.reason != 'NO_ACK') {
+              failureReasons.add('${target.displayName}: ${ack.reason}');
+            }
+          } finally {
+            await ackSub.cancel();
+            await valSub.cancel();
+          }
+        }),
+      );
     }
-    return sentCount;
+
+    final total = directRes.deliveredCount + sigDelivered;
+    final String summary;
+    if (total > 0) {
+      if (directRes.deliveredCount > 0 && sigDelivered > 0) {
+        summary = '已送达 $total 台（直连 ${directRes.deliveredCount} + 信令 $sigDelivered）';
+      } else if (directRes.deliveredCount > 0) {
+        summary = '已直连送达 ${directRes.deliveredCount} 台设备';
+      } else {
+        summary = '已通过信令送达 $sigDelivered 台设备';
+      }
+    } else if (failureReasons.isNotEmpty) {
+      summary = '未送达：${failureReasons.take(2).join('；')}';
+    } else {
+      summary = '未发现同局域网/Tailscale 在线设备';
+    }
+
+    return (
+      deliveredCount: total,
+      directCount: directRes.deliveredCount,
+      signalingCount: sigDelivered,
+      summary: summary,
+    );
   }
 
   bool _tryMarkNotifHash(String key, int ttlMs) {
@@ -1520,6 +1730,8 @@ class AppController extends ChangeNotifier {
     _sigQuickLaunchSyncSub?.cancel();
     _sigDeviceIdSub?.cancel();
     _sigValidateReqSub?.cancel();
+    _sigNotifyPushSub?.cancel();
+    signaling.directNotificationHandler = null;
     _postedNotifSub?.cancel();
     _acctSub?.cancel();
     hostController.removeListener(_onHostControllerChanged);

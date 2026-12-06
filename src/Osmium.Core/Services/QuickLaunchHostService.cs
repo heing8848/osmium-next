@@ -769,7 +769,19 @@ public sealed class QuickLaunchHostService : IDisposable
                 }
                 else
                 {
-                    string reqJson = req.Path[AgentRpcPrefix.Length..];
+                    string rawAgentArg = req.Path[AgentRpcPrefix.Length..].Trim();
+                    string reqJson = rawAgentArg;
+                    if (!rawAgentArg.StartsWith('{'))
+                    {
+                        try
+                        {
+                            reqJson = Encoding.UTF8.GetString(Convert.FromBase64String(rawAgentArg));
+                        }
+                        catch
+                        {
+                            reqJson = rawAgentArg;
+                        }
+                    }
                     string respJson = await AgentHarness.HandleRpcAsync(reqJson);
                     string dataUri = "data:image/png;base64," + Convert.ToBase64String(Encoding.UTF8.GetBytes(respJson));
                     res = new QuickLaunchValidateResult

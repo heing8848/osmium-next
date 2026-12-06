@@ -913,6 +913,60 @@ namespace
                   << std::endl;
         return 0;
     }
+
+    int TestNext29SecondDisplayAndPrivacyExport()
+    {
+        // 1) Asymmetric multi-monitor Extended Second Display (makePrimary=false) edge-touch invariant:
+        //    Mon0 Primary (0, 0, 1920x1080), Mon1 Rightmost (1920, -400, 2560x1440).
+        //    Extended Second Display MUST touch Mon1 at left=4480, top=-400 (NOT primaryTop=0 where a
+        //    small height could float off-edge and get rejected by Windows SetDisplayConfig!).
+        std::vector<osmium::DisplayMonitorSnapshot> asymPhys;
+        osmium::DisplayMonitorSnapshot m0{};
+        m0.gdiDeviceName = L"\\\\.\\DISPLAY1";
+        m0.left = 0; m0.top = 0; m0.width = 1920; m0.height = 1080; m0.isPrimary = true;
+        asymPhys.push_back(m0);
+
+        osmium::DisplayMonitorSnapshot m1{};
+        m1.gdiDeviceName = L"\\\\.\\DISPLAY2";
+        m1.left = 1920; m1.top = -400; m1.width = 2560; m1.height = 1440; m1.isPrimary = false;
+        asymPhys.push_back(m1);
+
+        osmium::VirtualDisplayConfigRequest extReq{};
+        extReq.enabled = true;
+        extReq.makePrimary = false;
+        extReq.projectionMode = 2;
+        extReq.isolateInput = false;
+        extReq.width = 2560;
+        extReq.height = 1600;
+        extReq.refreshRateHz = 120;
+        extReq.dpiScalePercent = 150;
+
+        const auto extPlan = osmium::VirtualDisplayManager::ComputeVirtualPrimaryLayout(
+            asymPhys, extReq, L"\\\\.\\DISPLAY3");
+        if (!extPlan.virtualPrimary.isVirtual || extPlan.virtualPrimary.isPrimary ||
+            extPlan.virtualPrimary.left != 4480 || extPlan.virtualPrimary.top != -400 ||
+            extPlan.physicalExtended.size() != 2 || !extPlan.physicalExtended[0].isPrimary)
+        {
+            return Fail("Next29.ExtendedSecondDisplayTopology",
+                        "Expected non-primary second display at (4480,-400), got (" +
+                        std::to_string(extPlan.virtualPrimary.left) + "," +
+                        std::to_string(extPlan.virtualPrimary.top) + ") primary=" +
+                        std::to_string(extPlan.virtualPrimary.isPrimary ? 1 : 0));
+        }
+
+        // 2) Verify Osmium_HostConfigurePrivacyScreen is cleanly exported by OsmiumEngine.dll
+        HMODULE hMod = GetModuleHandleW(L"OsmiumEngine.dll");
+        if (!hMod) hMod = LoadLibraryW(L"OsmiumEngine.dll");
+        if (!hMod || !GetProcAddress(hMod, "Osmium_HostConfigurePrivacyScreen"))
+        {
+            return Fail("Next29.PrivacyScreenExport",
+                        "Osmium_HostConfigurePrivacyScreen export missing from OsmiumEngine.dll");
+        }
+
+        std::cout << "[PASS] next-2.9 Extended Second Display Edge-Touch Topology (4480,-400) & Privacy Shield DLL Export"
+                  << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -928,6 +982,7 @@ int main(int argc, char** argv)
         rc |= TestFiveMonitorVirtualPrimaryTopology();
         rc |= TestVirtualDisplayFastLookupAndDriverProbe();
         rc |= TestNext28MouseMtuAndReorderInvariants();
+        rc |= TestNext29SecondDisplayAndPrivacyExport();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {

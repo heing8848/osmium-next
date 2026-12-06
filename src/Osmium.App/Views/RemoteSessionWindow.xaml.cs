@@ -370,7 +370,7 @@ public sealed partial class RemoteSessionWindow : Window
         _virtualDisplayReqHeight = s.ClientVirtualDisplayHeight;
         _virtualDisplayReqDpi = s.ClientVirtualDisplayDpiPercent;
         _virtualDisplayReqOrientation = Math.Clamp(s.ClientVirtualDisplayOrientation, 0, 3);
-        _virtualDisplayProjectionMode = Math.Clamp(s.ClientVirtualDisplayProjectionMode, 0, 2);
+        _virtualDisplayProjectionMode = Math.Clamp(s.ClientVirtualDisplayProjectionMode, 0, 3);
 
         _uiTimer = DispatcherQueue.CreateTimer();
         _uiTimer.Interval = TimeSpan.FromMilliseconds(250);

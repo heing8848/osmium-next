@@ -132,6 +132,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   bool _copied = false;
   Timer? _copiedTimer;
   ValueNotifier<bool>? _dockHidden;
+  bool _postNotifGranted = false;
   bool _notifListenerEnabled = false;
   bool _accessibilityEnabled = false;
   bool _screenCaptureReady = false;
@@ -154,16 +155,60 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   Future<void> _refreshNativePermissionStates() async {
     final bridge = ref.read(platformBridgeProvider);
     final results = await Future.wait<bool>([
+      bridge.isPostNotificationsGranted(),
       bridge.isNotificationListenerEnabled(),
       bridge.isAccessibilityEnabled(),
       bridge.isScreenCaptureReady(),
     ]);
     if (!mounted) return;
     setState(() {
-      _notifListenerEnabled = results[0];
-      _accessibilityEnabled = results[1];
-      _screenCaptureReady = results[2];
+      _postNotifGranted = results[0];
+      _notifListenerEnabled = results[1];
+      _accessibilityEnabled = results[2];
+      _screenCaptureReady = results[3];
     });
+  }
+
+  Future<void> _showQuickMessageDialog(AppController app) async {
+    final msgCtrl = TextEditingController();
+    final sent = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('信息传递助手'),
+        content: TextField(
+          controller: msgCtrl,
+          autofocus: true,
+          maxLines: 4,
+          minLines: 2,
+          decoration: const InputDecoration(
+            hintText: '输入文字、链接或验证码，直连发送到同网段电脑...',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(msgCtrl.text.trim()),
+            child: const Text('发送'),
+          ),
+        ],
+      ),
+    );
+    msgCtrl.dispose();
+    if (sent == null || sent.isEmpty || !mounted) return;
+    setState(() => _notifyTestFeedback = '正在直连发送快捷消息...');
+    final res = await app.broadcastLocalNotificationDetailed(
+      appName: '信息传递助手',
+      title: '来自「${app.identity.deviceName}」的消息',
+      body: sent,
+      kind: 'message',
+      force: true,
+    );
+    if (!mounted) return;
+    setState(() => _notifyTestFeedback = res.summary);
   }
 
   @override
@@ -2003,7 +2048,8 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                             child: Column(
                               children: [
                                 MiuixSwitchPreference(
-                                  title: '跨设备通知同步（常驻）',
+                                  title: '跨设备通知同步（直连常驻）',
+                                  summary: '同一 Wi-Fi / Tailscale 下双向直传通知与验证码，免登录可用',
                                   startAction: const OsmiumPrefIcon(
                                     Icons.notifications_active_outlined,
                                   ),
@@ -2024,7 +2070,31 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 ),
                                 const OsmiumCardDivider(),
                                 MiuixArrowPreference(
+                                  title: '通知弹出权限（接收电脑通知）',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.notifications_none_rounded,
+                                  ),
+                                  endActions: [
+                                    MiuixText(
+                                      _postNotifGranted ? '已授权' : '点击授权',
+                                      style: theme.textStyles.body2,
+                                      color: _postNotifGranted
+                                          ? const Color(0xFF10B981)
+                                          : colors.primary,
+                                    ),
+                                  ],
+                                  onClick: () async {
+                                    OsmiumHaptics.selection();
+                                    await ref
+                                        .read(platformBridgeProvider)
+                                        .requestPostNotificationsPermission();
+                                    await _refreshNativePermissionStates();
+                                  },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixArrowPreference(
                                   title: '通知读取权限（同步手机通知到电脑）',
+                                  summary: '若 Android 13+ 灰显，请在应用信息右上角点「允许受限设置」',
                                   startAction: const OsmiumPrefIcon(
                                     Icons.mark_chat_unread_outlined,
                                   ),
@@ -2047,35 +2117,38 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 const OsmiumCardDivider(),
                                 MiuixArrowPreference(
                                   title: '发送测试通知到其他设备',
+                                  summary: _notifyTestFeedback,
                                   startAction: const OsmiumPrefIcon(
                                     Icons.send_to_mobile_outlined,
                                   ),
-                                  endActions: _notifyTestFeedback != null
-                                      ? [
-                                          MiuixText(
-                                            _notifyTestFeedback!,
-                                            style: theme.textStyles.body2,
-                                            color: colors.primary,
-                                          ),
-                                        ]
-                                      : const [],
                                   onClick: () async {
                                     OsmiumHaptics.confirm();
-                                    final count = await app
-                                        .broadcastLocalNotification(
-                                          appName: 'Osmium',
+                                    setState(() {
+                                      _notifyTestFeedback = '正在直连探测并发送...';
+                                    });
+                                    final res = await app
+                                        .broadcastLocalNotificationDetailed(
+                                          appName: 'Osmium Next',
                                           title: '跨设备通知测试',
                                           body:
-                                              '来自「${app.identity.deviceName}」的实时通知推送',
+                                              '来自「${app.identity.deviceName}」的直连推送（验证码示例 849201）',
+                                          kind: 'test',
                                           force: true,
                                         );
                                     if (!mounted) return;
                                     setState(() {
-                                      _notifyTestFeedback = count > 0
-                                          ? '已发至 $count 台'
-                                          : '无在线同账号设备';
+                                      _notifyTestFeedback = res.summary;
                                     });
                                   },
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixArrowPreference(
+                                  title: '信息传递助手（发消息到电脑）',
+                                  summary: '一键推送文字、链接或验证码到同网段电脑弹窗',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.chat_bubble_outline_rounded,
+                                  ),
+                                  onClick: () => _showQuickMessageDialog(app),
                                 ),
                                 const OsmiumCardDivider(),
                                 MiuixSwitchPreference(

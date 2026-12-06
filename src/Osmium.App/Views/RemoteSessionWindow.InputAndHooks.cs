@@ -281,7 +281,7 @@ public sealed partial class RemoteSessionWindow : Window
         }
 
         var ptCur = e.GetCurrentPoint(VideoInputSurface);
-        if (!_isCursorCaptured)
+        if (!_isCursorCaptured && _isWindowFocused && !_remoteCursorUseVideo)
         {
             PositionRemoteCursorOverlay(ptCur.Position);
         }

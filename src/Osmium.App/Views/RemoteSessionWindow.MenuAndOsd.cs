@@ -65,7 +65,7 @@ public sealed partial class RemoteSessionWindow : Window
         if ((((uint)wmSetCursorLParam.ToInt64()) & 0xFFFFU) != 1U) return false;
         bool hasRemoteCursorBitmap = RemoteCursorImage?.Source != null && _remoteCursorW > 0 && _remoteCursorH > 0;
         bool useRemoteOrHostCursor = _hasRemoteCursorStream
-            ? (!_remoteCursorUseVideo && (!_remoteCursorVisible || hasRemoteCursorBitmap))
+            ? (_remoteCursorUseVideo || !_remoteCursorVisible || hasRemoteCursorBitmap)
             : (_mouseMode != 0);
         if (!useRemoteOrHostCursor || !_firstVideoFrameSeen || !_isWindowFocused || _remoteSessionEnded ||
             _openFlyoutCount > 0 || _pointerInTopBar || IsWindowMinimizedOrHidden())
@@ -272,7 +272,7 @@ public sealed partial class RemoteSessionWindow : Window
         if (_isClosed || RemoteCursorImage == null) return;
         bool hasRemoteCursorBitmap = RemoteCursorImage.Source != null && _remoteCursorW > 0 && _remoteCursorH > 0;
         bool useRemoteOrHostCursor = _hasRemoteCursorStream
-            ? (!_remoteCursorUseVideo && (!_remoteCursorVisible || hasRemoteCursorBitmap))
+            ? (_remoteCursorUseVideo || !_remoteCursorVisible || hasRemoteCursorBitmap)
             : (_mouseMode != 0);
         bool overActiveVideo =
             _firstVideoFrameSeen &&
@@ -286,6 +286,7 @@ public sealed partial class RemoteSessionWindow : Window
         bool hideLocalOsArrow = _isCursorCaptured || (useRemoteOrHostCursor && overActiveVideo);
 
         InputCursor? target = hideLocalOsArrow ? EnsureWinUiBlankCursor() : null;
+        RootSessionGrid.CustomCursor = target;
         VideoInputSurface.CustomCursor = target;
         VideoStageGrid.CustomCursor = target;
 
@@ -1492,6 +1493,37 @@ public sealed partial class RemoteSessionWindow : Window
     {
         if (_clientHandle == IntPtr.Zero || !_hostStatus.AllowPrivacyScreen || !PrivacyScreenMenuItem.IsEnabled) return;
         NativeMethods.Osmium_ClientSendSystemAction(_clientHandle, _hostStatus.PrivacyScreenActive ? 7 : 6);
+    }
+
+    private void LockHostNow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_clientHandle == IntPtr.Zero || _remoteSessionEnded) return;
+        NativeMethods.Osmium_ClientSendSystemAction(_clientHandle, 3); // SystemActionId::LockWorkstation
+        ShowTopToast("已向被控电脑发送锁屏指令（进入 Windows 密码锁屏，不休眠）");
+    }
+
+    private async void DisconnectAndLockBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosed) return;
+        if (_clientHandle != IntPtr.Zero && !_remoteSessionEnded)
+        {
+            ShowTopToast("正在安全锁定被控电脑并断开远程连接...");
+            if (_hostStatus.VirtualDisplayActive)
+            {
+                var (reqW, reqH, reqDpi, reqOrient) = ResolveDesiredVirtualDisplayParams();
+                SendVirtualDisplayRequest(false, reqW, reqH, reqDpi, reqOrient);
+                await Task.Delay(450);
+            }
+            if (_clientHandle != IntPtr.Zero && !_isClosed)
+            {
+                NativeMethods.Osmium_ClientSendSystemAction(_clientHandle, 3); // SystemActionId::LockWorkstation
+                await Task.Delay(180);
+            }
+        }
+        if (!_isClosed)
+        {
+            Close();
+        }
     }
 
     private void SendCtrlAltDel_Click(object sender, RoutedEventArgs e)

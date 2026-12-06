@@ -17,10 +17,13 @@ internal sealed class TrayIconHelper : IDisposable
     private const uint NimAdd = 0x00000000;
     private const uint NimModify = 0x00000001;
     private const uint NimDelete = 0x00000002;
+    private const uint NimSetVersion = 0x00000004;
+    private const uint NotifyIconVersion4 = 4;
     private const uint NifMessage = 0x00000001;
     private const uint NifIcon = 0x00000002;
     private const uint NifTip = 0x00000004;
     private const uint NifInfo = 0x00000010;
+    private const uint NifShowTip = 0x00000080;
 
     private const uint NiifInfo = 0x00000001;
     private const uint NiifUser = 0x00000004;
@@ -195,7 +198,7 @@ internal sealed class TrayIconHelper : IDisposable
     private void AddOrModifyIcon(string tooltip)
     {
         var nid = CreateBaseNotifyIconData();
-        nid.uFlags = NifMessage | NifIcon | NifTip;
+        nid.uFlags = NifMessage | NifIcon | NifTip | NifShowTip;
         nid.uCallbackMessage = WmTrayCallback;
         nid.hIcon = _hIcon;
         nid.szTip = TruncateTip(tooltip);
@@ -203,6 +206,12 @@ internal sealed class TrayIconHelper : IDisposable
         if (!_iconAdded)
         {
             _iconAdded = ShellNotifyIcon(NimAdd, ref nid);
+            if (_iconAdded)
+            {
+                var ver = CreateBaseNotifyIconData();
+                ver.uTimeoutOrVersion = NotifyIconVersion4;
+                ShellNotifyIcon(NimSetVersion, ref ver);
+            }
         }
         else
         {

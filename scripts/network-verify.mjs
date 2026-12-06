@@ -428,7 +428,63 @@ function verifyCrossPlatformSourceInvariants(mode) {
       throw new Error('VirtualDisplayManager must return "default" on hybrid Intel iGPU + discrete GPU laptops');
     }
 
-    console.log('[PASS] Osmium IDD sources, Virtual Display low-latency & next-2.8 3D mouse/video/audio invariants verified');
+    // next-2.9 Double-Cursor Elimination, Privacy Shield + Lock-on-Exit, NectarLink direct_notify,
+    // Extended Second Display (LAN 3ms grace), and Mainland China Login-Free Direct Mode invariants
+    const hostAgentCpp = fs.readFileSync(
+      path.join(repoRoot, 'native', 'osmium-engine', 'src', 'HostSystemAgent.cpp'),
+      'utf8',
+    );
+    if (!hostAgentCpp.includes('const bool dwmBakedCursor') || !hostAgentCpp.includes('outSnap.useVideoCursor = true;')) {
+      throw new Error('HostSystemAgent must detect DWM-baked MttVDD cursors and set useVideoCursor=true to eliminate double cursor');
+    }
+    const menuOsdCs = fs.readFileSync(
+      path.join(repoRoot, 'src', 'Osmium.App', 'Views', 'RemoteSessionWindow.MenuAndOsd.cs'),
+      'utf8',
+    );
+    if (!menuOsdCs.includes('_remoteCursorUseVideo || !_remoteCursorVisible || hasRemoteCursorBitmap')) {
+      throw new Error('RemoteSessionWindow must hide local OS cursor when _remoteCursorUseVideo is true');
+    }
+    const privacyCpp = fs.readFileSync(
+      path.join(repoRoot, 'native', 'osmium-engine', 'src', 'HostPrivacyScreen.cpp'),
+      'utf8',
+    );
+    if (!privacyCpp.includes('WDA_EXCLUDEFROMCAPTURE') || !privacyCpp.includes('LLMHF_INJECTED') || !privacyCpp.includes('脱离被控')) {
+      throw new Error('HostPrivacyScreen must enforce WDA_EXCLUDEFROMCAPTURE + physical-only clickable 脱离被控 button');
+    }
+    const hostSessCs = fs.readFileSync(
+      path.join(repoRoot, 'src', 'Osmium.Core', 'Network', 'P2PCoordinator.HostSession.cs'),
+      'utf8',
+    );
+    const stopIdx = hostSessCs.indexOf('NativeMethods.Osmium_StopHostSession(handle);');
+    const lockIdx = hostSessCs.indexOf('LockWorkStation();', stopIdx);
+    if (stopIdx < 0 || lockIdx < 0 || lockIdx <= stopIdx) {
+      throw new Error('P2PCoordinator.StopHostSession must call LockWorkStation() strictly AFTER Osmium_StopHostSession(handle)');
+    }
+    if (!engineCpp.includes('std::clamp<uint64_t>(rttMs / 2ULL + 3ULL, 3ULL, 25ULL)')) {
+      throw new Error('OsmiumEngine must lower LAN reorderGraceMs floor to 3ms for near-zero-latency Second Display');
+    }
+    const winDirectPeer = fs.readFileSync(
+      path.join(repoRoot, 'src', 'Osmium.Core', 'Network', 'SignalingClient.DirectPeer.cs'),
+      'utf8',
+    );
+    const mobSigDart = fs.readFileSync(
+      path.join(repoRoot, 'mobile', 'lib', 'services', 'signaling', 'signaling_client.dart'),
+      'utf8',
+    );
+    if (!winDirectPeer.includes('"direct_notify"') || !winDirectPeer.includes('"direct_notify_ack"') ||
+        !mobSigDart.includes("'direct_notify'") || !mobSigDart.includes("'direct_notify_ack'") ||
+        !mobSigDart.includes('startDirectPeerListener')) {
+      throw new Error('Both Windows and Android SignalingClient must implement NectarLink-style direct_notify + direct_notify_ack + TCP listener');
+    }
+    const winConnCs = fs.readFileSync(
+      path.join(repoRoot, 'src', 'Osmium.Core', 'Network', 'P2PCoordinator.cs'),
+      'utf8',
+    );
+    if (!winConnCs.includes('loginFreeDirectOnly')) {
+      throw new Error('P2PCoordinator must allow Mainland China login-free Direct LAN / Tailscale connections');
+    }
+
+    console.log('[PASS] Osmium IDD, Virtual Display, next-2.8 & next-2.9 (double-cursor/privacy/direct_notify/2nd-screen/login-free) invariants verified');
   }
 }
 
@@ -773,7 +829,38 @@ async function runSignalingAndRelayEndToEndTest() {
     }
     clientRelayWs.sendJson({ type: 'relay_ack', bytes: relayedToClient.bytes.length });
 
-    console.log('[PASS] Self-hosted Signaling + WebRTC SDP passthrough + /relay binary forwarding E2E');
+    // 3b. Dedicated notify_push -> notify_ack E2E verification over self-hosted signaling
+    clientWs.sendJson({
+      type: 'notify_push',
+      requestId: 'ntf_e2e_1',
+      targetDeviceId: '123456789',
+      senderDeviceId: '987654321',
+      senderDeviceName: 'Android-Controller',
+      payloadJson: JSON.stringify({
+        app: '微信',
+        title: '验证码',
+        body: '您的验证码是 849201',
+        srcName: 'Android-Controller',
+        kind: 'notification',
+      }),
+    });
+    const pushedAtHost = (await hostWs.nextMatch((m) => !m.isBinary && m.json.type === 'notify_push')).json;
+    if (pushedAtHost.requestId !== 'ntf_e2e_1' || !String(pushedAtHost.payloadJson || '').includes('849201')) {
+      throw new Error('notify_push was not forwarded cleanly to host');
+    }
+    hostWs.sendJson({
+      type: 'notify_ack',
+      requestId: 'ntf_e2e_1',
+      requesterDeviceId: '987654321',
+      delivered: true,
+      reason: 'DELIVERED',
+    });
+    const ackAtClient = (await clientWs.nextMatch((m) => !m.isBinary && m.json.type === 'notify_ack')).json;
+    if (ackAtClient.requestId !== 'ntf_e2e_1' || ackAtClient.delivered !== true) {
+      throw new Error('notify_ack was not routed back to sender');
+    }
+
+    console.log('[PASS] Self-hosted Signaling + WebRTC SDP passthrough + notify_push/ack + /relay binary forwarding E2E');
   } finally {
     hostRelayWs?.close();
     clientRelayWs?.close();

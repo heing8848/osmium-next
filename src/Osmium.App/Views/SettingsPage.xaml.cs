@@ -157,6 +157,14 @@ public sealed partial class SettingsPage : Page
         HostCaptureAudioSwitch.IsEnabled = !locked;
         HostAllowInputSwitch.IsEnabled = !locked;
         HostCaptureCursorSwitch.IsEnabled = !locked;
+        if (HostAllowPrivacyScreenSwitch != null)
+            HostAllowPrivacyScreenSwitch.IsEnabled = !locked && HostAllowInputSwitch.IsOn;
+        if (HostPrivacyModeCombo != null)
+            HostPrivacyModeCombo.IsEnabled = !locked && HostAllowInputSwitch.IsOn && (HostAllowPrivacyScreenSwitch?.IsOn ?? false);
+        if (HostAutoPrivacyOnConnectSwitch != null)
+            HostAutoPrivacyOnConnectSwitch.IsEnabled = !locked && HostAllowInputSwitch.IsOn && (HostAllowPrivacyScreenSwitch?.IsOn ?? false);
+        if (HostLockOnDisconnectSwitch != null)
+            HostLockOnDisconnectSwitch.IsEnabled = !locked;
         if (HostVirtualDisplaySwitch != null)
         {
             HostVirtualDisplaySwitch.IsEnabled = !locked && HostAllowInputSwitch.IsOn;
@@ -455,6 +463,21 @@ public sealed partial class SettingsPage : Page
         HostVirtualDisplaySwitch.IsEnabled = !locked && s.HostAllowInputControl;
         HostAllowPrivacyScreenSwitch.IsOn = s.HostAllowPrivacyScreen;
         HostAllowPrivacyScreenSwitch.IsEnabled = !locked && s.HostAllowInputControl;
+        if (HostPrivacyModeCombo != null)
+        {
+            SelectByTag(HostPrivacyModeCombo, Math.Clamp(s.HostPrivacyMode, 0, 2).ToString());
+            HostPrivacyModeCombo.IsEnabled = !locked && s.HostAllowInputControl && s.HostAllowPrivacyScreen;
+        }
+        if (HostAutoPrivacyOnConnectSwitch != null)
+        {
+            HostAutoPrivacyOnConnectSwitch.IsOn = s.HostAutoEnablePrivacyOnConnect;
+            HostAutoPrivacyOnConnectSwitch.IsEnabled = !locked && s.HostAllowInputControl && s.HostAllowPrivacyScreen;
+        }
+        if (HostLockOnDisconnectSwitch != null)
+        {
+            HostLockOnDisconnectSwitch.IsOn = s.HostLockWorkstationOnDisconnect;
+            HostLockOnDisconnectSwitch.IsEnabled = !locked;
+        }
         RefreshPrivacyWallpaperButtons();
         HostAllowDriverMgmtSwitch.IsOn = s.HostAllowRemoteDriverMgmt;
         HostRequireDriverConfirmSwitch.IsOn = s.HostRequireDriverConfirm;
@@ -842,6 +865,13 @@ public sealed partial class SettingsPage : Page
         if (CodePolicyCombo.SelectedItem is ComboBoxItem polItem && int.TryParse(polItem.Tag?.ToString(), out int pol))
             id.RefreshPolicy = (AccessCodeRefreshPolicy)pol;
 
+        if (HostPrivacyModeCombo?.SelectedItem is ComboBoxItem privItem &&
+            int.TryParse(privItem.Tag?.ToString(), out int privMode))
+        {
+            s.HostPrivacyMode = Math.Clamp(privMode, 0, 2);
+            s.HostUsePrivacyWallpaper = (s.HostPrivacyMode == 2);
+        }
+
         App.Engine.SettingsService.SaveSettings();
         App.Engine.SettingsService.SaveIdentity();
     }
@@ -904,6 +934,17 @@ public sealed partial class SettingsPage : Page
         HostVirtualDisplaySwitch.IsEnabled = s.HostAllowInputControl;
         s.HostAllowPrivacyScreen = HostAllowPrivacyScreenSwitch.IsOn;
         HostAllowPrivacyScreenSwitch.IsEnabled = s.HostAllowInputControl;
+        if (HostPrivacyModeCombo != null)
+            HostPrivacyModeCombo.IsEnabled = s.HostAllowInputControl && s.HostAllowPrivacyScreen;
+        if (HostAutoPrivacyOnConnectSwitch != null)
+        {
+            s.HostAutoEnablePrivacyOnConnect = HostAutoPrivacyOnConnectSwitch.IsOn;
+            HostAutoPrivacyOnConnectSwitch.IsEnabled = s.HostAllowInputControl && s.HostAllowPrivacyScreen;
+        }
+        if (HostLockOnDisconnectSwitch != null)
+        {
+            s.HostLockWorkstationOnDisconnect = HostLockOnDisconnectSwitch.IsOn;
+        }
         s.HostAllowRemoteDriverMgmt = HostAllowDriverMgmtSwitch.IsOn;
         s.HostRequireDriverConfirm = HostRequireDriverConfirmSwitch.IsOn;
         s.HostAllowFileTransfer = HostAllowFileTransferSwitch.IsOn;

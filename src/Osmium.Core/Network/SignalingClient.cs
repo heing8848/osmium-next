@@ -1000,6 +1000,8 @@ public sealed partial class SignalingClient : IDisposable
     public event Action<WebRtcSdpEventArgs>? WebRtcAnswerReceived;
     public event Action<WebRtcIceEventArgs>? WebRtcIceReceived;
     public event Action? NetworkAddressUpdated;
+    public event Action<string, string, string, string>? NotifyPushReceived; // requestId, senderDeviceId, senderDeviceName, payloadJson
+    public event Action<string, bool, string, string>? NotifyAckReceived; // requestId, delivered, responderDeviceId, reason
 
     public SignalingClient(LoggingService log)
     {
@@ -1808,6 +1810,34 @@ public sealed partial class SignalingClient : IDisposable
             type = "quick_launch_cancel",
             requestId,
             targetDeviceId = DeviceIdentity.NormalizeDeviceId(targetDeviceId)
+        });
+    }
+
+    public Task<bool> SendNotifyPushAsync(string requestId, string targetDeviceId, string payloadJson)
+    {
+        if (!_isTransportRegistered) return Task.FromResult(false);
+        return SendJsonAsync(new
+        {
+            type = "notify_push",
+            requestId,
+            targetDeviceId = DeviceIdentity.NormalizeDeviceId(targetDeviceId),
+            senderDeviceId = DeviceIdentity.NormalizeDeviceId(_deviceId),
+            senderDeviceName = _deviceName,
+            payloadJson
+        });
+    }
+
+    public Task<bool> SendNotifyAckAsync(string requestId, string requesterDeviceId, bool delivered, string reason)
+    {
+        if (!_isTransportRegistered) return Task.FromResult(false);
+        return SendJsonAsync(new
+        {
+            type = "notify_ack",
+            requestId,
+            requesterDeviceId = DeviceIdentity.NormalizeDeviceId(requesterDeviceId),
+            ok = delivered,
+            delivered,
+            reason
         });
     }
 

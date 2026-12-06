@@ -853,7 +853,14 @@ public sealed partial class P2PCoordinator : IDisposable
             configuredSigNorm,
             NetworkSettings.DefaultSignalingServerUrl,
             StringComparison.OrdinalIgnoreCase);
-        bool requireCloudAccount = !isExplicitIp && ((isDefaultSignalingServer && !_signaling.GuestControllerEnabled) || sameAccountConnect);
+        // Allow Mainland China login-free Direct LAN / Tailscale connections by Device ID too:
+        // only require cloud account when using same-account passwordless connect, OR when
+        // direct peer probing fails on the default cloud signaling server.
+        bool loginFreeDirectOnly = !isExplicitIp && !sameAccountConnect &&
+                                   isDefaultSignalingServer && !_signaling.GuestControllerEnabled &&
+                                   !_account.IsLoggedIn;
+        bool requireCloudAccount = !isExplicitIp && !loginFreeDirectOnly &&
+                                   ((isDefaultSignalingServer && !_signaling.GuestControllerEnabled) || sameAccountConnect);
         bool cloudOnlineNow = _signaling.State == SignalingConnectionState.Connected;
 
         if (requireCloudAccount)
@@ -911,7 +918,7 @@ public sealed partial class P2PCoordinator : IDisposable
         {
             bool curCaptchaRetried = captchaRetried;
             bool curAuthRetried = authRetried;
-            bool preferDirectFallback = false;
+            bool preferDirectFallback = loginFreeDirectOnly;
             string? peerNameHint = isExplicitIp ? null : _account.FindPeerDevice(normalizedTarget)?.DeviceName;
 
             for (int round = 1; !ct.IsCancellationRequested; round++)
@@ -954,6 +961,11 @@ public sealed partial class P2PCoordinator : IDisposable
                             }
                             ClientStageUpdated?.Invoke(
                                 $"已建立无中心直连信令（{directRes.PeerIp}），正在安全握手...");
+                        }
+                        else if (loginFreeDirectOnly)
+                        {
+                            return (false,
+                                "未登录云账号，且未在局域网 / Tailscale 发现该设备。可直接输入对方局域网或 Tailscale IP（如 100.x.x.x）、配置自建信令服务器，或登录账号通过云端连接。");
                         }
                         else if (preferDirectFallback && _signaling.State == SignalingConnectionState.Connected)
                         {

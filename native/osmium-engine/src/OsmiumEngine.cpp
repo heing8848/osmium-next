@@ -304,7 +304,10 @@ namespace
         bool userPinnedDisplay = false;
         std::string lastActionMsg;
         uint32_t lastActionSeq = 0;
+        int32_t privacyScreenMode = 0;
         std::wstring privacyWallpaperPath;
+        std::wstring privacyLogoPath;
+        std::wstring privacyControllerName;
 
         std::atomic<bool> suppressHostTabletKeyboard{false};
         std::atomic<bool> virtualAudioPending{false};
@@ -312,6 +315,8 @@ namespace
         std::atomic<bool> desiredVirtualMic{false};
 
         std::atomic<bool> allowPrivacyScreen{false};
+        std::atomic<bool> autoShowPrivacyPending{false};
+        std::atomic<bool> virtualDisplayIsPrimary{true};
         std::atomic<bool> auxOnlyPauseVideo{false};
         std::atomic<bool> captureUsesDuplication{false};
         std::atomic<bool> reconfigNeeded{false};
@@ -764,8 +769,10 @@ namespace
         // UAC/Winlogon secure desktops where GDI cursor capture is unavailable.
         const bool streamCursor = ctx->clientSupportsCursorStream.load(std::memory_order_acquire);
         const bool secureFallback = ctx->secureDesktopVideoCursor.load(std::memory_order_acquire);
+        const bool extendedSecondScreen =
+            ctx->virtualDisplay.IsActive() && !ctx->virtualDisplayIsPrimary.load(std::memory_order_acquire);
         bool shouldCaptureCursor = streamCursor
-                                       ? secureFallback
+                                       ? (secureFallback || extendedSecondScreen)
                                        : (engageVirtual ? true : !ctx->hideHostCursorInHostMode);
         ctx->capture.SetCaptureCursor(shouldCaptureCursor);
         if (prevVirtual != engageVirtual)
@@ -780,7 +787,7 @@ namespace
     {
         if (!ctx || ctx->stopFlag.load(std::memory_order_acquire)) return;
         const uint64_t tStartMs = NowMillis();
-        if (ctx->config.allowInputControl == 0)
+        if (ctx->config.allowInputControl == 0 && ctx->config.enableVirtualDisplay == 0)
         {
             std::lock_guard<std::mutex> lock(ctx->cfgMutex);
             ctx->lastActionMsg = "VIRTUAL_DISPLAY_DENIED";
@@ -793,7 +800,7 @@ namespace
             req.enabled = true;
             req.makePrimary = ((request.makePrimary & 0x01) != 0);
             req.projectionMode = std::clamp<int32_t>((request.makePrimary >> 1) & 0x03, 0, 2);
-            req.isolateInput = (request.isolateInput != 0);
+            req.isolateInput = req.makePrimary && (request.isolateInput != 0);
             req.orientation = std::clamp<int32_t>(request.orientation, 0, 3);
             req.width = request.width > 0 ? request.width : 1920;
             req.height = request.height > 0 ? request.height : 1080;
@@ -803,6 +810,7 @@ namespace
             std::string errCode;
             if (ctx->virtualDisplay.ApplyConfiguration(req, errCode))
             {
+                ctx->virtualDisplayIsPrimary.store(req.makePrimary, std::memory_order_release);
                 const uint64_t tApplyMs = NowMillis();
                 const int vIdx = ResolveActiveVirtualDisplayIndex(ctx, 2500);
                 const uint64_t tDxgiMs = NowMillis();
@@ -813,18 +821,19 @@ namespace
                 }
                 else
                 {
-                    OSM_LOG_INFO("ControlVirtualDisplay ready in %llu ms (apply=%llu ms, dxgi=%llu ms, idx=%d, %dx%d@%dHz)",
+                    OSM_LOG_INFO("ControlVirtualDisplay ready in %llu ms (apply=%llu ms, dxgi=%llu ms, idx=%d, %dx%d@%dHz, primary=%d)",
                                  static_cast<unsigned long long>(tDxgiMs - tStartMs),
                                  static_cast<unsigned long long>(tApplyMs - tStartMs),
                                  static_cast<unsigned long long>(tDxgiMs - tApplyMs),
-                                 vIdx, req.width, req.height, req.refreshRateHz);
+                                 vIdx, req.width, req.height, req.refreshRateHz, req.makePrimary ? 1 : 0);
                 }
                 {
                     std::lock_guard<std::mutex> lock(ctx->cfgMutex);
                     ctx->activeDisplayIndex = (vIdx >= 0) ? vIdx : 0;
                     ctx->userPinnedDisplay = false;
-                    ctx->lastActionMsg = "VIRTUAL_DISPLAY_ACTIVE";
+                    ctx->lastActionMsg = req.makePrimary ? "VIRTUAL_DISPLAY_ACTIVE" : "EXTENDED_SECOND_DISPLAY_ACTIVE";
                     ++ctx->lastActionSeq;
+                    ApplyHostMouseModeLocked(ctx);
                 }
                 ctx->injector.SetConfineRelativeToTargetRect(req.isolateInput);
                 ctx->forceCaptureReinit.store(true);
@@ -848,6 +857,7 @@ namespace
         {
             ctx->virtualDisplay.DeactivateAndRestore();
             VirtualDisplayManager::DetachIdleVirtualDisplays();
+            ctx->virtualDisplayIsPrimary.store(true, std::memory_order_release);
             ctx->injector.SetConfineRelativeToTargetRect(false);
             {
                 std::lock_guard<std::mutex> lock(ctx->cfgMutex);
@@ -855,6 +865,7 @@ namespace
                 ctx->userPinnedDisplay = false;
                 ctx->lastActionMsg = "VIRTUAL_DISPLAY_RESTORED";
                 ++ctx->lastActionSeq;
+                ApplyHostMouseModeLocked(ctx);
             }
             ctx->forceCaptureReinit.store(true);
             ctx->reconfigNeeded.store(true);
@@ -1042,13 +1053,26 @@ namespace
                 }
                 else if (!ctx->privacyScreen.IsActive())
                 {
-                    std::wstring path;
+                    PrivacyScreenOptions opts{};
                     {
                         std::lock_guard<std::mutex> lock(ctx->cfgMutex);
-                        path = ctx->privacyWallpaperPath;
+                        opts.mode = static_cast<PrivacyScreenMode>(std::clamp(ctx->privacyScreenMode, 0, 2));
+                        opts.wallpaperPath = ctx->privacyWallpaperPath;
+                        opts.logoPath = ctx->privacyLogoPath;
+                        opts.controllerName = ctx->privacyControllerName;
                     }
+                    opts.onLocalDisconnect = [ctx]()
+                    {
+                        if (!ctx->stopFlag.exchange(true, std::memory_order_acq_rel))
+                        {
+                            if (ctx->callbacks.onEnded)
+                            {
+                                ctx->callbacks.onEnded(0, "Host user exited remote control");
+                            }
+                        }
+                    };
                     if (!ctx->captureUsesDuplication.load() || !ctx->privacyScreen.
-                                                                     Show(std::move(path), &ctx->stopFlag))
+                                                                     Show(std::move(opts), &ctx->stopFlag))
                     {
                         result = "PRIVACY_SCREEN_UNAVAILABLE";
                     }
@@ -1304,8 +1328,10 @@ namespace
                 ApplyHostMouseModeLocked(ctx);
                 const bool streamCursor = ctx->clientSupportsCursorStream.load(std::memory_order_acquire);
                 const bool secureFallback = ctx->secureDesktopVideoCursor.load(std::memory_order_acquire);
+                const bool extendedSecondScreen =
+                    ctx->virtualDisplay.IsActive() && !ctx->virtualDisplayIsPrimary.load(std::memory_order_acquire);
                 capCursor = streamCursor
-                                ? secureFallback
+                                ? (secureFallback || extendedSecondScreen)
                                 : (ctx->virtualMouseRequested ? true : !ctx->hideHostCursorInHostMode);
             }
 
@@ -1564,6 +1590,17 @@ namespace
                     ctx->capture.GetDesktopRect(),
                     (hasSentCursorOnce && lastCursorVisible) ? lastCursorHash : 0,
                     curSnap);
+
+                // In Extended Second Display mode (non-primary virtual monitor), the host's own
+                // physical mouse glides seamlessly across Screen 1 <-> Screen 2. Bake the cursor
+                // into the video stream and tell the client to hide its local cursor & XAML overlay
+                // so the host cursor is crisp and single on the second monitor.
+                if (ctx->virtualDisplay.IsActive() && !ctx->virtualDisplayIsPrimary.load(std::memory_order_acquire))
+                {
+                    curSnap.useVideoCursor = true;
+                    curSnap.visible = false;
+                    curSnap.locked3D = false;
+                }
 
                 const bool nextSmart = curSnap.locked3D;
                 bool smartChanged = false;
@@ -2143,6 +2180,16 @@ namespace
             captureTiming.Record(NowMicros() - captureStartUs);
             if (captured && capFrame.updated) ++freshCaptureCount;
             ctx->captureUsesDuplication.store(ctx->capture.HasDesktopDuplication());
+            if (ctx->captureUsesDuplication.load(std::memory_order_acquire) &&
+                ctx->allowPrivacyScreen.load(std::memory_order_acquire) &&
+                ctx->autoShowPrivacyPending.exchange(false, std::memory_order_acq_rel))
+            {
+                {
+                    std::lock_guard<std::mutex> sl(ctx->sysActionMutex);
+                    ctx->sysActionQueue.push_back(static_cast<int32_t>(proto::SystemActionId::EnablePrivacyScreen));
+                }
+                ctx->sysActionCv.notify_one();
+            }
             if (captured)
             {
                 bool curHostHdr = ctx->capture.IsOutputHdr();
@@ -4818,7 +4865,11 @@ namespace
 
             uint64_t nowMs = NowMillis();
             const uint64_t rttMs = ctx->transport->GetLastRttMs();
-            const uint64_t reorderGraceMs = std::clamp<uint64_t>(rttMs / 2ULL + 35ULL, 35ULL, 180ULL);
+            const bool isLanRouteNow =
+                (ctx->transport->GetTransportRoute() == static_cast<int32_t>(TransportRoute::LanIPv4));
+            const uint64_t reorderGraceMs = (isLanRouteNow || (rttMs > 0 && rttMs <= 5ULL))
+                ? std::clamp<uint64_t>(rttMs / 2ULL + 3ULL, 3ULL, 25ULL)
+                : std::clamp<uint64_t>(rttMs / 2ULL + 35ULL, 35ULL, 180ULL);
 
             AssembledVideoFrame nextFrame;
             bool hasFrame = false;
@@ -6040,6 +6091,7 @@ OSMIUM_API void Osmium_StopHostSession(void* hostHandle)
         // tear down textFocus, audio, virtual USB devices, and virtual display safely with zero UAF.
         ctx->textFocus.Stop();
         ctx->audio.Stop();
+        ctx->privacyScreen.Hide();
         ctx->injector.SetConfineRelativeToTargetRect(false);
         if (ctx->suppressHostTabletKeyboard.load(std::memory_order_acquire))
         {
@@ -6060,17 +6112,57 @@ OSMIUM_API void Osmium_StopHostSession(void* hostHandle)
     }
 }
 
-OSMIUM_API void Osmium_HostAllowPrivacyScreen(void* hostHandle, const wchar_t* wallpaperPath)
+OSMIUM_API void Osmium_HostConfigurePrivacyScreen(
+    void* hostHandle,
+    int32_t mode,
+    const wchar_t* wallpaperPath,
+    const wchar_t* logoPath,
+    const char* controllerNameUtf8,
+    int32_t autoShow)
 {
     if (!hostHandle) return;
     auto* ctx = static_cast<HostSessionContext*>(hostHandle);
     if (!ctx->config.allowInputControl) return;
+    std::wstring ctrlWide;
+    if (controllerNameUtf8 && *controllerNameUtf8)
+    {
+        int needed = MultiByteToWideChar(CP_UTF8, 0, controllerNameUtf8, -1, nullptr, 0);
+        if (needed > 1)
+        {
+            ctrlWide.resize(static_cast<size_t>(needed - 1));
+            MultiByteToWideChar(CP_UTF8, 0, controllerNameUtf8, -1, ctrlWide.data(), needed);
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+        ctx->privacyScreenMode = std::clamp(mode, 0, 2);
         ctx->privacyWallpaperPath = wallpaperPath ? wallpaperPath : L"";
+        ctx->privacyLogoPath = logoPath ? logoPath : L"";
+        ctx->privacyControllerName = std::move(ctrlWide);
     }
-    ctx->allowPrivacyScreen.store(true);
+    ctx->allowPrivacyScreen.store(true, std::memory_order_release);
+    if (autoShow != 0)
+    {
+        ctx->autoShowPrivacyPending.store(true, std::memory_order_release);
+        if (ctx->captureUsesDuplication.load(std::memory_order_acquire))
+        {
+            if (ctx->autoShowPrivacyPending.exchange(false, std::memory_order_acq_rel))
+            {
+                {
+                    std::lock_guard<std::mutex> sl(ctx->sysActionMutex);
+                    ctx->sysActionQueue.push_back(static_cast<int32_t>(proto::SystemActionId::EnablePrivacyScreen));
+                }
+                ctx->sysActionCv.notify_one();
+            }
+        }
+    }
     NotifyHostStatusDirty(ctx);
+}
+
+OSMIUM_API void Osmium_HostAllowPrivacyScreen(void* hostHandle, const wchar_t* wallpaperPath)
+{
+    const int32_t mode = (wallpaperPath && *wallpaperPath) ? 2 : 0;
+    Osmium_HostConfigurePrivacyScreen(hostHandle, mode, wallpaperPath, nullptr, nullptr, 0);
 }
 
 OSMIUM_API int32_t Osmium_HostSendAuxData(void* hostHandle, const uint8_t* data, int32_t length)
@@ -6358,7 +6450,8 @@ OSMIUM_API void Osmium_ClientConfigureVirtualDisplay(
     proto::ControlVirtualDisplayPayload pkt{};
     pkt.enabled = enabled ? 1 : 0;
     pkt.makePrimary = static_cast<uint8_t>(makePrimary & 0x07);
-    pkt.isolateInput = enabled ? 1 : 0;
+    const bool isPrimaryVirt = ((pkt.makePrimary & 0x01) != 0);
+    pkt.isolateInput = (enabled && isPrimaryVirt) ? 1 : 0;
     pkt.orientation = static_cast<uint8_t>(std::clamp<int32_t>(orientation, 0, 3));
     pkt.width = width > 0 ? width : 1920;
     pkt.height = height > 0 ? height : 1080;
@@ -7112,7 +7205,10 @@ OSMIUM_API int32_t Osmium_RunClientSession(
         }
 
         const uint64_t curRttMs = t->GetLastRttMs();
-        const uint64_t reorderGraceMs = std::clamp<uint64_t>(curRttMs / 2ULL + 25ULL, 25ULL, 140ULL);
+        const bool isLanRouteSdl = (t->GetTransportRoute() == static_cast<int32_t>(TransportRoute::LanIPv4));
+        const uint64_t reorderGraceMs = (isLanRouteSdl || (curRttMs > 0 && curRttMs <= 5ULL))
+            ? std::clamp<uint64_t>(curRttMs / 2ULL + 3ULL, 3ULL, 25ULL)
+            : std::clamp<uint64_t>(curRttMs / 2ULL + 25ULL, 25ULL, 140ULL);
         const uint64_t idrMinGapMs = std::clamp<uint64_t>(curRttMs + 140ULL, 220ULL, 900ULL);
         AssembledVideoFrame nextFrame;
         bool hasFrame = false;

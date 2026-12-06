@@ -1845,6 +1845,13 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         if (!keepOnGpu)
         {
             m_Context->CopyResource(nv12.readback.Get(), nv12.output.Get());
+            if (nv12.readback2)
+            {
+                // Keep both double-buffered staging textures in sync when cursor overlay changes
+                // so a stale cursor-baked frame can never leak back on the next CaptureNv12 swap.
+                m_Context->CopyResource(nv12.readback2.Get(), nv12.output.Get());
+                nv12.readbackPending = false;
+            }
             if (!ReadStagingPixels(nv12.readback.Get(), nv12.outputWidth,
                                    static_cast<size_t>(nv12.outputHeight) * 3 / 2))
             {

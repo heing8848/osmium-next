@@ -13,6 +13,9 @@ namespace Osmium.Core.Network;
 
 public sealed partial class P2PCoordinator : IDisposable
 {
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool LockWorkStation();
+
     private byte[]? _lastHostSyncedClipboardHash;
     private RemoteUsbDriveHost? _hostRemoteUsbDrive;
     private RemoteUsbIpHost? _hostRemoteUsbIp;
@@ -60,7 +63,7 @@ public sealed partial class P2PCoordinator : IDisposable
                 {
                     _log.Info(
                         $"Same-account device {args.ClientDeviceId} taking over active host session from {activeInfoNow?.PeerDeviceId ?? _activeHostPeerId ?? "unknown"}");
-                    StopHostSession(notifyPeer: true, notifyEndedReason: "已被您的另一台设备接管");
+                    StopHostSession(notifyPeer: true, notifyEndedReason: "已被您的另一台设备接管", isTakeover: true);
                     await Task.Delay(350);
                 }
                 else
@@ -1206,21 +1209,6 @@ public sealed partial class P2PCoordinator : IDisposable
                     return;
                 }
 
-                if (s.HostAllowPrivacyScreen && hostCfg.AllowInputControl != 0)
-                {
-                    string? wallpaper = s.HostUsePrivacyWallpaper
-                        ? Path.Combine(_settings.DataDirectory, WindowsWallpaperHelper.PrivacyWallpaperFileName)
-                        : null;
-                    try
-                    {
-                        NativeMethods.Osmium_HostAllowPrivacyScreen(hostHandle, wallpaper);
-                    }
-                    catch (EntryPointNotFoundException)
-                    {
-                        _log.Warn("Privacy screen unavailable in the installed native engine");
-                    }
-                }
-
                 bool isSameAccount = args.SameAccountVerified ||
                                      (_account.IsLoggedIn &&
                                       !string.IsNullOrWhiteSpace(args.ControllerUserId) &&
@@ -1248,6 +1236,44 @@ public sealed partial class P2PCoordinator : IDisposable
                                          negotiatedProfile.TargetHeight == 180 &&
                                          negotiatedProfile.Fps <= 2 &&
                                          negotiatedProfile.BitrateKbps <= 64;
+
+                if (s.HostAllowPrivacyScreen && hostCfg.AllowInputControl != 0)
+                {
+                    int privacyMode = Math.Clamp(s.HostPrivacyMode, 0, 2);
+                    if (privacyMode == 0 && s.HostUsePrivacyWallpaper)
+                    {
+                        // Backward compat with legacy HostUsePrivacyWallpaper toggle when user explicitly picked a wallpaper
+                        string legacyWp = Path.Combine(_settings.DataDirectory, WindowsWallpaperHelper.PrivacyWallpaperFileName);
+                        if (File.Exists(legacyWp)) privacyMode = 2;
+                    }
+                    string? wallpaper = privacyMode == 2
+                        ? Path.Combine(_settings.DataDirectory, WindowsWallpaperHelper.PrivacyWallpaperFileName)
+                        : null;
+                    string logoCandidate = Path.Combine(AppContext.BaseDirectory, "Assets", "osmium_logo.png");
+                    string? logoPath = File.Exists(logoCandidate) ? logoCandidate : null;
+                    int autoShow = (!isFileOnlyProfile && s.HostAutoEnablePrivacyOnConnect) ? 1 : 0;
+                    try
+                    {
+                        NativeMethods.Osmium_HostConfigurePrivacyScreen(
+                            hostHandle,
+                            privacyMode,
+                            wallpaper,
+                            logoPath,
+                            controllerDisplay,
+                            autoShow);
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        try
+                        {
+                            NativeMethods.Osmium_HostAllowPrivacyScreen(hostHandle, wallpaper);
+                        }
+                        catch (EntryPointNotFoundException)
+                        {
+                            _log.Warn("Privacy screen unavailable in the installed native engine");
+                        }
+                    }
+                }
 
                 var activeInfo = new HostSessionActiveInfo
                 {
@@ -2048,7 +2074,7 @@ public sealed partial class P2PCoordinator : IDisposable
         }
     }
 
-    private void StopHostSession(bool notifyPeer, string notifyEndedReason)
+    private void StopHostSession(bool notifyPeer, string notifyEndedReason, bool isTakeover = false)
     {
         IntPtr handle;
         IntPtr transport;
@@ -2063,6 +2089,7 @@ public sealed partial class P2PCoordinator : IDisposable
         string? peerId;
         bool hadSession;
         bool wasEstablished;
+        bool wasFileTransferOnly;
         lock (_hostLock)
         {
             handle = _activeHostHandle;
@@ -2077,6 +2104,9 @@ public sealed partial class P2PCoordinator : IDisposable
             sid = _activeHostSessionId;
             peerId = _activeHostPeerId;
             wasEstablished = _hostSessionEstablished;
+            wasFileTransferOnly = ActiveHostSessionInfo?.IsFileTransferOnly
+                                  ?? _pendingHostSessionInfo?.IsFileTransferOnly
+                                  ?? false;
             hadSession = handle != IntPtr.Zero || transport != IntPtr.Zero || audioTransport != IntPtr.Zero ||
                          hostRelay != null || hostAudioRelay != null || hostWebRtc != null;
             _activeHostHandle = IntPtr.Zero;
@@ -2191,6 +2221,24 @@ public sealed partial class P2PCoordinator : IDisposable
         {
             HostSessionEnded?.Invoke(notifyEndedReason);
             RemoteSessionStateChanged?.Invoke();
+
+            // Lock Windows workstation cleanly AFTER privacy screen & virtual display teardown
+            // (returns to Windows password/PIN login screen without sleeping or hibernating).
+            bool localUserExited = string.Equals(notifyEndedReason, "Host user exited remote control",
+                StringComparison.Ordinal);
+            if (!wasFileTransferOnly && !isTakeover && !localUserExited &&
+                _settings.Settings.HostLockWorkstationOnDisconnect)
+            {
+                try
+                {
+                    _log.Info("Locking host workstation on remote session disconnect (without sleep/hibernate)");
+                    LockWorkStation();
+                }
+                catch (Exception ex)
+                {
+                    _log.Warn($"Host auto-lock on disconnect failed: {ex.Message}");
+                }
+            }
         }
     }
 

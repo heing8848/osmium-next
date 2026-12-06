@@ -266,6 +266,68 @@ class IncomingConnectAuthEvent {
   final String authTagBase64;
 }
 
+class DirectIncomingNotification {
+  const DirectIncomingNotification({
+    required this.requestId,
+    required this.senderDeviceId,
+    required this.senderDeviceName,
+    required this.remoteIp,
+    required this.sameAccountVerified,
+    required this.payload,
+  });
+
+  final String requestId;
+  final String senderDeviceId;
+  final String senderDeviceName;
+  final String remoteIp;
+  final bool sameAccountVerified;
+  final Map<String, dynamic> payload;
+}
+
+class DirectNotifyBroadcastResult {
+  const DirectNotifyBroadcastResult({
+    required this.deliveredCount,
+    required this.attemptedCount,
+    required this.deliveredDeviceIds,
+    required this.deliveredDeviceNames,
+    required this.failureReasons,
+  });
+
+  final int deliveredCount;
+  final int attemptedCount;
+  final List<String> deliveredDeviceIds;
+  final List<String> deliveredDeviceNames;
+  final List<String> failureReasons;
+}
+
+class IncomingNotifyPushEvent {
+  const IncomingNotifyPushEvent({
+    required this.requestId,
+    required this.senderDeviceId,
+    required this.senderDeviceName,
+    required this.payloadJson,
+  });
+
+  final String requestId;
+  final String senderDeviceId;
+  final String senderDeviceName;
+  final String payloadJson;
+}
+
+class NotifyAckEvent {
+  const NotifyAckEvent({
+    required this.requestId,
+    required this.delivered,
+    required this.responderDeviceId,
+    required this.reason,
+  });
+
+  final String requestId;
+  final bool delivered;
+  final String responderDeviceId;
+  final String reason;
+}
+
 class SignalingClient {
   /// session_end reason when the server tore the session down only because the
   /// peer's signaling socket dropped; a direct media path may still be alive.
@@ -335,9 +397,486 @@ class SignalingClient {
       _lastConnectError.contains('504');
 
   ({String userId, String email})? Function()? directSameAccountProvider;
+  Future<({bool delivered, String reason})> Function(
+    DirectIncomingNotification incoming,
+  )? directNotificationHandler;
 
   final Map<String, List<String>> _directPeerIpCache = {};
   final Map<String, _DirectPeerConn> _directSessions = {};
+  ServerSocket? _directTcpServer;
+  RawDatagramSocket? _directUdpServer;
+  int _activeDirectPeerPort = 0;
+
+  int get activeDirectPeerPort => _activeDirectPeerPort;
+
+  List<String> getAllCachedDirectPeerIps() {
+    final ips = <String>[];
+    final seen = <String>{};
+    for (final list in _directPeerIpCache.values) {
+      for (final ip in list) {
+        if (ip.isNotEmpty && seen.add(ip.toLowerCase())) {
+          ips.add(ip);
+        }
+      }
+    }
+    return ips;
+  }
+
+  /// Starts local TCP 47991 + UDP 47991 direct peer listener on Android
+  /// (NectarLink local-first pattern) so Windows PCs can discover this phone on
+  /// Wi-Fi/Tailscale and deliver notifications directly with zero cloud dependency.
+  /// Pass [port] = 0 in unit tests to bind an ephemeral TCP port cleanly.
+  Future<void> startDirectPeerListener({int? port}) async {
+    final bindPort = port ?? defaultDirectPeerPort;
+    if (_directTcpServer == null) {
+      ServerSocket? server;
+      try {
+        server = await ServerSocket.bind(
+          InternetAddress.anyIPv6,
+          bindPort,
+          shared: bindPort != 0,
+        );
+      } catch (_) {
+        try {
+          server = await ServerSocket.bind(
+            InternetAddress.anyIPv4,
+            bindPort,
+            shared: bindPort != 0,
+          );
+        } catch (_) {}
+      }
+      if (server != null) {
+        _directTcpServer = server;
+        _activeDirectPeerPort = server.port;
+        server.listen(
+          (sock) => unawaited(_handleIncomingDirectTcp(sock)),
+          onError: (_) {},
+          cancelOnError: false,
+        );
+      }
+    }
+
+    if (_directUdpServer == null && bindPort > 0) {
+      try {
+        final udp = await RawDatagramSocket.bind(
+          InternetAddress.anyIPv4,
+          bindPort,
+          reuseAddress: true,
+        );
+        udp.broadcastEnabled = true;
+        _directUdpServer = udp;
+        udp.listen(
+          (ev) {
+            if (ev != RawSocketEvent.read) return;
+            final dg = udp.receive();
+            if (dg == null) return;
+            try {
+              final m = jsonDecode(utf8.decode(dg.data));
+              if (m is! Map<String, dynamic> || m['type'] != 'osmium_probe') {
+                return;
+              }
+              final target = DeviceIdentity.normalizeDeviceId(
+                (m['targetDeviceId'] ?? '').toString(),
+              );
+              final myId = DeviceIdentity.normalizeDeviceId(_deviceId);
+              if (myId.isEmpty) return;
+              if (target.isNotEmpty && target != myId) return;
+              final ack = utf8.encode(
+                jsonEncode({
+                  'type': 'osmium_probe_ack',
+                  'deviceId': myId,
+                  'deviceName': _deviceName,
+                  'allowRemote': _allowRemote,
+                  'platform': 'android',
+                  'tcpPort': _activeDirectPeerPort > 0
+                      ? _activeDirectPeerPort
+                      : defaultDirectPeerPort,
+                }),
+              );
+              udp.send(ack, dg.address, dg.port);
+            } catch (_) {}
+          },
+          onError: (_) {},
+          cancelOnError: false,
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> stopDirectPeerListener() async {
+    try {
+      await _directTcpServer?.close();
+    } catch (_) {}
+    _directTcpServer = null;
+    _activeDirectPeerPort = 0;
+    try {
+      _directUdpServer?.close();
+    } catch (_) {}
+    _directUdpServer = null;
+  }
+
+  Future<void> _handleIncomingDirectTcp(Socket sock) async {
+    try {
+      sock.setOption(SocketOption.tcpNoDelay, true);
+      final remoteIp = _normalizeRemoteIp(sock.remoteAddress.address);
+      final lineStream = utf8.decoder
+          .bind(sock)
+          .transform(const LineSplitter());
+      await for (final line
+          in lineStream.timeout(const Duration(seconds: 12))) {
+        if (line.trim().isEmpty || line.length > 65536) continue;
+        final decoded = jsonDecode(line);
+        if (decoded is! Map<String, dynamic>) break;
+        final type = (decoded['type'] ?? '').toString();
+        if (type == 'direct_probe') {
+          final target = DeviceIdentity.normalizeDeviceId(
+            (decoded['targetDeviceId'] ?? '').toString(),
+          );
+          final myId = DeviceIdentity.normalizeDeviceId(_deviceId);
+          final match = target.isEmpty || target == myId;
+          sock.write(
+            '${jsonEncode({
+              'type': 'direct_probe_ack',
+              'match': match,
+              'deviceId': myId,
+              'deviceName': _deviceName,
+              'allowRemote': _allowRemote,
+              'platform': 'android',
+              'version': OsmiumConstants.protocolVersion,
+              'tcpPort': _activeDirectPeerPort > 0 ? _activeDirectPeerPort : defaultDirectPeerPort,
+            })}\n',
+          );
+          await sock.flush();
+          break;
+        } else if (type == 'direct_notify') {
+          final reqId = (decoded['requestId'] ?? '').toString();
+          final senderId = DeviceIdentity.normalizeDeviceId(
+            (decoded['senderDeviceId'] ?? '').toString(),
+          );
+          final senderName = (decoded['senderDeviceName'] ?? '').toString();
+          final claimedUid = (decoded['userId'] ?? '').toString();
+          final proofNonce = (decoded['proofNonce'] ?? '').toString();
+          final accProof = (decoded['accountProof'] ?? '').toString();
+
+          Map<String, dynamic>? payloadMap;
+          final rawPayload = decoded['payload'];
+          if (rawPayload is Map) {
+            payloadMap = Map<String, dynamic>.from(rawPayload);
+          } else if (decoded['payloadJson'] is String) {
+            try {
+              final p = jsonDecode(decoded['payloadJson'] as String);
+              if (p is Map) payloadMap = Map<String, dynamic>.from(p);
+            } catch (_) {}
+          }
+
+          final auth = _verifyDirectNotifySender(
+            requestId: reqId,
+            senderDeviceId: senderId,
+            claimedUserId: claimedUid,
+            proofNonce: proofNonce,
+            proofB64: accProof,
+            remoteIp: remoteIp,
+          );
+
+          var delivered = false;
+          var reason = auth.reason;
+          if (auth.authorized && payloadMap != null) {
+            if (senderId.isNotEmpty) {
+              recordDirectPeerEndpoint(senderId, remoteIp);
+            }
+            final handler = directNotificationHandler;
+            if (handler != null) {
+              final res = await handler(
+                DirectIncomingNotification(
+                  requestId: reqId,
+                  senderDeviceId: senderId,
+                  senderDeviceName: senderName,
+                  remoteIp: remoteIp,
+                  sameAccountVerified: auth.sameAccountVerified,
+                  payload: payloadMap,
+                ),
+              );
+              delivered = res.delivered;
+              reason = res.reason;
+            } else {
+              reason = 'NO_HANDLER';
+            }
+          }
+
+          sock.write(
+            '${jsonEncode({
+              'type': 'direct_notify_ack',
+              'requestId': reqId,
+              'ok': delivered,
+              'delivered': delivered,
+              'deviceId': DeviceIdentity.normalizeDeviceId(_deviceId),
+              'deviceName': _deviceName,
+              'reason': reason,
+            })}\n',
+          );
+          await sock.flush();
+          break;
+        } else {
+          break;
+        }
+      }
+    } catch (_) {
+    } finally {
+      try {
+        sock.destroy();
+      } catch (_) {}
+    }
+  }
+
+  static String _normalizeRemoteIp(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.toLowerCase().startsWith('::ffff:')) {
+      return trimmed.substring(7);
+    }
+    return trimmed;
+  }
+
+  static String computeDirectNotifyProof(
+    String userId,
+    String email,
+    String requestId,
+    String senderDeviceId,
+    String proofNonce,
+  ) {
+    final key = _deriveDirectAccountKey(userId, email);
+    final msg = 'notify|$requestId|$senderDeviceId|$proofNonce';
+    final mac = crypto.Hmac(crypto.sha256, key).convert(utf8.encode(msg));
+    return base64Encode(mac.bytes);
+  }
+
+  static bool _constantTimeEquals(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= (a[i] ^ b[i]);
+    }
+    return diff == 0;
+  }
+
+  ({bool authorized, bool sameAccountVerified, String reason})
+  _verifyDirectNotifySender({
+    required String requestId,
+    required String senderDeviceId,
+    required String claimedUserId,
+    required String proofNonce,
+    required String proofB64,
+    required String remoteIp,
+  }) {
+    if (!_isDirectCacheableIp(remoteIp)) {
+      return (
+        authorized: false,
+        sameAccountVerified: false,
+        reason: 'NON_LOCAL_REJECTED',
+      );
+    }
+    final acc = directSameAccountProvider?.call();
+    final localLoggedIn =
+        acc != null && acc.userId.trim().isNotEmpty && acc.email.trim().isNotEmpty;
+    if (localLoggedIn && claimedUserId.trim().isNotEmpty) {
+      if (acc.userId.trim().toLowerCase() !=
+          claimedUserId.trim().toLowerCase()) {
+        return (
+          authorized: false,
+          sameAccountVerified: false,
+          reason: 'ACCOUNT_MISMATCH',
+        );
+      }
+      if (proofNonce.isNotEmpty && proofB64.isNotEmpty) {
+        final expected = computeDirectNotifyProof(
+          acc.userId,
+          acc.email,
+          requestId,
+          senderDeviceId,
+          proofNonce,
+        );
+        try {
+          if (_constantTimeEquals(
+            base64Decode(proofB64),
+            base64Decode(expected),
+          )) {
+            return (
+              authorized: true,
+              sameAccountVerified: true,
+              reason: 'OK',
+            );
+          }
+        } catch (_) {}
+        return (
+          authorized: false,
+          sameAccountVerified: false,
+          reason: 'INVALID_PROOF',
+        );
+      }
+    }
+    // Login-free LAN / Tailscale direct trust
+    if (!localLoggedIn || claimedUserId.trim().isEmpty) {
+      return (
+        authorized: true,
+        sameAccountVerified: false,
+        reason: 'OK_LOCAL',
+      );
+    }
+    return (
+      authorized: false,
+      sameAccountVerified: false,
+      reason: 'UNAUTHORIZED',
+    );
+  }
+
+  Future<Set<String>> _collectLocalInterfaceIps() async {
+    final set = <String>{'127.0.0.1', '::1'};
+    try {
+      final ifaces = await NetworkInterface.list(
+        includeLoopback: true,
+        includeLinkLocal: true,
+      );
+      for (final iface in ifaces) {
+        for (final addr in iface.addresses) {
+          set.add(_normalizeRemoteIp(addr.address).toLowerCase());
+        }
+      }
+    } catch (_) {}
+    return set;
+  }
+
+  Future<DirectNotifyBroadcastResult> sendDirectNotification({
+    required String requestId,
+    required Map<String, dynamic> payload,
+    Iterable<String>? preferredDeviceIds,
+  }) async {
+    final targets = <(String, int)>[];
+    final seen = <String>{};
+    final localIps = await _collectLocalInterfaceIps();
+
+    void addTarget(String ip, int port) {
+      final normIp = _normalizeRemoteIp(ip);
+      if (normIp.isEmpty || port <= 0 || port > 65535) return;
+      if (localIps.contains(normIp.toLowerCase())) return;
+      if (seen.add('${normIp.toLowerCase()}:$port')) {
+        targets.add((normIp, port));
+      }
+    }
+
+    if (preferredDeviceIds != null) {
+      for (final id in preferredDeviceIds) {
+        final norm = DeviceIdentity.normalizeDeviceId(id);
+        for (final ip in _directPeerIpCache[norm] ?? const <String>[]) {
+          addTarget(ip, defaultDirectPeerPort);
+        }
+      }
+    }
+    for (final ip in getAllCachedDirectPeerIps()) {
+      addTarget(ip, defaultDirectPeerPort);
+    }
+    final lanHits = await _probeLanUdpPeers('', defaultDirectPeerPort);
+    for (final hit in lanHits) {
+      addTarget(hit.$1, hit.$2);
+    }
+
+    if (targets.isEmpty) {
+      return const DirectNotifyBroadcastResult(
+        deliveredCount: 0,
+        attemptedCount: 0,
+        deliveredDeviceIds: [],
+        deliveredDeviceNames: [],
+        failureReasons: [],
+      );
+    }
+
+    final myId = DeviceIdentity.normalizeDeviceId(_deviceId);
+    final acc = directSameAccountProvider?.call();
+    final userId = acc?.userId.trim() ?? '';
+    final email = acc?.email.trim() ?? '';
+    final rng = Random.secure();
+    final proofNonce = List<int>.generate(
+      12,
+      (_) => rng.nextInt(256),
+    ).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final accountProof = (userId.isNotEmpty && email.isNotEmpty)
+        ? computeDirectNotifyProof(userId, email, requestId, myId, proofNonce)
+        : '';
+
+    final wireLine =
+        '${jsonEncode({
+          'type': 'direct_notify',
+          'requestId': requestId,
+          'senderDeviceId': myId,
+          'senderDeviceName': _deviceName,
+          'userId': userId,
+          'proofNonce': proofNonce,
+          'accountProof': accountProof,
+          'payload': payload,
+        })}\n';
+
+    final deliveredMap = <String, String>{};
+    final failureReasons = <String>{};
+    var attempted = 0;
+
+    await Future.wait(
+      targets.take(16).map((t) async {
+        Socket? sock;
+        attempted++;
+        try {
+          sock = await Socket.connect(
+            t.$1,
+            t.$2,
+            timeout: const Duration(milliseconds: 2200),
+          );
+          sock.setOption(SocketOption.tcpNoDelay, true);
+          final lines = utf8.decoder
+              .bind(sock)
+              .transform(const LineSplitter())
+              .asBroadcastStream();
+          final ackFuture = lines.first.timeout(
+            const Duration(milliseconds: 2200),
+          );
+          sock.write(wireLine);
+          await sock.flush();
+
+          final ackLine = await ackFuture;
+          final ack = jsonDecode(ackLine);
+          if (ack is! Map<String, dynamic> ||
+              ack['type'] != 'direct_notify_ack') {
+            return;
+          }
+          final peerId = DeviceIdentity.normalizeDeviceId(
+            (ack['deviceId'] ?? '').toString(),
+          );
+          if (peerId == myId) return;
+          final peerName = (ack['deviceName'] ?? peerId).toString();
+          final ok = ack['delivered'] == true || ack['ok'] == true;
+          final reason = (ack['reason'] ?? '').toString();
+          if (peerId.isNotEmpty) {
+            recordDirectPeerEndpoint(peerId, t.$1);
+          }
+          if (ok) {
+            final key = peerId.isNotEmpty ? peerId : t.$1;
+            deliveredMap[key] = peerName.isNotEmpty ? peerName : key;
+          } else if (reason.isNotEmpty) {
+            failureReasons.add('${peerName.isNotEmpty ? peerName : t.$1}: $reason');
+          }
+        } catch (_) {
+        } finally {
+          try {
+            sock?.destroy();
+          } catch (_) {}
+        }
+      }),
+    );
+
+    return DirectNotifyBroadcastResult(
+      deliveredCount: deliveredMap.length,
+      attemptedCount: attempted,
+      deliveredDeviceIds: deliveredMap.keys.toList(),
+      deliveredDeviceNames: deliveredMap.values.toList(),
+      failureReasons: failureReasons.toList(),
+    );
+  }
 
   bool isDirectSession(String? sessionId) =>
       sessionId != null &&
@@ -819,6 +1358,8 @@ class SignalingClient {
   final _deviceIdReassignedCtrl = StreamController<(String, String?)>.broadcast();
   final _accountAuthCtrl = StreamController<bool>.broadcast();
   final _activityCtrl = StreamController<DateTime>.broadcast();
+  final _notifyPushCtrl = StreamController<IncomingNotifyPushEvent>.broadcast();
+  final _notifyAckCtrl = StreamController<NotifyAckEvent>.broadcast();
 
   Stream<SignalingConnectionState> get stateStream => _stateCtrl.stream;
   Stream<List<AccountDeviceDto>> get accountDevicesStream =>
@@ -848,6 +1389,9 @@ class SignalingClient {
       _incomingConnectCtrl.stream;
   Stream<IncomingConnectAuthEvent> get incomingConnectAuthStream =>
       _incomingConnectAuthCtrl.stream;
+  Stream<IncomingNotifyPushEvent> get notifyPushStream =>
+      _notifyPushCtrl.stream;
+  Stream<NotifyAckEvent> get notifyAckStream => _notifyAckCtrl.stream;
   Stream<(String, String?)> get deviceIdReassignedStream =>
       _deviceIdReassignedCtrl.stream;
 
@@ -1607,6 +2151,35 @@ class SignalingClient {
         _quickLaunchSyncCtrl.add(null);
         break;
 
+      case 'notify_push':
+        final payloadJson = root['payloadJson'] is String
+            ? root['payloadJson'] as String
+            : (root['payload'] is Map ? jsonEncode(root['payload']) : '');
+        if (payloadJson.isNotEmpty) {
+          _notifyPushCtrl.add(
+            IncomingNotifyPushEvent(
+              requestId: (root['requestId'] ?? '').toString(),
+              senderDeviceId:
+                  (root['senderDeviceId'] ?? root['requesterDeviceId'] ?? '')
+                      .toString(),
+              senderDeviceName: (root['senderDeviceName'] ?? '').toString(),
+              payloadJson: payloadJson,
+            ),
+          );
+        }
+        break;
+
+      case 'notify_ack':
+        _notifyAckCtrl.add(
+          NotifyAckEvent(
+            requestId: (root['requestId'] ?? '').toString(),
+            delivered: root['delivered'] == true || root['ok'] == true,
+            responderDeviceId: (root['responderDeviceId'] ?? '').toString(),
+            reason: (root['reason'] ?? '').toString(),
+          ),
+        );
+        break;
+
       case 'quick_launch_start_res':
         _quickLaunchStartResCtrl.add(
           QuickLaunchStartResponseEvent(
@@ -2204,7 +2777,41 @@ class SignalingClient {
     });
   }
 
+  bool sendNotifyPush({
+    required String requestId,
+    required String targetDeviceId,
+    required String payloadJson,
+  }) {
+    if (!_registered) return false;
+    return sendJson({
+      'type': 'notify_push',
+      'requestId': requestId,
+      'targetDeviceId': DeviceIdentity.normalizeDeviceId(targetDeviceId),
+      'senderDeviceId': DeviceIdentity.normalizeDeviceId(_deviceId),
+      'senderDeviceName': _deviceName,
+      'payloadJson': payloadJson,
+    });
+  }
+
+  bool sendNotifyAck({
+    required String requestId,
+    required String requesterDeviceId,
+    required bool delivered,
+    required String reason,
+  }) {
+    if (!_registered) return false;
+    return sendJson({
+      'type': 'notify_ack',
+      'requestId': requestId,
+      'requesterDeviceId': DeviceIdentity.normalizeDeviceId(requesterDeviceId),
+      'ok': delivered,
+      'delivered': delivered,
+      'reason': reason,
+    });
+  }
+
   void dispose() {
+    unawaited(stopDirectPeerListener());
     for (final c in _directSessions.values.toList()) {
       c.close();
     }
@@ -2233,6 +2840,8 @@ class SignalingClient {
     _deviceIdReassignedCtrl.close();
     _accountAuthCtrl.close();
     _activityCtrl.close();
+    _notifyPushCtrl.close();
+    _notifyAckCtrl.close();
   }
 }
 

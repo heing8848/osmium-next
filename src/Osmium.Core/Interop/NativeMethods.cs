@@ -579,6 +579,15 @@ public static class NativeMethods
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
     public static extern void Osmium_HostAllowPrivacyScreen(IntPtr hostHandle, string? wallpaperPath);
 
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    public static extern void Osmium_HostConfigurePrivacyScreen(
+        IntPtr hostHandle,
+        int mode,
+        [MarshalAs(UnmanagedType.LPWStr)] string? wallpaperPath,
+        [MarshalAs(UnmanagedType.LPWStr)] string? logoPath,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? controllerNameUtf8,
+        int autoShow);
+
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int Osmium_HostSendAuxData(IntPtr hostHandle, byte[] data, int length);
 

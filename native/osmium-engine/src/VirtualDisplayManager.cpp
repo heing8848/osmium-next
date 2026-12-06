@@ -1875,14 +1875,15 @@ namespace osmium
                 modes.push_back(sm);
             }
 
-            // Verify at least one shifted physical monitor touches the virtual display along a positive edge
+            // Verify at least one physical monitor touches the virtual display along a positive edge
+            DisplayMonitorSnapshot virtTarget = plan.virtualPrimary;
             std::vector<DisplayMonitorSnapshot> physTargets = plan.physicalExtended;
-            if (plan.virtualPrimary.isPrimary && !physTargets.empty())
+            if (virtTarget.isPrimary && !physTargets.empty())
             {
                 bool anyTouchesVirt = false;
                 for (const auto& pm : physTargets)
                 {
-                    if (MonitorsShareEdge(plan.virtualPrimary, pm))
+                    if (MonitorsShareEdge(virtTarget, pm))
                     {
                         anyTouchesVirt = true;
                         break;
@@ -1896,21 +1897,44 @@ namespace osmium
                     {
                         if (physTargets[i].left < physTargets[leftIdx].left) leftIdx = i;
                     }
-                    const int32_t fixDy = plan.virtualPrimary.top - physTargets[leftIdx].top;
+                    const int32_t fixDy = virtTarget.top - physTargets[leftIdx].top;
                     for (auto& pm : physTargets) pm.top += fixDy;
+                }
+            }
+            else if (!virtTarget.isPrimary && !physTargets.empty())
+            {
+                bool anyTouchesVirt = false;
+                size_t rightIdx = 0;
+                for (size_t i = 0; i < physTargets.size(); ++i)
+                {
+                    if (MonitorsShareEdge(virtTarget, physTargets[i]))
+                    {
+                        anyTouchesVirt = true;
+                        break;
+                    }
+                    if (physTargets[i].left + physTargets[i].width >
+                        physTargets[rightIdx].left + physTargets[rightIdx].width)
+                    {
+                        rightIdx = i;
+                    }
+                }
+                if (!anyTouchesVirt)
+                {
+                    virtTarget.left = physTargets[rightIdx].left + physTargets[rightIdx].width;
+                    virtTarget.top = physTargets[rightIdx].top;
                 }
             }
 
             // Update virtual source mode (position (0,0) atomically sets Primary in Windows CCD!)
             auto& vsm = modes[vp.sourceInfo.modeInfoIdx].sourceMode;
-            vsm.width = static_cast<UINT32>(plan.virtualPrimary.width);
-            vsm.height = static_cast<UINT32>(plan.virtualPrimary.height);
-            vsm.position.x = plan.virtualPrimary.left;
-            vsm.position.y = plan.virtualPrimary.top;
+            vsm.width = static_cast<UINT32>(virtTarget.width);
+            vsm.height = static_cast<UINT32>(virtTarget.height);
+            vsm.position.x = virtTarget.left;
+            vsm.position.y = virtTarget.top;
             vsm.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
 
             // Update physical source positions (preserving exact physical sizes, orientations, and timings)
-            int32_t maxRight = plan.virtualPrimary.left + plan.virtualPrimary.width;
+            int32_t maxRight = virtTarget.left + virtTarget.width;
             for (const auto& pm : physTargets)
             {
                 maxRight = std::max(maxRight, pm.left + pm.width);
@@ -2423,22 +2447,29 @@ namespace osmium
         }
         else
         {
+            // Non-primary Extended Second Display mode: place the virtual screen touching the
+            // rightmost physical monitor's actual top edge so Windows SetDisplayConfig never
+            // rejects asymmetric multi-monitor layouts where primaryTop != rightmostMonitor.top.
             int32_t maxPhysRight = INT32_MIN;
-            int32_t primaryTop = 0;
+            int32_t rightmostTop = 0;
             bool hasPrimary = false;
             for (const auto& m : physOnly)
             {
-                maxPhysRight = std::max(maxPhysRight, m.left + m.width);
+                const int32_t rightEdge = m.left + m.width;
+                if (rightEdge > maxPhysRight)
+                {
+                    maxPhysRight = rightEdge;
+                    rightmostTop = m.top;
+                }
                 if (m.isPrimary)
                 {
-                    primaryTop = m.top;
                     hasPrimary = true;
                 }
             }
             if (!hasPrimary) physOnly[0].isPrimary = true;
 
             plan.virtualPrimary.left = maxPhysRight;
-            plan.virtualPrimary.top = primaryTop;
+            plan.virtualPrimary.top = rightmostTop;
             plan.virtualPrimary.isPrimary = false;
             plan.physicalExtended = std::move(physOnly);
         }

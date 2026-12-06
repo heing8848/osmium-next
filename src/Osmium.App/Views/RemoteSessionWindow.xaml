@@ -865,6 +865,9 @@
                                 <MenuFlyoutItem x:Name="PrivacyScreenMenuItem"
                                                 Visibility="Collapsed"
                                                 Click="PrivacyScreenMenuItem_Click" />
+                                <MenuFlyoutItem x:Name="LockHostNowMenuItem"
+                                                Text="锁定被控电脑屏幕（Win+L · 不休眠）"
+                                                Click="LockHostNow_Click" />
                                 <MenuFlyoutSeparator />
                                 <MenuFlyoutSubItem x:Name="MenuSubDrivers">
                                     <MenuFlyoutItem x:Name="HostDriverStatusMenuItem" IsEnabled="False" />
@@ -913,6 +916,14 @@
                             </MenuFlyoutItem>
 
                             <MenuFlyoutSeparator />
+
+                            <MenuFlyoutItem x:Name="DisconnectAndLockMenuItem"
+                                            Text="结束控制并锁屏（不休眠）"
+                                            Click="DisconnectAndLockBtn_Click">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xE72E;" />
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
 
                             <MenuFlyoutItem x:Name="DisconnectMenuItem"
                                             Foreground="{ThemeResource OsmiumBadgeDangerFg}"

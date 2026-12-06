@@ -32,6 +32,8 @@ public sealed partial class MainWindow : Window
     private DispatcherTimer? _remoteLockTimer;
     private readonly Dictionary<string, NavigationViewItem> _peerDeviceNavItems = new(StringComparer.Ordinal);
     private bool _hasAutoSelectedInitialPeer;
+    private DispatcherTimer? _mirroredNotifyHideTimer;
+    private Osmium.Core.Services.MirroredNotificationDto? _activeMirroredNotify;
 
     public event Action? AutoStartChangedFromTray;
 
@@ -86,14 +88,7 @@ public sealed partial class MainWindow : Window
         App.Engine.QuickLaunch.AppLaunchedOnHost += args =>
             DispatcherQueue.TryEnqueue(() => OnQuickLaunchAppStartedOnHost(args));
         App.Engine.NotificationMirror.RemoteNotificationReceived += dto =>
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                string title = $"[{dto.SourceDeviceName}] {dto.AppName}";
-                string body = string.IsNullOrWhiteSpace(dto.Body)
-                    ? dto.Title
-                    : (string.IsNullOrWhiteSpace(dto.Title) ? dto.Body : $"{dto.Title}：{dto.Body}");
-                _trayIcon?.ShowNotification(title, body);
-            });
+            DispatcherQueue.TryEnqueue(() => ShowMirroredNotificationBannerAndToast(dto));
         App.Engine.AccountService.SessionChanged += () => DispatcherQueue.TryEnqueue(() =>
         {
             ApplyLocalization();
@@ -687,9 +682,86 @@ public sealed partial class MainWindow : Window
     {
         EnsureTrayIcon();
         var s = App.Engine.SettingsService.Settings;
-        bool show = s.CloseToTray || s.HideToTrayOnMinimize || _isHiddenInTray ||
-                    App.Engine.Coordinator.IsHostStreaming;
+        bool show = s.CloseToTray || s.HideToTrayOnMinimize || s.EnableNotificationMirroring ||
+                    _isHiddenInTray || App.Engine.Coordinator.IsHostStreaming;
         _trayIcon?.SetVisible(show, BuildTrayTooltip());
+    }
+
+    private void ShowMirroredNotificationBannerAndToast(Osmium.Core.Services.MirroredNotificationDto dto)
+    {
+        _activeMirroredNotify = dto;
+
+        string trayTitle = $"[{dto.SourceDeviceName}] {dto.AppName}";
+        string trayBody = string.IsNullOrWhiteSpace(dto.Body)
+            ? dto.Title
+            : (string.IsNullOrWhiteSpace(dto.Title) ? dto.Body : $"{dto.Title}：{dto.Body}");
+        EnsureTrayIcon();
+        _trayIcon?.ShowNotification(trayTitle, trayBody);
+
+        if (MirroredNotifyCard != null)
+        {
+            MirroredNotifySourceText.Text = $"{dto.SourceDeviceName} · {dto.AppName}（{dto.TransportLabel}）";
+            MirroredNotifyTitleText.Text = string.IsNullOrWhiteSpace(dto.Title) ? dto.AppName : dto.Title;
+            MirroredNotifyBodyText.Text = string.IsNullOrWhiteSpace(dto.Body) ? dto.Title : dto.Body;
+            MirroredNotifyBodyText.Visibility = string.IsNullOrWhiteSpace(dto.Body)
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+
+            if (!string.IsNullOrWhiteSpace(dto.OtpCode))
+            {
+                MirroredNotifyCopyOtpBtn.Content = $"复制验证码 {dto.OtpCode}";
+                MirroredNotifyCopyOtpBtn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                MirroredNotifyCopyOtpBtn.Visibility = Visibility.Collapsed;
+            }
+
+            MirroredNotifyCard.Visibility = Visibility.Visible;
+
+            if (_mirroredNotifyHideTimer == null)
+            {
+                _mirroredNotifyHideTimer = new DispatcherTimer();
+                _mirroredNotifyHideTimer.Tick += (_, _) =>
+                {
+                    _mirroredNotifyHideTimer?.Stop();
+                    if (MirroredNotifyCard != null) MirroredNotifyCard.Visibility = Visibility.Collapsed;
+                };
+            }
+            _mirroredNotifyHideTimer.Stop();
+            _mirroredNotifyHideTimer.Interval = TimeSpan.FromSeconds(string.IsNullOrWhiteSpace(dto.OtpCode) ? 8 : 14);
+            _mirroredNotifyHideTimer.Start();
+        }
+    }
+
+    private void MirroredNotifyCopyOtpBtn_Click(object sender, RoutedEventArgs e)
+    {
+        string otp = _activeMirroredNotify?.OtpCode ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(otp))
+        {
+            var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            dp.SetText(otp);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+            MirroredNotifyCopyOtpBtn.Content = $"已复制 {otp}";
+        }
+    }
+
+    private void MirroredNotifyCopyAllBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeMirroredNotify == null) return;
+        string text = string.IsNullOrWhiteSpace(_activeMirroredNotify.Body)
+            ? _activeMirroredNotify.Title
+            : $"{_activeMirroredNotify.Title}\n{_activeMirroredNotify.Body}";
+        var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        dp.SetText(text);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+        MirroredNotifyCopyAllBtn.Content = "已复制";
+    }
+
+    private void MirroredNotifyCloseBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _mirroredNotifyHideTimer?.Stop();
+        if (MirroredNotifyCard != null) MirroredNotifyCard.Visibility = Visibility.Collapsed;
     }
 
     public void HideToTray()

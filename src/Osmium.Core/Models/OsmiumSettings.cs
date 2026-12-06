@@ -211,7 +211,8 @@ public sealed class OsmiumSettings
         set;
     } = 0;
 
-    // 0 = VirtualOnly (single primary, all apps open on super display), 1 = Clone, 2 = ExtendPrimary
+    // 0 = VirtualOnly (single primary, all apps open on super display), 1 = Clone, 2 = ExtendPrimary,
+    // 3 = ExtendedSecondDisplay (non-primary wireless second monitor beside host physical screens)
     public int ClientVirtualDisplayProjectionMode
     {
         get;
@@ -282,7 +283,26 @@ public sealed class OsmiumSettings
     {
         get;
         set;
-    }
+    } = true;
+
+    // 0 = ControlledStatusShield ("正在被控保护屏" + clickable "脱离被控"), 1 = PureBlack, 2 = CustomWallpaper
+    public int HostPrivacyMode
+    {
+        get;
+        set;
+    } = 0;
+
+    public bool HostAutoEnablePrivacyOnConnect
+    {
+        get;
+        set;
+    } = false;
+
+    public bool HostLockWorkstationOnDisconnect
+    {
+        get;
+        set;
+    } = false;
 
     public bool HostUsePrivacyWallpaper
     {
