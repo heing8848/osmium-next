@@ -489,22 +489,32 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
           ),
         ),
         if (isDirect) ...[
+          _ToggleRow(
+            label: '游戏自动硬件直触拖拽',
+            subtitle: s.autoGameDirectTouch
+                ? '已开启：检测到 PC 游戏时自动走硬件鼠标并支持单指直接拖拽/拾取，桌面仍保持单指滚轮'
+                : '关闭时游戏内也遵循下方手动设置',
+            value: s.autoGameDirectTouch,
+            onChanged: (v) => widget.onSettingsChanged(
+              s.copyWith(autoGameDirectTouch: v),
+            ),
+          ),
           if (!s.nativeWindowsTouch)
             _ToggleRow(
-              label: '单指滑屏直接拖拽',
+              label: '全局单指滑屏直接拖拽',
               subtitle: s.directTouchDragMode
-                  ? '已开启（卡牌/RTS 游戏）：单指滑屏即按住左键拖动，双指滑动滚轮'
-                  : '默认关闭：轻点左键 · 单指上下滑滚动页面 · 长按右键/长按后拖动',
+                  ? '已开启（桌面与游戏均适用）：单指滑屏按住左键拖动，双指滑动滚轮'
+                  : '默认关闭：桌面单指上下滑滚动页面 · 游戏场景自动单指拖拽',
               value: s.directTouchDragMode,
               onChanged: (v) => widget.onSettingsChanged(
                 s.copyWith(directTouchDragMode: v),
               ),
             ),
           _ToggleRow(
-            label: 'Windows 原生触屏',
+            label: 'Windows 原生触屏（仅手写/白板）',
             subtitle: s.nativeWindowsTouch
-                ? '发送系统触屏信号（适合平板手写/白板，部分 PC 游戏不识别）'
-                : '关闭时采用硬件鼠标直触（兼容全 PC 游戏与桌面滚动）',
+                ? '已开启 PT_TOUCH（仅非游戏桌面生效；Unity/PC 游戏将自动保持硬件鼠标）'
+                : '推荐关闭：采用硬件 HID 鼠标直触（完美兼容 PC 游戏与桌面滚动）',
             value: s.nativeWindowsTouch,
             onChanged: (v) => widget.onSettingsChanged(
               s.copyWith(nativeWindowsTouch: v),

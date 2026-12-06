@@ -1,15 +1,15 @@
 {
-  "version": "next-2.11",
-  "buildNumber": 40,
+  "version": "next-2.12",
+  "buildNumber": 41,
   "releasedAt": "2026-12-07",
-  "notes": "Osmium Next next-2.11 专项修复双端「首次连接必失败」与「云端 502 / 同账号设备不可见」（强烈建议 Windows 与 Android 同步升级）：\n1. 彻底根治双端首次点击连接必报「信令连接已断开 / 超时」、必须重试第 2 次才连通的问题：\n   - 移动端修复 DirectPeer 无中心直连握手期间仍监听云端 WebSocket 状态导致后台 502 重连将健康直连强行掐断的致命 Bug；云端异常或已有直连缓存时跳过 3 秒死等秒切直连；\n   - Windows 控制端修复陈旧 Connected 状态误判与 SendConnectRequestAsync 吞错导致首轮干等 15 秒的缺陷，并修复云端 502 刷新令牌失败时误报「登录过期」而跳过直连的问题；\n   - Windows 被控端新增 Osmium_StopHostSessionEx 快速接管通道：同账号设备接管会话时热保留 MttVDD 虚拟屏与恢复日志，将原先阻塞 21.4 秒导致首轮接管必超时的卸载流程缩短至 0.4 秒内。\n2. 彻底解决同账号手机与电脑互相看不到设备 / 看不到对方在线（抗官方服务器 502 宕机）：\n   - Android 端补齐同账号设备列表本地持久化缓存与历史同账号设备引导，云端 502 期间不再清空成「暂无设备」，且设备卡片在云端离线时仍支持一键点击直连；\n   - Windows 与 Android 双端新增基于 TCP 47991 的零服务器双向 HMAC-SHA256 加密同账号发现协议，即使 api.osmiumremote.org 返回 502，处于同一局域网或 Tailscale 下的手机与电脑也能互相发现并点亮在线；\n   - 修复 Android 信令注册/auth_update/service_policy 竞态并缩短双端鉴权重试间隔（由 6 分钟缩短至 25 秒），云端恢复时秒级上线。",
+  "notes": "Osmium Next next-2.12 专项升级手机端游戏触控与拖拽体验（推荐 Windows 与 Android 同步更新）：\n1. 根治手机触控模式在《崩坏：星穹铁道》等 Unity/Unreal PC 游戏中点击无响应、光标消失、无法拖拽角色与法球的问题：\n   - 手机端新增「游戏自动硬件直触拖拽」（默认开启）：检测到电脑前台运行 PC 游戏时，自动绕过会导致系统隐藏光标的 Windows 原生触屏（PT_TOUCH），全程走硬件 HID 鼠标直触，且单指滑动自动切换为即时左键拖拽/悬停拾取，双指滑动仍保持滚轮缩放；切回浏览器/代码/桌面软件时自动恢复单指自然滚轮滚动；\n   - 升级配置至 Schema v3：对旧版误开启过「Windows 原生触屏」的手机设备一次性安全迁移回硬件直触模式（v3 及以后手动开启仍会记忆）。\n2. 全面加固跨网络（Tailscale / 5G / Wi-Fi）游戏点选与拖放精度：\n   - Android 与 Windows 原生引擎补齐点击前可靠落点与拖放抬手前可靠终点（KCP 可靠控制通道），宿主端 `HostInputInjector` 将 Col02/Col01 跨集合光标同步等待覆盖到按钮按下与抬起双边，防止高延迟抖动下卡牌/棋子放偏；\n   - 触控轻点保证 ≥24ms 悬停帧与 56ms 按键保持时长，确保 30FPS/60FPS 游戏首点必触发；\n   - 宿主端前台游戏识别扩展支持 Unity（UnityWndClass）/ Unreal（UnrealWindow）游戏窗口自动检测及更多热门卡牌/自走棋/RPG 游戏。\n3. 手机端游戏操控细节打磨：\n   - 悬浮球「游戏」面板新增一键「单指拖拽 / 单指滚轮」切换按钮，且点选「游戏」场景标签不再强行弹出 FPS 虚拟摇杆；\n   - 精准鼠标模式在开启虚拟按键时自动隐藏右侧中键与滚轮条，消除与开火/开镜按钮的界面重叠。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.11/Osmium-next-2.11-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.11/Osmium-next-2.11-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 40,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.11/Osmium-next-2.11-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.11/Osmium-next-2.11-Android.apk"
+    "versionCode": 41,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Android.apk"
   }
 }

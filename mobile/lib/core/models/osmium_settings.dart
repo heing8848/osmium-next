@@ -59,6 +59,7 @@ class OsmiumSettings {
     this.controlMode = ControlMode.directTouch,
     this.nativeWindowsTouch = false,
     this.directTouchDragMode = false,
+    this.autoGameDirectTouch = true,
     this.autoGameRelativeMouse = true,
     this.cursorSensitivity = 1.15,
     this.precisionMagnifierEnabled = true,
@@ -133,7 +134,7 @@ class OsmiumSettings {
     this.notificationHistoryLimit = 200,
     this.autoExtractOtp = true,
     this.allowRemoteControl = false,
-    this.settingsSchemaVersion = 2,
+    this.settingsSchemaVersion = 3,
   });
 
   final ControlMode controlMode;
@@ -149,6 +150,14 @@ class OsmiumSettings {
   /// (useful for card/RTS/map-drag games). Default false scrolls with the mouse
   /// wheel on 1-finger swipe and uses long-press + slide for dragging.
   final bool directTouchDragMode;
+
+  /// When true (default), while a PC game is active in the foreground
+  /// (`SessionScenario.gaming`), [ControlMode.directTouch] automatically uses
+  /// Hardware HID Mouse (bypassing Windows PT_TOUCH which hides the cursor and
+  /// breaks Unity/Unreal games) and maps 1-finger swipes directly to crisp
+  /// Left-Button Drag (while 2-finger swipes continue scrolling). Desktop apps
+  /// automatically stay on 1-finger natural wheel scroll.
+  final bool autoGameDirectTouch;
   final bool autoGameRelativeMouse;
   final double cursorSensitivity;
   final bool precisionMagnifierEnabled;
@@ -418,6 +427,7 @@ class OsmiumSettings {
     ControlMode? controlMode,
     bool? nativeWindowsTouch,
     bool? directTouchDragMode,
+    bool? autoGameDirectTouch,
     bool? autoGameRelativeMouse,
     double? cursorSensitivity,
     bool? precisionMagnifierEnabled,
@@ -500,6 +510,7 @@ class OsmiumSettings {
       controlMode: controlMode ?? this.controlMode,
       nativeWindowsTouch: nativeWindowsTouch ?? this.nativeWindowsTouch,
       directTouchDragMode: directTouchDragMode ?? this.directTouchDragMode,
+      autoGameDirectTouch: autoGameDirectTouch ?? this.autoGameDirectTouch,
       autoGameRelativeMouse:
           autoGameRelativeMouse ?? this.autoGameRelativeMouse,
       cursorSensitivity: cursorSensitivity ?? this.cursorSensitivity,
@@ -611,6 +622,7 @@ class OsmiumSettings {
     'controlMode': controlMode.index,
     'nativeWindowsTouch': nativeWindowsTouch,
     'directTouchDragMode': directTouchDragMode,
+    'autoGameDirectTouch': autoGameDirectTouch,
     'autoGameRelativeMouse': autoGameRelativeMouse,
     'cursorSensitivity': cursorSensitivity,
     'precisionMagnifierEnabled': precisionMagnifierEnabled,
@@ -715,6 +727,16 @@ class OsmiumSettings {
     final resolvedAutoShowIme = schemaVer < 2
         ? true
         : (json['autoShowIme'] != false);
+    // Schema v1/v2 users who previously turned on Windows PT_TOUCH
+    // (nativeWindowsTouch=true) hit cursor-hiding and broken Unity/Unreal game
+    // interactions. Migrate once to Hardware HID Direct Touch (false) on v3
+    // while preserving explicit user opt-in in schema v3+.
+    final resolvedNativeWindowsTouch = schemaVer < 3
+        ? false
+        : (json['nativeWindowsTouch'] == true);
+    final resolvedAutoGameDirectTouch = schemaVer < 3
+        ? true
+        : (json['autoGameDirectTouch'] != false);
 
     return OsmiumSettings(
       controlMode: enumAt(
@@ -722,8 +744,9 @@ class OsmiumSettings {
         json['controlMode'],
         ControlMode.directTouch,
       ),
-      nativeWindowsTouch: json['nativeWindowsTouch'] == true,
+      nativeWindowsTouch: resolvedNativeWindowsTouch,
       directTouchDragMode: json['directTouchDragMode'] == true,
+      autoGameDirectTouch: resolvedAutoGameDirectTouch,
       autoGameRelativeMouse: json['autoGameRelativeMouse'] != false,
       cursorSensitivity:
           (json['cursorSensitivity'] as num?)?.toDouble() ?? 1.15,
@@ -876,7 +899,7 @@ class OsmiumSettings {
           ),
       autoExtractOtp: json['autoExtractOtp'] != false,
       allowRemoteControl: json['allowRemoteControl'] == true,
-      settingsSchemaVersion: 2,
+      settingsSchemaVersion: 3,
     );
   }
 

@@ -533,9 +533,11 @@ class OsmiumEngine {
     required bool absolute,
     required double x,
     required double y,
+    bool reliable = false,
   }) {
     if (session == null || session == nullptr) return;
-    _bindings?.sendMouseMove(session, absolute ? 1 : 0, x, y);
+    final mode = absolute ? (reliable ? 2 : 1) : 0;
+    _bindings?.sendMouseMove(session, mode, x, y);
   }
 
   void sendMouseButton(

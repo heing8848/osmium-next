@@ -6777,12 +6777,12 @@ OSMIUM_API void Osmium_ClientSendMouseButton(void* clientHandle, uint8_t button,
             ScheduleInputSyncBurstLocked(ctx);
         }
     }
-    if (isDown && !ctx->cursorCaptured.load(std::memory_order_acquire) &&
+    if (!ctx->cursorCaptured.load(std::memory_order_acquire) &&
         ctx->hasLastAbsMouse.load(std::memory_order_acquire))
     {
         // Ride the reliable KCP control channel (kAppFlagHasActionSeq) in strict FIFO order
-        // right ahead of InputMouseButton on ALL routes (including CloudRelay) so clicks never
-        // fire at stale cursor coordinates under UDP loss or reordering.
+        // right ahead of BOTH button-down and drag-release button-up on ALL routes so clicks
+        // and drag drops never land at stale cursor coordinates under UDP loss or reordering.
         proto::InputMouseMovePayload mv{};
         mv.isAbsolute = 1;
         mv.xOrDeltaX = ctx->lastAbsMouseX.load(std::memory_order_relaxed);

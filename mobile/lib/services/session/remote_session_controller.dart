@@ -2602,6 +2602,25 @@ class RemoteSessionController extends ChangeNotifier {
     );
   }
 
+  /// Sends an absolute cursor move over the reliable KCP control channel
+  /// (`isAbsolute == 2`) so touchdown hover and drag-drop endpoints never drop
+  /// under Tailscale/Wi-Fi/5G UDP jitter.
+  void sendAbsoluteMouseReliable(double normX, double normY) {
+    if (_viewOnly) return;
+    if (_sessionHandle == null) {
+      // Allow widget-test subclasses overriding only sendAbsoluteMouse to observe it.
+      sendAbsoluteMouse(normX, normY);
+      return;
+    }
+    engine.sendMouseMove(
+      _sessionHandle,
+      absolute: true,
+      reliable: true,
+      x: normX.clamp(0.0, 1.0),
+      y: normY.clamp(0.0, 1.0),
+    );
+  }
+
   void sendRelativeMouse(double dx, double dy) {
     if (_viewOnly || _sessionHandle == null) return;
     engine.sendMouseMove(_sessionHandle, absolute: false, x: dx, y: dy);
@@ -2638,7 +2657,7 @@ class RemoteSessionController extends ChangeNotifier {
 
   void sendMouseClick(
     int button, {
-    Duration holdDuration = const Duration(milliseconds: 48),
+    Duration holdDuration = const Duration(milliseconds: 56),
   }) {
     final session = _sessionHandle;
     if (_viewOnly || session == null) return;

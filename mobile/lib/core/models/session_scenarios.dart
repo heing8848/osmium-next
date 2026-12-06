@@ -633,6 +633,7 @@ class SessionActionCatalog {
     ScenarioActionDef(id: 'leftClick', label: '左键', icon: Icons.touch_app_rounded, group: '操控'),
     ScenarioActionDef(id: 'doubleClick', label: '双击', icon: Icons.ads_click_rounded, group: '操控'),
     ScenarioActionDef(id: 'toggleDrag', label: '拖曳', icon: Icons.pan_tool_alt_rounded, group: '操控'),
+    ScenarioActionDef(id: 'touchDrag', label: '单指拖拽', icon: Icons.swipe_rounded, group: '操控'),
     ScenarioActionDef(id: 'mouseMode', label: '鼠标模式', icon: Icons.near_me_rounded, group: '操控'),
     ScenarioActionDef(id: 'keyboard', label: '键盘', icon: Icons.keyboard_alt_outlined, group: '操控'),
     ScenarioActionDef(id: 'files', label: '文件', icon: Icons.folder_copy_outlined, group: '操控'),
@@ -701,8 +702,8 @@ class SessionActionCatalog {
       'panel',
     ],
     SessionScenario.gaming: [
+      'touchDrag',
       'gameKeys',
-      'editGameKeys',
       'mouseMode',
       'keyboard',
       'esc',

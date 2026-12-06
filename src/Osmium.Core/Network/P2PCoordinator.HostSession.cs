@@ -1883,8 +1883,8 @@ public sealed partial class P2PCoordinator : IDisposable
 
                 try
                 {
-                    var (exe, title, caret) = HostForegroundDetector.QueryActiveApp();
-                    string cat = HostForegroundDetector.ClassifyCategory(exe, caret);
+                    var (exe, title, caret, winClass) = HostForegroundDetector.QueryActiveApp();
+                    string cat = HostForegroundDetector.ClassifyCategory(exe, caret, winClass);
                     long now = Environment.TickCount64;
                     bool changed = !string.Equals(exe, lastExe, StringComparison.OrdinalIgnoreCase) ||
                                    !string.Equals(cat, lastCategory, StringComparison.Ordinal) ||
@@ -1998,13 +1998,28 @@ public sealed partial class P2PCoordinator : IDisposable
         private static readonly HashSet<string> GamingApps = new(StringComparer.OrdinalIgnoreCase)
         {
             "yuanshen.exe", "genshinimpact.exe", "starrail.exe", "zenlesszonezero.exe",
+            "bh3.exe", "honkai3rd.exe", "endfield.exe", "wuthering waves.exe",
             "client-win64-shipping.exe", "b1-win64-shipping.exe", "valorant-win64-shipping.exe",
             "cs2.exe", "csgo.exe", "dota2.exe", "league of legends.exe", "overwatch.exe",
             "r5apex.exe", "tslgame.exe", "naraka.exe", "eldenring.exe", "cyberpunk2077.exe",
             "gta5.exe", "rdr2.exe", "palworld-win64-shipping.exe", "monsterhunterworld.exe",
             "monsterhunterwilds.exe", "helldivers2.exe", "minecraft.windows.exe", "javaw.exe",
-            "deltaforceclient-win64-shipping.exe", "crossfire.exe", "dnf.exe"
+            "deltaforceclient-win64-shipping.exe", "crossfire.exe", "dnf.exe",
+            "hearthstone.exe", "balatro.exe", "slaythespire.exe", "civilizationvi.exe",
+            "factorio.exe", "rimworldwin64.exe", "stardew valley.exe", "worldofwarcraft.exe",
+            "wow.exe", "diablo iv.exe", "pathofexile.exe", "pathofexile2.exe",
+            "bg3.exe", "bg3_dx11.exe", "witcher3.exe", "sekiro.exe", "armoredcore6.exe",
+            "hollow_knight.exe", "hades.exe", "hades2.exe", "terraria.exe",
+            "mumuplayer.exe", "hd-player.exe", "dnplayer.exe"
         };
+
+        private static readonly HashSet<string> GameEngineEditors = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "unity.exe", "unrealeditor.exe", "ue4editor.exe", "ue5editor.exe", "godot.exe"
+        };
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
         private static readonly HashSet<string> TypingApps = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2014,13 +2029,17 @@ public sealed partial class P2PCoordinator : IDisposable
             "dingtalk.exe", "slack.exe", "discord.exe", "telegram.exe", "ms-teams.exe", "teams.exe"
         };
 
-        public static (string Exe, string Title, bool CaretActive) QueryActiveApp()
+        public static (string Exe, string Title, bool CaretActive, string WindowClass) QueryActiveApp()
         {
             IntPtr hwnd = GetForegroundWindow();
-            if (hwnd == IntPtr.Zero) return (string.Empty, string.Empty, false);
+            if (hwnd == IntPtr.Zero) return (string.Empty, string.Empty, false, string.Empty);
 
             uint tid = GetWindowThreadProcessId(hwnd, out uint pid);
             string exe = ResolveProcessExeName(pid);
+
+            var classSb = new StringBuilder(64);
+            int classLen = GetClassNameW(hwnd, classSb, classSb.Capacity);
+            string winClass = classLen > 0 ? classSb.ToString(0, Math.Min(classLen, 64)).Trim() : string.Empty;
 
             // Resolve hosted UWP / WinUI apps behind ApplicationFrameHost.exe
             if (string.Equals(exe, "ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase))
@@ -2058,14 +2077,20 @@ public sealed partial class P2PCoordinator : IDisposable
                 }
             }
 
-            return (exe, title, caretActive);
+            return (exe, title, caretActive, winClass);
         }
 
-        public static string ClassifyCategory(string exe, bool caretActive)
+        public static string ClassifyCategory(string exe, bool caretActive, string windowClass = "")
         {
             if (string.IsNullOrWhiteSpace(exe)) return caretActive ? "typing" : "general";
             if (GamingApps.Contains(exe) ||
                 exe.EndsWith("-win64-shipping.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                return "gaming";
+            }
+            if (!GameEngineEditors.Contains(exe) &&
+                (string.Equals(windowClass, "UnityWndClass", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(windowClass, "UnrealWindow", StringComparison.OrdinalIgnoreCase)))
             {
                 return "gaming";
             }

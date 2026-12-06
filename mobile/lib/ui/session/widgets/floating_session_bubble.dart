@@ -170,6 +170,40 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
       case 'toggleDrag':
         setState(() => _dragLocked = !_dragLocked);
         ctrl.sendMouseButton(1, _dragLocked);
+      case 'touchDrag':
+        final activeSc = _resolveActiveScenario(
+          widget.signals.appContext.value,
+          widget.signals.textFocus.value.active,
+        );
+        final inGaming = activeSc == SessionScenario.gaming;
+        final dragNow =
+            widget.settings.directTouchDragMode ||
+            (widget.settings.autoGameDirectTouch && inGaming);
+        if (dragNow) {
+          widget.onSettingsChanged(
+            widget.settings.copyWith(
+              directTouchDragMode: false,
+              autoGameDirectTouch: inGaming
+                  ? false
+                  : widget.settings.autoGameDirectTouch,
+              nativeWindowsTouch: false,
+            ),
+          );
+          ctrl.showHintToast('已切至：单指滑动滚轮（双指仍可缩放/滚轮）');
+        } else {
+          widget.onSettingsChanged(
+            widget.settings.copyWith(
+              directTouchDragMode: inGaming
+                  ? widget.settings.directTouchDragMode
+                  : true,
+              autoGameDirectTouch: inGaming
+                  ? true
+                  : widget.settings.autoGameDirectTouch,
+              nativeWindowsTouch: false,
+            ),
+          );
+          ctrl.showHintToast('已切至：单指直接拖拽（卡牌/棋盘/拖放）');
+        }
       case 'mouseMode':
         widget.onToggleControlMode();
       case 'keyboard':
@@ -287,6 +321,16 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
     }
   }
 
+  bool _isEffectiveDirectDragActive() {
+    final activeSc = _resolveActiveScenario(
+      widget.signals.appContext.value,
+      widget.signals.textFocus.value.active,
+    );
+    return widget.settings.directTouchDragMode ||
+        (widget.settings.autoGameDirectTouch &&
+            activeSc == SessionScenario.gaming);
+  }
+
   String _labelForAction(ScenarioActionDef def) {
     if (def.id == 'mouseMode') {
       return switch (widget.settings.controlMode) {
@@ -294,6 +338,9 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
         ControlMode.precisionMouse => '鼠标指针',
         ControlMode.gameRelative => '360°视角',
       };
+    }
+    if (def.id == 'touchDrag') {
+      return _isEffectiveDirectDragActive() ? '单指拖拽' : '单指滚轮';
     }
     return def.label;
   }
@@ -306,11 +353,17 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
         ControlMode.gameRelative => Icons.sports_esports_rounded,
       };
     }
+    if (def.id == 'touchDrag') {
+      return _isEffectiveDirectDragActive()
+          ? Icons.swipe_rounded
+          : Icons.swap_vert_rounded;
+    }
     return def.icon;
   }
 
   bool _isActionHighlighted(String id) => switch (id) {
     'toggleDrag' => _dragLocked,
+    'touchDrag' => _isEffectiveDirectDragActive(),
     'mouseMode' => widget.settings.controlMode != ControlMode.directTouch,
     'files' => widget.filePanelOpen || widget.activeTransferCount > 0,
     'panel' => widget.panelOpen,
@@ -843,10 +896,6 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                               widget.onSettingsChanged(
                                 widget.settings.copyWith(
                                   manualScenarioId: sc.name,
-                                  gameOverlayEnabled:
-                                      sc == SessionScenario.gaming
-                                          ? true
-                                          : widget.settings.gameOverlayEnabled,
                                 ),
                               );
                             },

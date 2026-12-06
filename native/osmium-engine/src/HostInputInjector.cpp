@@ -420,9 +420,10 @@ namespace osmium
         if (useHid && hidBit != 0 && m_VirtualDevices)
         {
             // Ensure a freshly pushed Col02 absolute hardware move has landed in win32k before
-            // Col01 fires button-down (prevents any sub-millisecond cross-collection thread race).
+            // Col01 fires button-down OR drag-release button-up (prevents sub-millisecond
+            // cross-collection thread races that misplace clicks or drag drops).
             // Never spin when in 3D/relative mode (where the game constantly re-centers the cursor).
-            if (pkt.isDown != 0 && !m_UseVirtualMouse.load(std::memory_order_relaxed))
+            if (!m_UseVirtualMouse.load(std::memory_order_relaxed))
             {
                 RECT disp{};
                 {
@@ -432,15 +433,15 @@ namespace osmium
                 if (!HostSystemAgent::IsSmartFullscreenOrCursorLocked(disp))
                 {
                     const uint64_t lastAbsMs = m_LastHidAbsMoveMs.load(std::memory_order_relaxed);
-                    if (lastAbsMs != 0 && (NowMillis() - lastAbsMs) <= 15ULL)
+                    if (lastAbsMs != 0 && (NowMillis() - lastAbsMs) <= 20ULL)
                     {
                         const int32_t tx = m_LastHidAbsTargetX.load(std::memory_order_relaxed);
                         const int32_t ty = m_LastHidAbsTargetY.load(std::memory_order_relaxed);
-                        for (int waitIter = 0; waitIter < 6; ++waitIter)
+                        for (int waitIter = 0; waitIter < 8; ++waitIter)
                         {
                             POINT cur{};
                             if (!GetCursorPos(&cur) ||
-                                (std::abs(cur.x - tx) <= 6 && std::abs(cur.y - ty) <= 6))
+                                (std::abs(cur.x - tx) <= 4 && std::abs(cur.y - ty) <= 4))
                             {
                                 break;
                             }

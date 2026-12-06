@@ -1426,12 +1426,14 @@ extern "C"
     {
         if (!session) return;
         auto* ctx = static_cast<MobileSessionContext*>(session);
-        if (isAbsolute)
+        const bool reliableAbs = (isAbsolute == 2);
+        const bool absMode = (isAbsolute != 0);
+        if (absMode)
         {
             ctx->lastAbsMouseX.store(xOrDx, std::memory_order_relaxed);
             ctx->lastAbsMouseY.store(yOrDy, std::memory_order_relaxed);
             ctx->hasLastAbsMouse.store(true, std::memory_order_relaxed);
-            ctx->lastAbsMouseReliableSent.store(false, std::memory_order_relaxed);
+            ctx->lastAbsMouseReliableSent.store(reliableAbs, std::memory_order_relaxed);
         }
         else
         {
@@ -1439,10 +1441,17 @@ extern "C"
             ctx->lastAbsMouseReliableSent.store(false, std::memory_order_relaxed);
         }
         osmium::proto::InputMouseMovePayload pkt{};
-        pkt.isAbsolute = isAbsolute ? 1 : 0;
+        pkt.isAbsolute = absMode ? 1 : 0;
         pkt.xOrDeltaX = xOrDx;
         pkt.yOrDeltaY = yOrDy;
-        ctx->transport->SendEncrypted(osmium::proto::AppPacketType::InputMouseMove, &pkt, sizeof(pkt));
+        if (reliableAbs)
+        {
+            ctx->SendMustExecuteAction(osmium::proto::AppPacketType::InputMouseMove, &pkt, sizeof(pkt));
+        }
+        else
+        {
+            ctx->transport->SendEncrypted(osmium::proto::AppPacketType::InputMouseMove, &pkt, sizeof(pkt));
+        }
     }
 
     void OsmiumMobile_SendMouseButton(void* session, uint8_t button, int32_t isDown)
@@ -1464,10 +1473,12 @@ extern "C"
                 ctx->ScheduleInputSyncBurstLocked();
             }
         }
-        if (isDown && ctx->hasLastAbsMouse.load(std::memory_order_relaxed))
+        if (ctx->hasLastAbsMouse.load(std::memory_order_relaxed) &&
+            (isDown || !ctx->lastAbsMouseReliableSent.load(std::memory_order_relaxed)))
         {
-            // Send pre-click absolute position reliably over KCP control channel right ahead of
-            // InputMouseButton(down) so clicks never land on stale cursor coordinates under loss.
+            // Send pre-click and pre-drag-release absolute position reliably over KCP control
+            // channel right ahead of InputMouseButton so taps and drag drops always land on
+            // exact cursor coordinates under UDP loss or reordering.
             osmium::proto::InputMouseMovePayload mv{};
             mv.isAbsolute = 1;
             mv.xOrDeltaX = ctx->lastAbsMouseX.load(std::memory_order_relaxed);

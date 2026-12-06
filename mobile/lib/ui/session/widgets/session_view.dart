@@ -684,6 +684,11 @@ class _SessionViewState extends State<SessionView>
                   controlMode: settings.controlMode,
                   nativeWindowsTouch: settings.nativeWindowsTouch,
                   directTouchDragMode: settings.directTouchDragMode,
+                  autoGameDirectTouch: settings.autoGameDirectTouch,
+                  autoSwitchScenario: settings.autoSwitchScenario,
+                  manualScenarioId: settings.manualScenarioId,
+                  appScenarioMappings: settings.appScenarioMappings,
+                  gameOverlayEnabled: settings.gameOverlayEnabled,
                   autoGameRelative: settings.autoGameRelativeMouse,
                   onExitGameRelative: () => widget.onSettingsChanged(
                     settings.copyWith(controlMode: ControlMode.precisionMouse),
