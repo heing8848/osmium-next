@@ -1,12 +1,16 @@
 <div align="center">
-  <img src="./assets/osmium_logo.svg" alt="Osmium Next Logo" width="128" />
+  <a href="https://github.com/heing8848/osmium-next/releases">
+    <img src="./assets/osmium_banner.png" alt="Osmium Next — 4K 240FPS Remote Desktop, Tailscale Direct Connect, File Transfer &amp; Message Hub" width="100%" />
+  </a>
+  <br /><br />
+  <img src="./assets/osmium_logo.png" alt="Osmium Next Logo" width="96" />
   <h1>Osmium Next</h1>
   <p>
     <strong>Ultra-latenzarmer 4K-240FPS-Remote-Desktop, Game-Streaming, AI-Agent-Konsole &amp; geräteübergreifende Kollaboration</strong><br />
     <sub>Open-Source-Weiterentwicklung auf Basis des Originalprojekts <a href="https://github.com/OsmiumRemote/Osmium"><strong>Osmium (OsmiumRemote/Osmium)</strong></a></sub>
   </p>
 
-  ![Version](https://img.shields.io/badge/Version-next--2.1-blue)
+  ![Version](https://img.shields.io/badge/Version-next--2.8-2563EB)
   ![Protocol](https://img.shields.io/badge/Protocol-1.3.0.0-0ea5e9)
   ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)%20%7C%20Android%208%2B%20(arm64)-brightgreen)
   ![License](https://img.shields.io/badge/License-MIT-orange)

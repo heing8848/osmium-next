@@ -1,36 +1,71 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img"
      aria-labelledby="title desc">
-    <title id="title">Osmium</title>
-    <desc id="desc">Osmium interwoven ribbon logo</desc>
-    <defs>
-        <linearGradient xmlns="http://www.w3.org/2000/svg" id="blue" gradientUnits="userSpaceOnUse" x1="55" y1="580"
-                        x2="925" y2="310">
-            <stop stop-color="#3468FA"/>
-            <stop offset=".38" stop-color="#3C70FC"/>
-            <stop offset="1" stop-color="#386CFC"/>
-        </linearGradient>
-        <linearGradient xmlns="http://www.w3.org/2000/svg" id="mint" gradientUnits="userSpaceOnUse" x1="188" y1="724"
-                        x2="871" y2="87">
-            <stop stop-color="#3FDFB7"/>
-            <stop offset=".55" stop-color="#3BDEB5"/>
-            <stop offset="1" stop-color="#40DEB9"/>
-        </linearGradient>
-        <clipPath xmlns="http://www.w3.org/2000/svg" id="ribbon-counter" clipPathUnits="userSpaceOnUse">
-            <path clip-rule="evenodd"
-                  d="         M 0 0 H 1040 V 820 H 0 Z         M 244 490         C 244 468 247 449 249 434         C 253 404 295 390.135 344 361         C 432.8 308.2 515 300 603 246         C 642.6 221.7 673 207 724 207         C 796 207 845 250 845 332         C 845 383 827 419 792 456         C 747.2 503.36 604 506 520 552         C 469.6 579.6 414 601 362 601         C 292 601 244 564 244 490 Z"/>
-        </clipPath>
-    </defs>
-    <g transform="translate(84.200 183.400) scale(0.92)">
-        <g id="osmium-symbol" transform="translate(-49.5 -51)">
-            <g xmlns="http://www.w3.org/2000/svg" id="mint-ribbon" fill="url(#mint)" clip-path="url(#ribbon-counter)">
-                <path id="upper-return"
-                      d="       M 519 170       C 603 113 699 51 791 51       C 912 51 982 125 982 252       C 982 347 958 422 876 461       C 842 477.2 810 467 779 447       L 730 374 L 666 293       C 640 262 620 255 598 239       C 572 220 550 199 519 181       C 513 177.52 513 174.07 519 170 Z"/>
-                <path id="lower-return"
-                      d="       M 99 661       C 82 619 91 559 119 528       C 151 492.57 201 461 250 425       L 317 377 L 420 444 L 493 528       C 526 566 565 597 600 617       C 606.3 620.6 606 624 600 628       C 489 700 390 761 282 761       C 192 761 131 725 99 661 Z"/>
-            </g>
-            <path xmlns="http://www.w3.org/2000/svg" id="front-ribbon" fill="url(#blue)"
-                  d="     M 99 661     C 57 611 47 561 47 501     C 47 429 69 378 119 339     L 247 239.16     C 291 204.84 336 181 386 181     C 448 181 490 200 546 248     L 757 428.857     C 792 458.857 816 474 849 464     C 917 443.394 962 380 976 311     C 979.5 293.75 981.8 276 982 257     C 981.9 296 982 346 982 384     C 982 468 966 528 916 573     C 867 617.1 820 639 761 639     C 698 639 648 605 589 555     L 385 382.119     C 367.3 367.119 358 360 349 359     C 345 358.556 341 361.1 335 365.6     L 153 502.1     C 104 538.85 83 596 99 661 Z"/>
-        </g>
-    </g>
+  <title id="title">Osmium Next</title>
+  <desc id="desc">Osmium Next interlocking metallic sapphire-cyan hexagonal infinity portal logo</desc>
+  <defs>
+    <radialGradient id="bg-glow" cx="50%" cy="46%" r="58%">
+      <stop offset="0%" stop-color="#172546"/>
+      <stop offset="55%" stop-color="#0D1426"/>
+      <stop offset="100%" stop-color="#080C17"/>
+    </radialGradient>
+    <radialGradient id="aura" cx="50%" cy="50%" r="44%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.26"/>
+      <stop offset="55%" stop-color="#6366F1" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#080C17" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hex-left" x1="18%" y1="16%" x2="82%" y2="86%">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="28%" stop-color="#38BDF8"/>
+      <stop offset="68%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="hex-right" x1="16%" y1="18%" x2="86%" y2="84%">
+      <stop offset="0%" stop-color="#CCFBF1"/>
+      <stop offset="30%" stop-color="#22D3EE"/>
+      <stop offset="70%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="bridge-top" x1="25%" y1="20%" x2="80%" y2="75%">
+      <stop offset="0%" stop-color="#F0F9FF"/>
+      <stop offset="40%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="rim-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#BAE6FD" stop-opacity="0.42"/>
+      <stop offset="50%" stop-color="#60A5FA" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.32"/>
+    </linearGradient>
+    <filter id="soft-shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#020617" flood-opacity="0.65"/>
+    </filter>
+  </defs>
+
+  <!-- Obsidian squircle container -->
+  <rect x="24" y="24" width="976" height="976" rx="224" fill="url(#bg-glow)"/>
+  <rect x="24" y="24" width="976" height="976" rx="224" fill="url(#aura)"/>
+  <rect x="28" y="28" width="968" height="968" rx="220" fill="none" stroke="url(#rim-grad)" stroke-width="6"/>
+
+  <!-- Interlocking faceted hexagonal infinity rings -->
+  <g filter="url(#soft-shadow)" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Left hexagonal ring -->
+    <path d="M 326 296 L 486 296 Q 536 296 562 340 L 642 478 Q 662 512 642 546 L 562 684 Q 536 728 486 728 L 326 728 Q 276 728 250 684 L 170 546 Q 150 512 170 478 L 250 340 Q 276 296 326 296 Z"
+          fill="none" stroke="url(#hex-left)" stroke-width="68"/>
+    <path d="M 326 296 L 486 296 Q 536 296 562 340 L 642 478 Q 662 512 642 546 L 562 684 Q 536 728 486 728 L 326 728 Q 276 728 250 684 L 170 546 Q 150 512 170 478 L 250 340 Q 276 296 326 296 Z"
+          fill="none" stroke="#E0F2FE" stroke-opacity="0.32" stroke-width="10"/>
+
+    <!-- Right hexagonal ring -->
+    <path d="M 538 296 L 698 296 Q 748 296 774 340 L 854 478 Q 874 512 854 546 L 774 684 Q 748 728 698 728 L 538 728 Q 488 728 462 684 L 382 546 Q 362 512 382 478 L 462 340 Q 488 296 538 296 Z"
+          fill="none" stroke="url(#hex-right)" stroke-width="68"/>
+    <path d="M 538 296 L 698 296 Q 748 296 774 340 L 854 478 Q 874 512 854 546 L 774 684 Q 748 728 698 728 L 538 728 Q 488 728 462 684 L 382 546 Q 362 512 382 478 L 462 340 Q 488 296 538 296 Z"
+          fill="none" stroke="#ECFEFF" stroke-opacity="0.30" stroke-width="10"/>
+
+    <!-- Over-weave lower-left crossing of left ring on top of right ring for true Mobius interlock -->
+    <path d="M 642 546 L 562 684 Q 536 728 486 728 L 360 728"
+          fill="none" stroke="#080C17" stroke-opacity="0.45" stroke-width="86"/>
+    <path d="M 642 546 L 562 684 Q 536 728 486 728 L 360 728"
+          fill="none" stroke="url(#bridge-top)" stroke-width="68"/>
+    <path d="M 642 546 L 562 684 Q 536 728 486 728 L 360 728"
+          fill="none" stroke="#F0FDFA" stroke-opacity="0.45" stroke-width="10"/>
+  </g>
 </svg>
