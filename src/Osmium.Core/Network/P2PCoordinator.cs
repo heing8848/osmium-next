@@ -189,6 +189,20 @@ public sealed class HostSessionStatusDto
         set;
     }
 
+    [JsonPropertyName("credentialPromptActive")]
+    public bool CredentialPromptActive
+    {
+        get;
+        set;
+    }
+
+    [JsonPropertyName("authPromptKind")]
+    public string AuthPromptKind
+    {
+        get;
+        set;
+    } = "none";
+
     [JsonPropertyName("allowPrivacyScreen")]
     public bool AllowPrivacyScreen
     {
@@ -2022,8 +2036,9 @@ public sealed partial class P2PCoordinator : IDisposable
                     NativeMethods.Osmium_SetTransportKey(transport, aesKey);
                 }
 
+                bool clientWebRtcActive = (clientWebRtc != null && transportRoute != 4);
                 NativeMethods.Osmium_SetTransportKcpEnabled(transport,
-                    (bridge.KcpEnabled && transportRoute != 4) ? 1 : 0);
+                    (bridge.KcpEnabled && transportRoute != 4 && !clientWebRtcActive) ? 1 : 0);
 
                 var s = _settings.Settings;
                 var clientCfg = new OsmiumClientConfig
@@ -2169,7 +2184,7 @@ public sealed partial class P2PCoordinator : IDisposable
                         SignalingServerHost = sigHost,
                         SignalingServerIp = sigIp,
                         InitialConfig = clientCfg,
-                        KcpEnabled = bridge.KcpEnabled && transportRoute != 4,
+                        KcpEnabled = (bridge.KcpEnabled && transportRoute != 4) || clientWebRtcActive,
                         FileTransferOnly = fileTransferOnly,
                         OnClientHandleReady = handle =>
                         {

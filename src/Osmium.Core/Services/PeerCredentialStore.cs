@@ -9,11 +9,19 @@ public sealed class PeerSavedCredentials
 {
     public string DeviceId { get; init; } = string.Empty;
     public string? WindowsPassword { get; init; }
+    public string? WindowsHelloPin { get; init; }
     public bool AutoUnlockOnLockScreen { get; init; }
     public string? AccessCode { get; init; }
 
     public bool HasWindowsPassword => !string.IsNullOrEmpty(WindowsPassword);
+    public bool HasWindowsPin => !string.IsNullOrEmpty(WindowsHelloPin);
+    public bool HasAnyWindowsSecret => HasWindowsPassword || HasWindowsPin;
     public bool HasAccessCode => !string.IsNullOrEmpty(AccessCode);
+
+    public string? ResolveSecret(bool preferPin) =>
+        preferPin
+            ? (HasWindowsPin ? WindowsHelloPin : WindowsPassword)
+            : (HasWindowsPassword ? WindowsPassword : WindowsHelloPin);
 }
 
 public sealed class PeerCredentialStore
@@ -34,6 +42,7 @@ public sealed class PeerCredentialStore
     private sealed class PersistedEntry
     {
         public string? ProtectedWindowsPasswordB64 { get; set; }
+        public string? ProtectedWindowsHelloPinB64 { get; set; }
         public bool AutoUnlockOnLockScreen { get; set; }
         public string? ProtectedAccessCodeB64 { get; set; }
         public long UpdatedAtUtcMs { get; set; }
@@ -93,15 +102,19 @@ public sealed class PeerCredentialStore
             {
                 DeviceId = key,
                 WindowsPassword = UnprotectString(entry.ProtectedWindowsPasswordB64),
+                WindowsHelloPin = UnprotectString(entry.ProtectedWindowsHelloPinB64),
                 AutoUnlockOnLockScreen = entry.AutoUnlockOnLockScreen,
                 AccessCode = UnprotectString(entry.ProtectedAccessCodeB64)
             };
         }
     }
 
-    public bool HasWindowsPassword(string deviceId) => Get(deviceId).HasWindowsPassword;
+    public bool HasWindowsPassword(string deviceId) => Get(deviceId).HasAnyWindowsSecret;
 
     public void SaveWindowsPassword(string deviceId, string password, bool autoUnlockOnLockScreen)
+        => SaveWindowsCredentials(deviceId, password, null, autoUnlockOnLockScreen);
+
+    public void SaveWindowsCredentials(string deviceId, string? password, string? pin, bool autoUnlockOnLockScreen)
     {
         string key = DeviceIdentity.NormalizeDeviceId(deviceId);
         if (string.IsNullOrEmpty(key)) return;
@@ -117,6 +130,11 @@ public sealed class PeerCredentialStore
             if (!string.IsNullOrEmpty(password))
             {
                 entry.ProtectedWindowsPasswordB64 = ProtectString(password);
+            }
+
+            if (!string.IsNullOrEmpty(pin))
+            {
+                entry.ProtectedWindowsHelloPinB64 = ProtectString(pin);
             }
 
             entry.AutoUnlockOnLockScreen = autoUnlockOnLockScreen;
@@ -153,6 +171,7 @@ public sealed class PeerCredentialStore
         {
             if (!_entries.TryGetValue(key, out var entry)) return;
             entry.ProtectedWindowsPasswordB64 = null;
+            entry.ProtectedWindowsHelloPinB64 = null;
             entry.AutoUnlockOnLockScreen = false;
             if (string.IsNullOrEmpty(entry.ProtectedAccessCodeB64))
             {

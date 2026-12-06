@@ -443,7 +443,12 @@ namespace osmium
     bool HostSystemAgent::IsNonDefaultInputDesktop()
     {
         HDESK hRead = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-        if (!hRead) return false;
+        if (!hRead)
+        {
+            // From a non-SYSTEM process, OpenInputDesktop fails with ERROR_ACCESS_DENIED when
+            // Windows switches to the UAC / Winlogon secure desktop.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
         wchar_t inName[128]{};
         DWORD inNeeded = 0;
         const BOOL haveIn = GetUserObjectInformationW(hRead, UOI_NAME, inName, sizeof(inName), &inNeeded);
@@ -701,33 +706,115 @@ namespace osmium
 
     bool HostSystemAgent::IsSessionLocked()
     {
+        const AuthPromptKind kind = QueryAuthPromptKind();
+        return kind == AuthPromptKind::LockScreen;
+    }
+
+    const char* HostSystemAgent::AuthPromptKindToString(AuthPromptKind kind)
+    {
+        switch (kind)
+        {
+        case AuthPromptKind::LockScreen: return "lock_screen";
+        case AuthPromptKind::CredentialUi: return "credential_ui";
+        case AuthPromptKind::Uac: return "uac";
+        default: return "none";
+        }
+    }
+
+    namespace
+    {
+        std::string QueryProcessBaseNameUtf8Early(DWORD pid)
+        {
+            if (pid == 0) return {};
+            HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (!hProc) return {};
+            wchar_t path[MAX_PATH * 2]{};
+            DWORD len = ARRAYSIZE(path);
+            std::string out;
+            if (QueryFullProcessImageNameW(hProc, 0, path, &len) && len > 0)
+            {
+                const wchar_t* base = wcsrchr(path, L'\\');
+                const wchar_t* nameW = base ? (base + 1) : path;
+                int n = WideCharToMultiByte(CP_UTF8, 0, nameW, -1, nullptr, 0, nullptr, nullptr);
+                if (n > 1)
+                {
+                    out.resize(static_cast<size_t>(n - 1));
+                    WideCharToMultiByte(CP_UTF8, 0, nameW, -1, out.data(), n - 1, nullptr, nullptr);
+                }
+            }
+            CloseHandle(hProc);
+            return out;
+        }
+    }
+
+    AuthPromptKind HostSystemAgent::QueryAuthPromptKind()
+    {
         DWORD sessionId = WTSGetActiveConsoleSessionId();
+        bool wtsQueried = false;
+        bool wtsLocked = false;
         LPWSTR buf = nullptr;
         DWORD bytes = 0;
         if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, sessionId, WTSSessionInfoEx, &buf, &bytes) && buf)
         {
-            bool locked = false;
             if (bytes >= sizeof(WTSINFOEXW))
             {
                 const auto* ex = reinterpret_cast<const WTSINFOEXW*>(buf);
                 if (ex->Level == 1)
                 {
-                    locked = (ex->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK);
+                    wtsQueried = true;
+                    wtsLocked = (ex->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK);
                 }
             }
             WTSFreeMemory(buf);
-            if (locked) return true;
+        }
+        if (wtsLocked)
+        {
+            return AuthPromptKind::LockScreen;
         }
 
-        std::wstring deskName;
-        if (GetCurrentInputDesktopName(deskName))
+        if (IsNonDefaultInputDesktop())
         {
-            if (_wcsicmp(deskName.c_str(), L"Winlogon") == 0)
+            // Unlocked session on Winlogon desktop = Secure Desktop UAC prompt (consent.exe).
+            return wtsQueried ? AuthPromptKind::Uac : AuthPromptKind::LockScreen;
+        }
+
+        // Check Default-desktop security/credential prompts (Windows Hello PIN / Passkey /
+        // CredentialUIBroker.exe / non-dimmed UAC consent.exe / LockApp).
+        HWND fg = GetForegroundWindow();
+        if (fg)
+        {
+            DWORD fgPid = 0;
+            GetWindowThreadProcessId(fg, &fgPid);
+            std::string exe = QueryProcessBaseNameUtf8Early(fgPid);
+            for (char& ch : exe)
             {
-                return true;
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            if (exe == "credentialuibroker.exe" ||
+                exe == "windows.ui.creddialoghost.exe" ||
+                exe == "authhost.exe")
+            {
+                return AuthPromptKind::CredentialUi;
+            }
+            if (exe == "consent.exe")
+            {
+                return AuthPromptKind::Uac;
+            }
+            if (exe == "logonui.exe" || exe == "lockapp.exe")
+            {
+                return AuthPromptKind::LockScreen;
+            }
+
+            wchar_t cls[96]{};
+            if (GetClassNameW(fg, cls, ARRAYSIZE(cls)) > 0)
+            {
+                if (_wcsicmp(cls, L"Credential Dialog Xaml Host") == 0)
+                {
+                    return AuthPromptKind::CredentialUi;
+                }
             }
         }
-        return false;
+        return AuthPromptKind::None;
     }
 
     namespace
@@ -772,6 +859,8 @@ namespace osmium
             int freeMoveStreak = 0;
 
             bool smoothedLocked = false;
+            int lockStreak = 0;
+            int hiddenAfterMoveStreak = 0;
             int unlockStreak = 0;
             HCURSOR lockedCursorHandle = nullptr;
             std::string lastLockReason = "none";
@@ -983,8 +1072,12 @@ namespace osmium
                 std::memset(st.whiteBits + static_cast<size_t>(y) * stride, 0xFF, static_cast<size_t>(drawW) * 4);
             }
 
-            DrawIconEx(st.blackDc, 0, 0, hCursor, drawW, drawH, 0, nullptr, DI_NORMAL);
-            DrawIconEx(st.whiteDc, 0, 0, hCursor, drawW, drawH, 0, nullptr, DI_NORMAL);
+            const BOOL okB = DrawIconEx(st.blackDc, 0, 0, hCursor, drawW, drawH, 0, nullptr, DI_NORMAL);
+            const BOOL okW = DrawIconEx(st.whiteDc, 0, 0, hCursor, drawW, drawH, 0, nullptr, DI_NORMAL);
+            if (!okB || !okW)
+            {
+                return false;
+            }
             GdiFlush();
 
             std::vector<uint8_t> fullBgra(static_cast<size_t>(drawW) * static_cast<size_t>(drawH) * 4, 0);
@@ -1191,6 +1284,8 @@ namespace osmium
         st.centerWarpLocked = false;
         st.freeMoveStreak = 0;
         st.smoothedLocked = false;
+        st.lockStreak = 0;
+        st.hiddenAfterMoveStreak = 0;
         st.unlockStreak = 0;
         st.lockedCursorHandle = nullptr;
         st.lastLockReason = "none";
@@ -1255,6 +1350,8 @@ namespace osmium
         CURSORINFO ci{};
         ci.cbSize = sizeof(ci);
         const bool ciOk = (GetCursorInfo(&ci) != FALSE);
+        constexpr DWORD kCursorSuppressed = 0x00000002;
+        const bool cursorSuppressed = ciOk && ((ci.flags & kCursorSuppressed) != 0);
         const bool ciShowing = ciOk && ((ci.flags & CURSOR_SHOWING) != 0) && (ci.hCursor != nullptr);
 
         POINT pos = ciOk ? ci.ptScreenPos : POINT{targetDisplayRect.left + dispW / 2, targetDisplayRect.top + dispH / 2};
@@ -1283,6 +1380,8 @@ namespace osmium
                 st.warpStreak = 0;
                 st.centerWarpLocked = false;
                 st.freeMoveStreak = 0;
+                st.lockStreak = 0;
+                st.hiddenAfterMoveStreak = 0;
             }
             outSnap.fgProcessName = st.lastFgExe;
 
@@ -1329,90 +1428,105 @@ namespace osmium
             }
         }
 
-        // Evaluate all 3D-camera cursor-lock signals (exact UU-inspired multi-signal detector):
-        bool rawLocked = false;
-        const char* rawReason = "none";
+        // Collect tiered 3D-camera cursor-lock signals (eliminating false positives on normal
+        // maximized desktop apps, typing-vanish SPI_GETMOUSEVANISH, Electron SetCursor(NULL),
+        // touch CURSOR_SUPPRESSED, multi-monitor DXGI pointers, and software-composited cursors).
+        Smart3DDecisionInput dec{};
+        dec.hasForeground = (fg != nullptr);
+        dec.fgIsSelf = fgIsSelf;
+        dec.fgIsNonShell = fgIsNonShell;
+        dec.isSystemAuthPrompt = IsSystemAuthOrShellExe(outSnap.fgProcessName);
+        dec.isKnownDesktopApp = IsKnownDesktopNonGameExe(outSnap.fgProcessName);
+        dec.cursorSuppressed = cursorSuppressed;
+        dec.ciOk = ciOk;
+        dec.ciShowing = ciShowing;
+        dec.cursorTransparent = cursorTransparent;
 
-        // Signal 0: Native DXGI hardware pointer visibility / transparency.
-        if (fgIsNonShell)
+        bool dxgiSeen = false;
+        bool dxgiVisible = true;
+        bool dxgiTransparent = false;
+        uint64_t dxgiAgeMs = UINT64_MAX;
+        uint64_t injectAgeMs = UINT64_MAX;
         {
-            bool dxgiSeen = false;
-            bool dxgiVisible = true;
-            bool dxgiTransparent = false;
-            uint64_t dxgiAgeMs = UINT64_MAX;
-            uint64_t injectAgeMs = UINT64_MAX;
+            std::lock_guard<std::mutex> lock(st.mutex);
+            dxgiSeen = st.dxgiSeen;
+            dxgiVisible = st.dxgiVisible;
+            dxgiTransparent = st.dxgiTransparent;
+            if (st.lastDxgiUpdateMs != 0 && nowMs >= st.lastDxgiUpdateMs) dxgiAgeMs = nowMs - st.lastDxgiUpdateMs;
+            if (st.lastInjectMs != 0 && nowMs >= st.lastInjectMs) injectAgeMs = nowMs - st.lastInjectMs;
+        }
+        const bool cursorOnTargetDisplay =
+            pos.x >= targetDisplayRect.left && pos.x < targetDisplayRect.right &&
+            pos.y >= targetDisplayRect.top && pos.y < targetDisplayRect.bottom;
+        // Ignore DXGI !visible when GetCursorInfo clearly reports an opaque visible cursor (software
+        // composited cursor on MttVDD / HDR / MPO overlays) or cursor is on another monitor.
+        dec.dxgiUsable = dxgiSeen && dxgiAgeMs <= 4000ULL && cursorOnTargetDisplay && !(ciShowing && !cursorTransparent);
+        dec.dxgiVisible = dxgiVisible;
+        dec.dxgiTransparent = dxgiTransparent;
+        dec.recentMouseMove = (injectAgeMs <= 1200ULL);
+
+        // Foreground window geometry & fullscreen classification
+        RECT fgRect{};
+        bool hasFgRect = (fg != nullptr && GetWindowRect(fg, &fgRect) != FALSE);
+        if (fg && hasFgRect)
+        {
+            const LONG style = GetWindowLongW(fg, GWL_STYLE);
+            dec.hasCaption = ((style & WS_CAPTION) == WS_CAPTION);
+            HMONITOR hMon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            if (hMon && GetMonitorInfoW(hMon, &mi))
             {
-                std::lock_guard<std::mutex> lock(st.mutex);
-                dxgiSeen = st.dxgiSeen;
-                dxgiVisible = st.dxgiVisible;
-                dxgiTransparent = st.dxgiTransparent;
-                if (st.lastDxgiUpdateMs != 0 && nowMs >= st.lastDxgiUpdateMs) dxgiAgeMs = nowMs - st.lastDxgiUpdateMs;
-                if (st.lastInjectMs != 0 && nowMs >= st.lastInjectMs) injectAgeMs = nowMs - st.lastInjectMs;
+                // True fullscreen covers rcMonitor (including taskbar), unlike a maximized desktop
+                // app (e.g. Antigravity IDE / Chrome) whose bottom stops at mi.rcWork.bottom.
+                dec.coversFullMonitor =
+                    (fgRect.left <= mi.rcMonitor.left + 2) &&
+                    (fgRect.top <= mi.rcMonitor.top + 2) &&
+                    (fgRect.right >= mi.rcMonitor.right - 2) &&
+                    (fgRect.bottom >= mi.rcMonitor.bottom - 2);
             }
-            if (dxgiSeen && dxgiAgeMs <= 4000ULL)
-            {
-                if (dxgiTransparent)
-                {
-                    rawLocked = true;
-                    rawReason = "dxgi_transparent";
-                }
-                else if (!dxgiVisible)
-                {
-                    QUERY_USER_NOTIFICATION_STATE quns = QUNS_NOT_PRESENT;
-                    const bool d3dFullscreen =
-                        SUCCEEDED(SHQueryUserNotificationState(&quns)) && quns == QUNS_RUNNING_D3D_FULL_SCREEN;
-                    RECT fgClip{};
-                    bool hasNonScreenClip = false;
-                    if (GetClipCursor(&fgClip))
-                    {
-                        const int cw = fgClip.right - fgClip.left;
-                        const int ch = fgClip.bottom - fgClip.top;
-                        const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-                        const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-                        hasNonScreenClip = (cw > 0 && ch > 0 && (cw < vw - 4 || ch < vh - 4));
-                    }
-                    if (injectAgeMs <= 2500ULL || d3dFullscreen || hasNonScreenClip)
-                    {
-                        rawLocked = true;
-                        rawReason = "dxgi_hidden";
-                    }
-                }
-            }
+            QUERY_USER_NOTIFICATION_STATE quns = QUNS_NOT_PRESENT;
+            dec.d3dFullscreen =
+                SUCCEEDED(SHQueryUserNotificationState(&quns)) && quns == QUNS_RUNNING_D3D_FULL_SCREEN;
         }
 
-        // Signal 1 & 2: Win32 GetCursorInfo hidden OR dual-DIB transparent HCURSOR (alpha <= 16).
-        if (!rawLocked && ciOk)
-        {
-            if (!ciShowing)
-            {
-                rawLocked = true;
-                rawReason = "ci_hidden";
-            }
-            else if (fgIsNonShell && cursorTransparent)
-            {
-                rawLocked = true;
-                rawReason = "ci_transparent";
-            }
-        }
-
-        // Signal 3: Tight ClipCursor pin (<= 16x16 px).
-        if (!rawLocked && !fgIsSelf)
+        // ClipCursor checks (tight pin <= 32x32 OR window-confined clip strictly smaller than virtual screen)
+        if (fg && !fgIsSelf)
         {
             RECT clip{};
             if (GetClipCursor(&clip))
             {
                 const int clipW = clip.right - clip.left;
                 const int clipH = clip.bottom - clip.top;
-                if (clipW > 0 && clipH > 0 && clipW <= 16 && clipH <= 16)
+                const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                if (clipW > 0 && clipH > 0)
                 {
-                    rawLocked = true;
-                    rawReason = "tight_clip";
+                    if (clipW <= 32 && clipH <= 32)
+                    {
+                        if (!hasFgRect ||
+                            (clip.left >= fgRect.left - 32 && clip.top >= fgRect.top - 32 &&
+                             clip.right <= fgRect.right + 32 && clip.bottom <= fgRect.bottom + 32))
+                        {
+                            dec.tightClip = true;
+                        }
+                    }
+                    else if ((clipW < vw - 4 || clipH < vh - 4) && hasFgRect)
+                    {
+                        const bool withinFg =
+                            clip.left >= fgRect.left - 16 && clip.top >= fgRect.top - 16 &&
+                            clip.right <= fgRect.right + 16 && clip.bottom <= fgRect.bottom + 16;
+                        if (withinFg)
+                        {
+                            dec.hasWindowConfinedClip = true;
+                        }
+                    }
                 }
             }
         }
 
         // Signal 4: Center-Warp detection for games calling SetCursorPos(center) without hiding cursor.
-        if (!rawLocked && fg && fgIsNonShell)
+        if (fg && fgIsNonShell && !dec.isSystemAuthPrompt)
         {
             RECT cr{};
             if (GetClientRect(fg, &cr) && (cr.right - cr.left) >= 320 && (cr.bottom - cr.top) >= 240)
@@ -1474,30 +1588,46 @@ namespace osmium
                     }
                 }
 
-                if (st.centerWarpLocked)
-                {
-                    rawLocked = true;
-                    rawReason = "center_warp";
-                }
+                dec.centerWarpLocked = st.centerWarpLocked;
             }
         }
 
-        // Smooth lock/unlock with fast ALT-reveal unlock:
-        // - Locking is instantaneous (1 tick, <=16ms) so 3D free-look engages with zero lag.
-        // - Unlocking when game explicitly shows an opaque custom cursor (e.g. holding ALT / ESC)
-        //   takes only 2 ticks (~32ms at 60Hz) instead of 300ms; transient flickers keep 6-tick guard.
+        const bool anyHiddenNow =
+            !cursorSuppressed &&
+            ((ciOk && (!ciShowing || cursorTransparent)) ||
+             (dec.dxgiUsable && (!dec.dxgiVisible || dec.dxgiTransparent)));
+
+        // Smooth lock/unlock with 3-tick (~48ms) entry debounce & fast 2-tick (~32ms) ALT-reveal unlock.
         {
             std::lock_guard<std::mutex> lock(st.mutex);
+            if (anyHiddenNow && dec.recentMouseMove)
+            {
+                st.hiddenAfterMoveStreak = std::min(st.hiddenAfterMoveStreak + 1, 20);
+            }
+            else if (!anyHiddenNow)
+            {
+                st.hiddenAfterMoveStreak = 0;
+            }
+            dec.hiddenAfterMoveStreak = st.hiddenAfterMoveStreak;
+
+            const char* rawReason = "none";
+            const bool rawLocked = EvaluateSmart3DLockDecision(dec, rawReason);
+
             st.lastEvalMs = nowMs;
             if (rawLocked)
             {
-                st.smoothedLocked = true;
                 st.unlockStreak = 0;
-                st.lockedCursorHandle = ciOk ? ci.hCursor : nullptr;
-                st.lastLockReason = rawReason;
+                st.lockStreak = std::min(st.lockStreak + 1, 10);
+                if (st.smoothedLocked || st.lockStreak >= 3)
+                {
+                    st.smoothedLocked = true;
+                    st.lockedCursorHandle = ciOk ? ci.hCursor : nullptr;
+                    st.lastLockReason = rawReason;
+                }
             }
             else if (st.smoothedLocked)
             {
+                st.lockStreak = 0;
                 const bool explicitOpaqueCursorReveal =
                     ciShowing && !cursorTransparent && (ci.hCursor != st.lockedCursorHandle || st.lockedCursorHandle == nullptr);
                 const int neededTicks = explicitOpaqueCursorReveal ? 2 : 6;
@@ -1511,6 +1641,7 @@ namespace osmium
             }
             else
             {
+                st.lockStreak = 0;
                 st.lastLockReason = "none";
             }
 

@@ -29,6 +29,8 @@ class ControlPanelSheet extends StatefulWidget {
     required this.onSettingsChanged,
     required this.onOpenKeyboard,
     this.onOpenFileTransfer,
+    this.onSendSavedPassword,
+    this.onOpenPasswordSettings,
     required this.onClose,
     required this.onDisconnect,
     this.railInset = 0,
@@ -48,6 +50,8 @@ class ControlPanelSheet extends StatefulWidget {
   final ValueChanged<OsmiumSettings> onSettingsChanged;
   final ValueChanged<KeyboardOverlayMode> onOpenKeyboard;
   final VoidCallback? onOpenFileTransfer;
+  final VoidCallback? onSendSavedPassword;
+  final VoidCallback? onOpenPasswordSettings;
   final VoidCallback onClose;
   final VoidCallback onDisconnect;
 
@@ -526,7 +530,15 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             onChanged: (v) =>
                 widget.onSettingsChanged(s.copyWith(cursorSensitivity: v)),
           ),
-          if (isPrecision)
+          if (isPrecision) ...[
+            _ToggleRow(
+              label: '悬浮鼠标按键栏',
+              subtitle: '提供左/右键按住拖拽、中键自由拖与滚轮上下拖条',
+              value: s.showPrecisionMousePad,
+              onChanged: (v) => widget.onSettingsChanged(
+                s.copyWith(showPrecisionMousePad: v),
+              ),
+            ),
             _ToggleRow(
               label: '放大镜',
               subtitle: '支持「轻点一下再按住拖」与「长按拖动物件」',
@@ -535,6 +547,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
                 s.copyWith(precisionMagnifierEnabled: v),
               ),
             ),
+          ],
         ],
         _ToggleRow(
           label: '双指缩放',
@@ -949,6 +962,35 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
     return _Group(
       padding: const EdgeInsets.all(8),
       children: [
+        if (widget.onSendSavedPassword != null ||
+            widget.onOpenPasswordSettings != null) ...[
+          Row(
+            children: [
+              if (widget.onSendSavedPassword != null)
+                action(
+                  Icons.password_rounded,
+                  '一键填密码/PIN',
+                  () {
+                    widget.onClose();
+                    widget.onSendSavedPassword?.call();
+                  },
+                ),
+              if (widget.onSendSavedPassword != null &&
+                  widget.onOpenPasswordSettings != null)
+                const SizedBox(width: 8),
+              if (widget.onOpenPasswordSettings != null)
+                action(
+                  Icons.vpn_key_outlined,
+                  '自动密码设置',
+                  () {
+                    widget.onClose();
+                    widget.onOpenPasswordSettings?.call();
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+        ],
         Row(
           children: [
             action(

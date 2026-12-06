@@ -52,6 +52,8 @@ class HostSessionStatusDto {
     this.virtualSpeakerActive = false,
     this.virtualMicActive = false,
     this.screenLocked = false,
+    this.credentialPromptActive = false,
+    this.authPromptKind = 'none',
     this.touchInput = false,
     this.hasUsbIpDriver = false,
     this.hasVirtualDisplayDriver = false,
@@ -83,6 +85,11 @@ class HostSessionStatusDto {
   final bool virtualSpeakerActive;
   final bool virtualMicActive;
   final bool screenLocked;
+  final bool credentialPromptActive;
+  final String authPromptKind;
+
+  bool get hasAuthPrompt =>
+      screenLocked || credentialPromptActive || authPromptKind != 'none';
 
   /// The host injects Windows touch input (protocol `InputTouch`); older
   /// hosts only take mouse events.
@@ -127,6 +134,8 @@ class HostSessionStatusDto {
       virtualSpeakerActive: json['virtualSpeakerActive'] == true,
       virtualMicActive: json['virtualMicActive'] == true,
       screenLocked: json['screenLocked'] == true,
+      credentialPromptActive: json['credentialPromptActive'] == true,
+      authPromptKind: (json['authPromptKind'] ?? 'none').toString(),
       touchInput: json['touchInput'] == true,
       hasUsbIpDriver: json['hasUsbIpDriver'] == true,
       hasVirtualDisplayDriver: json['hasVirtualDisplayDriver'] == true,

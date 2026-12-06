@@ -242,6 +242,8 @@ class SessionSignals {
           a.streamHeight == b.streamHeight &&
           a.virtualSpeakerActive == b.virtualSpeakerActive &&
           a.screenLocked == b.screenLocked &&
+          a.credentialPromptActive == b.credentialPromptActive &&
+          a.authPromptKind == b.authPromptKind &&
           a.displays.length == b.displays.length &&
           a.mouseMode == b.mouseMode &&
           a.virtualMouseEngaged == b.virtualMouseEngaged &&

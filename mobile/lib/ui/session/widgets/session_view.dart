@@ -12,6 +12,7 @@ import '../../../core/models/session_scenarios.dart';
 import '../../../core/theme/osmium_motion.dart';
 import '../../../core/theme/osmium_theme.dart';
 import '../../../services/session/remote_session_controller.dart';
+import '../../../services/storage/secure_storage_service.dart';
 import 'connect_transition_overlay.dart';
 import 'control_panel_sheet.dart';
 import 'file_transfer_sheet.dart';
@@ -29,11 +30,16 @@ import 'virtual_keyboard_overlay.dart';
 /// 300 ms stats tick repaints the OSD numbers and the panel's latency pill —
 /// never the page, the video texture or the touch layer.
 class SessionView extends StatefulWidget {
+  static const Key authPromptPillKey = ValueKey('auth-prompt-autofill-pill');
+
   const SessionView({
     super.key,
     required this.controller,
     required this.signals,
     required this.settings,
+    this.secureStorage,
+    this.targetDeviceId = '',
+    this.targetDeviceName = '',
     required this.panelOpen,
     this.filePanelOpen = false,
     required this.keyboardMode,
@@ -51,6 +57,9 @@ class SessionView extends StatefulWidget {
   final RemoteSessionController controller;
   final SessionSignals signals;
   final OsmiumSettings settings;
+  final SecureStorageService? secureStorage;
+  final String targetDeviceId;
+  final String targetDeviceName;
   final bool panelOpen;
   final bool filePanelOpen;
   final KeyboardOverlayMode keyboardMode;
@@ -78,6 +87,14 @@ class _SessionViewState extends State<SessionView>
   bool _editingGameOverlay = false;
   int _activeTransferCount = 0;
 
+  // Per-device encrypted Windows password / Hello PIN for Lock Screen,
+  // Windows Security (CredentialUIBroker.exe), and UAC one-tap autofill.
+  PeerWindowsCredential _savedPeerCred = const PeerWindowsCredential();
+  String _dismissedAuthPromptKind = '';
+  bool _wasHostLockedForAutoUnlock = false;
+  bool _autoUnlockAttempted = false;
+  bool _sendingCredential = false;
+
   // The last host focus the IME came up for, and whether the IME is up only
   // because of it (so focus leaving may take it down again).
   int? _raisedForSerial;
@@ -98,9 +115,288 @@ class _SessionViewState extends State<SessionView>
     widget.signals.phase.addListener(_onPhaseChanged);
     widget.signals.firstFrame.addListener(_onFirstFrame);
     widget.signals.textFocus.addListener(_onTextFocus);
+    widget.signals.hostStatus.addListener(_onAuthPromptSignalChanged);
+    widget.signals.appContext.addListener(_onAuthPromptSignalChanged);
     widget.signals.directTransfers.addListener(_onDirectTransfersChanged);
     _activeTransferCount = widget.controller.activeDirectTransferCount;
     _onFirstFrame();
+    unawaited(_loadSavedPeerCredential());
+  }
+
+  Future<void> _loadSavedPeerCredential() async {
+    final storage = widget.secureStorage;
+    if (storage == null || widget.targetDeviceId.isEmpty) return;
+    final cred = await storage.loadPeerWindowsCredential(widget.targetDeviceId);
+    if (!mounted) return;
+    setState(() => _savedPeerCred = cred);
+    _onAuthPromptSignalChanged();
+  }
+
+  String _effectiveAuthPromptKind() {
+    final host = widget.signals.hostStatus.value;
+    if (host.screenLocked || host.authPromptKind == 'lock_screen') {
+      return 'lock_screen';
+    }
+    if (host.authPromptKind == 'credential_ui') return 'credential_ui';
+    if (host.authPromptKind == 'uac') return 'uac';
+    if (host.credentialPromptActive) return 'credential_ui';
+    // Backwards-compatible fallback for older hosts via foreground exe stream:
+    final exe = widget.signals.appContext.value.exe.trim().toLowerCase();
+    if (exe == 'credentialuibroker.exe' ||
+        exe == 'windows.ui.creddialoghost.exe' ||
+        exe == 'authhost.exe') {
+      return 'credential_ui';
+    }
+    if (exe == 'consent.exe') return 'uac';
+    if (exe == 'logonui.exe' || exe == 'lockapp.exe') return 'lock_screen';
+    return 'none';
+  }
+
+  void _onAuthPromptSignalChanged() {
+    if (!mounted) return;
+    final kind = _effectiveAuthPromptKind();
+    if (kind == 'none') {
+      if (_dismissedAuthPromptKind.isNotEmpty) {
+        _dismissedAuthPromptKind = '';
+      }
+      _wasHostLockedForAutoUnlock = false;
+      _autoUnlockAttempted = false;
+    } else {
+      if (_dismissedAuthPromptKind.isNotEmpty &&
+          _dismissedAuthPromptKind != kind) {
+        _dismissedAuthPromptKind = '';
+      }
+      if (kind == 'lock_screen') {
+        final justLocked = !_wasHostLockedForAutoUnlock;
+        _wasHostLockedForAutoUnlock = true;
+        if (justLocked &&
+            !_autoUnlockAttempted &&
+            _savedPeerCred.hasAny &&
+            _savedPeerCred.autoUnlockOnLockScreen) {
+          _autoUnlockAttempted = true;
+          unawaited(_triggerCredentialFill(kind, isAuto: true));
+        }
+      }
+    }
+    setState(() {});
+  }
+
+  Future<void> _triggerCredentialFill(
+    String kind, {
+    bool isAuto = false,
+  }) async {
+    if (_sendingCredential) return;
+    final preferPin = (kind == 'credential_ui');
+    var secret = _savedPeerCred.resolveSecret(preferPin: preferPin);
+    if (secret.isEmpty) {
+      if (isAuto) return;
+      final saved = await _showPeerCredentialDialog();
+      if (!saved || !mounted) return;
+      secret = _savedPeerCred.resolveSecret(preferPin: preferPin);
+      if (secret.isEmpty) return;
+    }
+    if (!mounted) return;
+    setState(() => _sendingCredential = true);
+    try {
+      final isLockScreen = (kind == 'lock_screen');
+      widget.controller.showHintToast(
+        isAuto
+            ? '检测到远程锁屏，正在自动输入本地保存的密码...'
+            : (isLockScreen ? '正在一键输入锁屏密码...' : '正在一键填入 PIN / 密码...'),
+      );
+      await widget.controller.sendWindowsCredential(
+        secret: secret,
+        wakeLockScreen: isLockScreen,
+        pressEnter: true,
+      );
+    } finally {
+      if (mounted) setState(() => _sendingCredential = false);
+    }
+  }
+
+  Future<bool> _showPeerCredentialDialog() async {
+    if (!mounted) return false;
+    final pwdCtrl = TextEditingController(text: _savedPeerCred.password);
+    final pinCtrl = TextEditingController(text: _savedPeerCred.pin);
+    var autoUnlock = _savedPeerCred.hasAny
+        ? _savedPeerCred.autoUnlockOnLockScreen
+        : false;
+    var obscurePwd = true;
+    var obscurePin = true;
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          backgroundColor: const Color(0xFF151923),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: OsmiumColors.sessionGlassBorder),
+          ),
+          title: Text(
+            widget.targetDeviceName.isNotEmpty
+                ? '自动密码 / PIN · ${widget.targetDeviceName}'
+                : '自动输入密码 / PIN',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: pwdCtrl,
+                  obscureText: obscurePwd,
+                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                  decoration: InputDecoration(
+                    labelText: '锁屏密码 / 主密码',
+                    labelStyle: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.72),
+                      fontSize: 12.5,
+                    ),
+                    hintText: '可选，用于锁屏或 UAC',
+                    hintStyle: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.35),
+                      fontSize: 12.5,
+                    ),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        obscurePwd
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                        color: Colors.white70,
+                        size: 18,
+                      ),
+                      onPressed: () =>
+                          setDlgState(() => obscurePwd = !obscurePwd),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: pinCtrl,
+                  obscureText: obscurePin,
+                  keyboardType: TextInputType.visiblePassword,
+                  style: const TextStyle(color: Colors.white, fontSize: 14),
+                  decoration: InputDecoration(
+                    labelText: 'Windows Hello PIN（Windows 安全性验证）',
+                    labelStyle: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.72),
+                      fontSize: 12.5,
+                    ),
+                    hintText: '输入系统 PIN 码',
+                    hintStyle: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.35),
+                      fontSize: 12.5,
+                    ),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        obscurePin
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                        color: Colors.white70,
+                        size: 18,
+                      ),
+                      onPressed: () =>
+                          setDlgState(() => obscurePin = !obscurePin),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '检测到锁屏时自动解锁',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.9),
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                    Switch(
+                      value: autoUnlock,
+                      onChanged: (v) => setDlgState(() => autoUnlock = v),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '安全说明：仅加密保存在当前手机本地安全存储，绝不上传服务器；Windows 安全性 / UAC 弹窗始终需你手动点击按钮才会填入。',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.56),
+                    fontSize: 11.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            if (_savedPeerCred.hasAny)
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop('clear'),
+                child: const Text(
+                  '清除',
+                  style: TextStyle(color: Color(0xFFF87171)),
+                ),
+              ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop('cancel'),
+              child: const Text('取消', style: TextStyle(color: Colors.white70)),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop('save'),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final nextPwd = pwdCtrl.text;
+    final nextPin = pinCtrl.text;
+    pwdCtrl.dispose();
+    pinCtrl.dispose();
+
+    if (result == 'clear') {
+      if (widget.secureStorage != null && widget.targetDeviceId.isNotEmpty) {
+        await widget.secureStorage!.clearPeerWindowsCredential(
+          widget.targetDeviceId,
+        );
+      }
+      if (mounted) {
+        setState(() => _savedPeerCred = const PeerWindowsCredential());
+        widget.controller.showHintToast('已清除本地保存的密码/PIN');
+      }
+      return false;
+    }
+
+    if (result == 'save') {
+      final updated = PeerWindowsCredential(
+        password: nextPwd,
+        pin: nextPin,
+        autoUnlockOnLockScreen: autoUnlock,
+      );
+      if (widget.secureStorage != null && widget.targetDeviceId.isNotEmpty) {
+        await widget.secureStorage!.savePeerWindowsCredential(
+          widget.targetDeviceId,
+          updated,
+        );
+      }
+      if (mounted) {
+        setState(() => _savedPeerCred = updated);
+        widget.controller.showHintToast(
+          updated.hasAny ? '已加密保存到本机' : '未填写内容，已清除保存',
+        );
+      }
+      return updated.hasAny;
+    }
+
+    return false;
   }
 
   void _onDirectTransfersChanged() {
@@ -162,6 +458,8 @@ class _SessionViewState extends State<SessionView>
     widget.signals.phase.removeListener(_onPhaseChanged);
     widget.signals.firstFrame.removeListener(_onFirstFrame);
     widget.signals.textFocus.removeListener(_onTextFocus);
+    widget.signals.hostStatus.removeListener(_onAuthPromptSignalChanged);
+    widget.signals.appContext.removeListener(_onAuthPromptSignalChanged);
     widget.signals.directTransfers.removeListener(_onDirectTransfersChanged);
     _lowerTimer?.cancel();
     _videoReveal.dispose();
@@ -301,7 +599,20 @@ class _SessionViewState extends State<SessionView>
                   enableHaptics: settings.enableHaptics,
                   onUserInteraction: () {},
                   keyboardBar: _keyboardBar,
+                  keyboardOpen: widget.keyboardMode != KeyboardOverlayMode.none,
                   showBottomDock: useEdgeRail,
+                  showPrecisionMousePad: settings.showPrecisionMousePad,
+                  mousePadAlignment: Alignment(
+                    settings.mousePadAlignX,
+                    settings.mousePadAlignY,
+                  ),
+                  onMousePadAlignmentChanged: (align) =>
+                      widget.onSettingsChanged(
+                        settings.copyWith(
+                          mousePadAlignX: align.x,
+                          mousePadAlignY: align.y,
+                        ),
+                      ),
                 ),
               ),
             ),
@@ -358,6 +669,16 @@ class _SessionViewState extends State<SessionView>
               onSettingsChanged: widget.onSettingsChanged,
               onOpenKeyboard: _setKeyboardMode,
               onOpenFileTransfer: widget.onOpenFileTransfer,
+              onSendSavedPassword: () {
+                final kind = _effectiveAuthPromptKind();
+                unawaited(
+                  _triggerCredentialFill(
+                    kind == 'none' ? 'credential_ui' : kind,
+                  ),
+                );
+              },
+              onOpenPasswordSettings: () =>
+                  unawaited(_showPeerCredentialDialog()),
               onClose: widget.onClosePanel,
               onDisconnect: widget.onDisconnect,
             ),
@@ -483,6 +804,31 @@ class _SessionViewState extends State<SessionView>
               onRetry: widget.onRetry,
             ),
           ),
+
+          // Floating one-tap Windows Lock Screen / Windows Security PIN / UAC autofill button
+          if (phase == SessionPhase.streaming &&
+              _effectiveAuthPromptKind() != 'none' &&
+              _dismissedAuthPromptKind != _effectiveAuthPromptKind())
+            Positioned(
+              top: pad.top + 10,
+              left: 16,
+              right: 16,
+              child: Center(
+                child: _AuthPromptAutofillPill(
+                  key: SessionView.authPromptPillKey,
+                  kind: _effectiveAuthPromptKind(),
+                  hasSavedSecret: _savedPeerCred.hasAny,
+                  hasSavedPin: _savedPeerCred.hasPin,
+                  busy: _sendingCredential,
+                  onFillTap: () =>
+                      unawaited(_triggerCredentialFill(_effectiveAuthPromptKind())),
+                  onSettingsTap: () => unawaited(_showPeerCredentialDialog()),
+                  onDismissTap: () => setState(
+                    () => _dismissedAuthPromptKind = _effectiveAuthPromptKind(),
+                  ),
+                ),
+              ),
+            ),
 
           // Floating status toast pill
           Positioned(
@@ -705,6 +1051,127 @@ class _ToastHost extends StatelessWidget {
                 ),
         );
       },
+    );
+  }
+}
+
+class _AuthPromptAutofillPill extends StatelessWidget {
+  const _AuthPromptAutofillPill({
+    super.key,
+    required this.kind,
+    required this.hasSavedSecret,
+    required this.hasSavedPin,
+    required this.busy,
+    required this.onFillTap,
+    required this.onSettingsTap,
+    required this.onDismissTap,
+  });
+
+  final String kind;
+  final bool hasSavedSecret;
+  final bool hasSavedPin;
+  final bool busy;
+  final VoidCallback onFillTap;
+  final VoidCallback onSettingsTap;
+  final VoidCallback onDismissTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final isLock = kind == 'lock_screen';
+    final isUac = kind == 'uac';
+    final badgeTitle = isLock
+        ? (hasSavedSecret ? '一键解锁' : '检测到锁屏 · 设置一键解锁')
+        : isUac
+        ? (hasSavedSecret ? 'UAC 验证 · 一键填密码' : '检测到 UAC · 设置自动密码')
+        : (hasSavedSecret
+              ? (hasSavedPin ? 'Windows 安全验证 · 一键填 PIN' : 'Windows 安全验证 · 一键填密码')
+              : '检测到系统 PIN/密码 · 点击设置并填入');
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x66000000),
+            blurRadius: 18,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(22),
+        child: BackdropFilter(
+          filter: OsmiumGlass.filter(18),
+          child: Container(
+            height: 40,
+            padding: const EdgeInsets.only(left: 12, right: 6),
+            decoration: BoxDecoration(
+              color: const Color(0xE6182235),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: const Color(0xFF3B82F6).withValues(alpha: 0.72),
+                width: 1.0,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: busy ? null : onFillTap,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isLock
+                            ? Icons.lock_open_rounded
+                            : Icons.verified_user_rounded,
+                        size: 16,
+                        color: const Color(0xFF60A5FA),
+                      ),
+                      const SizedBox(width: 7),
+                      Text(
+                        busy ? '正在填入...' : badgeTitle,
+                        style: const TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onSettingsTap,
+                  child: const Padding(
+                    padding: EdgeInsets.all(6),
+                    child: Icon(
+                      Icons.settings_outlined,
+                      size: 15,
+                      color: Color(0xCCFFFFFF),
+                    ),
+                  ),
+                ),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onDismissTap,
+                  child: const Padding(
+                    padding: EdgeInsets.all(6),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 15,
+                      color: Color(0x99FFFFFF),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

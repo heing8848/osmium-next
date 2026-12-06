@@ -62,6 +62,9 @@ class OsmiumSettings {
     this.autoGameRelativeMouse = true,
     this.cursorSensitivity = 1.15,
     this.precisionMagnifierEnabled = true,
+    this.showPrecisionMousePad = true,
+    this.mousePadAlignX = -0.92,
+    this.mousePadAlignY = 0.72,
     this.pinchZoomEnabled = true,
     this.autoShowIme = false,
     this.allowHostTabletKeyboard = false,
@@ -131,6 +134,9 @@ class OsmiumSettings {
   final bool autoGameRelativeMouse;
   final double cursorSensitivity;
   final bool precisionMagnifierEnabled;
+  final bool showPrecisionMousePad;
+  final double mousePadAlignX;
+  final double mousePadAlignY;
   final bool pinchZoomEnabled;
   final bool autoShowIme;
 
@@ -379,6 +385,9 @@ class OsmiumSettings {
     bool? autoGameRelativeMouse,
     double? cursorSensitivity,
     bool? precisionMagnifierEnabled,
+    bool? showPrecisionMousePad,
+    double? mousePadAlignX,
+    double? mousePadAlignY,
     bool? pinchZoomEnabled,
     bool? autoShowIme,
     bool? allowHostTabletKeyboard,
@@ -442,6 +451,10 @@ class OsmiumSettings {
       cursorSensitivity: cursorSensitivity ?? this.cursorSensitivity,
       precisionMagnifierEnabled:
           precisionMagnifierEnabled ?? this.precisionMagnifierEnabled,
+      showPrecisionMousePad:
+          showPrecisionMousePad ?? this.showPrecisionMousePad,
+      mousePadAlignX: mousePadAlignX ?? this.mousePadAlignX,
+      mousePadAlignY: mousePadAlignY ?? this.mousePadAlignY,
       pinchZoomEnabled: pinchZoomEnabled ?? this.pinchZoomEnabled,
       autoShowIme: autoShowIme ?? this.autoShowIme,
       allowHostTabletKeyboard:
@@ -520,6 +533,9 @@ class OsmiumSettings {
     'autoGameRelativeMouse': autoGameRelativeMouse,
     'cursorSensitivity': cursorSensitivity,
     'precisionMagnifierEnabled': precisionMagnifierEnabled,
+    'showPrecisionMousePad': showPrecisionMousePad,
+    'mousePadAlignX': mousePadAlignX,
+    'mousePadAlignY': mousePadAlignY,
     'pinchZoomEnabled': pinchZoomEnabled,
     'autoShowIme': autoShowIme,
     'allowHostTabletKeyboard': allowHostTabletKeyboard,
@@ -607,6 +623,17 @@ class OsmiumSettings {
       cursorSensitivity:
           (json['cursorSensitivity'] as num?)?.toDouble() ?? 1.15,
       precisionMagnifierEnabled: json['precisionMagnifierEnabled'] != false,
+      showPrecisionMousePad: json['showPrecisionMousePad'] != false,
+      mousePadAlignX:
+          ((json['mousePadAlignX'] as num?)?.toDouble() ?? -0.92).clamp(
+            -1.0,
+            1.0,
+          ),
+      mousePadAlignY:
+          ((json['mousePadAlignY'] as num?)?.toDouble() ?? 0.72).clamp(
+            -1.0,
+            1.0,
+          ),
       pinchZoomEnabled: json['pinchZoomEnabled'] != false,
       autoShowIme: json['autoShowIme'] == true,
       allowHostTabletKeyboard: json['allowHostTabletKeyboard'] == true,

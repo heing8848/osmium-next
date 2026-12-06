@@ -500,7 +500,10 @@ namespace
         bool vKeyboard = ctx->virtualUsb.HasActiveKeyboardHidConsumer();
         bool vSpk = ctx->virtualUsb.IsVirtualSpeakerActive();
         bool vMic = ctx->virtualUsb.IsVirtualMicActive();
-        bool locked = HostSystemAgent::IsSessionLocked();
+        AuthPromptKind authKind = HostSystemAgent::QueryAuthPromptKind();
+        bool locked = (authKind == AuthPromptKind::LockScreen);
+        bool credPrompt = (authKind == AuthPromptKind::CredentialUi || authKind == AuthPromptKind::Uac);
+        const char* authKindStr = HostSystemAgent::AuthPromptKindToString(authKind);
         bool hasUsb = ctx->cachedHasUsb;
         bool hasVdd = ctx->cachedHasVirtualDisplay;
         bool vddActive = ctx->virtualDisplay.IsActive();
@@ -550,6 +553,8 @@ namespace
             << ",\"virtualSpeakerActive\":" << (vSpk ? "true" : "false")
             << ",\"virtualMicActive\":" << (vMic ? "true" : "false")
             << ",\"screenLocked\":" << (locked ? "true" : "false")
+            << ",\"credentialPromptActive\":" << (credPrompt ? "true" : "false")
+            << ",\"authPromptKind\":\"" << authKindStr << "\""
             << ",\"hasUsbIpDriver\":" << (hasUsb ? "true" : "false")
             << ",\"hasVirtualDisplayDriver\":" << (hasVdd ? "true" : "false")
             << ",\"virtualDisplayActive\":" << (vddActive ? "true" : "false")
@@ -599,6 +604,8 @@ namespace
     {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        uint64_t lastAuthPromptPollMs = 0;
+        AuthPromptKind lastAuthPromptKind = AuthPromptKind::None;
         uint64_t lastPushMs = 0;
         bool lastPrivacyActive = false;
 
@@ -606,7 +613,7 @@ namespace
         {
             {
                 std::unique_lock<std::mutex> lock(ctx->statusMutex);
-                ctx->statusCv.wait_for(lock, std::chrono::milliseconds(500), [ctx]
+                ctx->statusCv.wait_for(lock, std::chrono::milliseconds(120), [ctx]
                 {
                     return ctx->stopFlag.load(std::memory_order_acquire) ||
                         ctx->statusDirty.load(std::memory_order_acquire);
@@ -616,8 +623,20 @@ namespace
 
             const uint64_t nowMs = NowMillis();
             const bool privacyActive = ctx->privacyScreen.IsActive();
+            bool authPromptChanged = false;
+            if (lastAuthPromptPollMs == 0 || (nowMs - lastAuthPromptPollMs) >= 120ULL)
+            {
+                lastAuthPromptPollMs = nowMs;
+                const AuthPromptKind curAuthKind = HostSystemAgent::QueryAuthPromptKind();
+                if (curAuthKind != lastAuthPromptKind)
+                {
+                    lastAuthPromptKind = curAuthKind;
+                    authPromptChanged = true;
+                }
+            }
             if (ctx->statusDirty.exchange(false, std::memory_order_acq_rel) ||
                 privacyActive != lastPrivacyActive ||
+                authPromptChanged ||
                 lastPushMs == 0 ||
                 (nowMs - lastPushMs) >= 2000ULL)
             {
@@ -2657,7 +2676,13 @@ namespace
             const uint64_t nowMs = NowMillis();
             if (r == 0 || plain.size() < sizeof(proto::AppPacketHeader))
             {
-                if (nowMs - lastPeerRxMs >= kClientKeepaliveTimeoutMs)
+                // Count any authenticated wire activity (KCP ACKs, partial multi-segment file chunks,
+                // keepalives) as live peer activity so heavy Tailscale/WAN KCP bursts never trip a false
+                // 15s keepalive disconnect while the peer link is actively transferring data.
+                const uint64_t transportAuthRxMs = ctx->transport->GetLastAuthRxMs();
+                const uint64_t effectiveLastRxMs =
+                    (transportAuthRxMs > lastPeerRxMs && transportAuthRxMs <= nowMs) ? transportAuthRxMs : lastPeerRxMs;
+                if (nowMs >= effectiveLastRxMs && nowMs - effectiveLastRxMs >= kClientKeepaliveTimeoutMs)
                 {
                     OSM_LOG_WARN("Client keepalive timeout (%llu ms); ending host session", kClientKeepaliveTimeoutMs);
                     ctx->stopFlag.store(true);
@@ -2963,7 +2988,7 @@ namespace
                     {
                         {
                             std::lock_guard<std::mutex> al(ctx->hostAuxMutex);
-                            if (ctx->pendingHostAuxData.size() >= 16384)
+                            if (ctx->pendingHostAuxData.size() >= 65536)
                             {
                                 ctx->pendingHostAuxData.pop_front();
                             }
@@ -4231,7 +4256,7 @@ namespace
                     {
                         {
                             std::lock_guard<std::mutex> lock(ctx->callbackMutex);
-                            if (ctx->pendingAuxData.size() >= 16384)
+                            if (ctx->pendingAuxData.size() >= 65536)
                             {
                                 ctx->pendingAuxData.pop_front();
                             }
@@ -4350,7 +4375,7 @@ namespace
                     {
                         {
                             std::lock_guard<std::mutex> lock(ctx->callbackMutex);
-                            if (ctx->pendingAuxData.size() >= 16384)
+                            if (ctx->pendingAuxData.size() >= 65536)
                             {
                                 ctx->pendingAuxData.pop_front();
                             }

@@ -231,12 +231,12 @@ public sealed partial class AuxTransferChannel : IDisposable
         if (chunkSize >= 8192)
         {
             return full
-                ? Math.Clamp(48 / lanes, 6, 32)
+                ? Math.Clamp(24 / lanes, 4, 16)
                 : Math.Clamp(12 / lanes, 3, 8);
         }
 
         return full
-            ? Math.Clamp((_reliableUnderlyingTransport ? 128 : 160) / lanes, 12, 64)
+            ? Math.Clamp((_reliableUnderlyingTransport ? 64 : 80) / lanes, 8, 32)
             : Math.Clamp((_reliableUnderlyingTransport ? 32 : 24) / lanes, 4, 16);
     }
 
@@ -261,8 +261,8 @@ public sealed partial class AuxTransferChannel : IDisposable
         // handles all packet loss cleanly; keep app-level chunk retransmit at 30s safety fallback
         // only so we never inject duplicate chunks into an active pipe (double-ARQ collapse).
         _startRetransmitMs = reliableUnderlyingTransport ? 1500 : StartRetransmitMs;
-        _chunkRetransmitMs = reliableUnderlyingTransport ? 30000 : ChunkRetransmitMs;
-        _maxBurst = reliableUnderlyingTransport ? 32 : 32;
+        _chunkRetransmitMs = reliableUnderlyingTransport ? 5000 : ChunkRetransmitMs;
+        _maxBurst = reliableUnderlyingTransport ? 24 : 24;
         _nextTransferSeq = isController ? 1 : 2;
 
         _pumpThread = new Thread(PumpLoop)
@@ -1293,13 +1293,14 @@ public sealed partial class AuxTransferChannel : IDisposable
                     }
                 }
 
-                // Fast-retransmit baseSeq over unreliable raw UDP only; over reliable transports
-                // (KCP / CloudRelay / WebRTC) underlying ARQ already recovers loss cleanly.
-                if (!_reliableUnderlyingTransport &&
-                    BitOperations.PopCount(sackMask) >= 3 &&
+                // Fast-retransmit missing baseSeq immediately on raw UDP (20ms), or after a 1500ms
+                // safety stall guard over reliable transports so any edge drop recovers in ~1.5s
+                // instead of stalling for 30s (without causing double-ARQ during normal KCP flow).
+                int sackRetxDelayMs = _reliableUnderlyingTransport ? 1500 : 20;
+                if (BitOperations.PopCount(sackMask) >= 3 &&
                     tr.InFlight.TryGetValue(tr.BaseSeq, out var missingHead) &&
                     !missingHead.Acked &&
-                    now - missingHead.LastSentMs >= 20)
+                    now - missingHead.LastSentMs >= sackRetxDelayMs)
                 {
                     missingHead.LastSentMs = 0;
                 }

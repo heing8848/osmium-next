@@ -30,6 +30,7 @@ internal sealed class TrayIconHelper : IDisposable
     private const uint WmNull = 0x0000;
     private const uint WmQueryEndSession = 0x0011;
     private const uint WmEndSession = 0x0016;
+    private const long EndSessionCloseApp = 0x00000001L;
     private const uint WmContextMenu = 0x007B;
     private const uint WmLButtonUp = 0x0202;
     private const uint WmLButtonDblClk = 0x0203;
@@ -257,11 +258,23 @@ internal sealed class TrayIconHelper : IDisposable
 
             if (msg == WmQueryEndSession)
             {
+                bool isRestartManagerCloseApp = (lParam.ToInt64() & EndSessionCloseApp) != 0;
+                if (isRestartManagerCloseApp && (App.Engine?.Coordinator.IsHostStreaming ?? false))
+                {
+                    // Refuse third-party installer Restart Manager shutdown while actively streaming
+                    // so clicking an installer on the remote host never cuts off remote control.
+                    return IntPtr.Zero;
+                }
                 return new IntPtr(1);
             }
 
             if (msg == WmEndSession && wParam != IntPtr.Zero)
             {
+                bool isRestartManagerCloseApp = (lParam.ToInt64() & EndSessionCloseApp) != 0;
+                if (isRestartManagerCloseApp && (App.Engine?.Coordinator.IsHostStreaming ?? false))
+                {
+                    return IntPtr.Zero;
+                }
                 _onSystemShutdown();
                 return IntPtr.Zero;
             }

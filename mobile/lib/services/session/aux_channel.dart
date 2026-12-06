@@ -830,8 +830,8 @@ class AuxTransferChannel {
     bool reliableUnderlyingTransport = false,
   }) : _reliableUnderlyingTransport = reliableUnderlyingTransport,
        _startRetransmitMs = reliableUnderlyingTransport ? 1500 : 250,
-       _chunkRetransmitMs = reliableUnderlyingTransport ? 30000 : 120,
-       _maxBurst = reliableUnderlyingTransport ? 48 : 32 {
+       _chunkRetransmitMs = reliableUnderlyingTransport ? 5000 : 120,
+       _maxBurst = reliableUnderlyingTransport ? 24 : 24 {
     _sendRaw = sendRaw;
     _pumpTimer = Timer.periodic(
       const Duration(milliseconds: 2),
@@ -902,11 +902,11 @@ class AuxTransferChannel {
     final lanes = math.max(1, activeLanes);
     if (chunkSize >= 8192) {
       return _standaloneFullSpeed
-          ? (48 ~/ lanes).clamp(6, 32)
-          : (16 ~/ lanes).clamp(3, 12);
+          ? (24 ~/ lanes).clamp(4, 16)
+          : (12 ~/ lanes).clamp(3, 8);
     }
     return _standaloneFullSpeed
-        ? ((_reliableUnderlyingTransport ? 160 : 128) ~/ lanes).clamp(16, 64)
+        ? ((_reliableUnderlyingTransport ? 64 : 80) ~/ lanes).clamp(8, 32)
         : (_maxBurst ~/ lanes).clamp(8, _maxBurst);
   }
 
@@ -1667,7 +1667,7 @@ class AuxTransferChannel {
     _nextId += 2; // Odd IDs for client/controller
     final chunkSize = _negotiatedChunkSize;
     final totalChunks = payload.isEmpty
-        ? 1
+        ? 0
         : ((payload.length + chunkSize - 1) ~/ chunkSize);
     final tr = _OutgoingTransfer(
       id: id,
@@ -2142,11 +2142,10 @@ class AuxTransferChannel {
         sackCount++;
       }
     }
-    if (!_reliableUnderlyingTransport &&
-        sackCount >= 3 &&
-        !tr.acked.contains(tr.baseSeq)) {
+    final sackRetxDelayMs = _reliableUnderlyingTransport ? 1500 : 20;
+    if (sackCount >= 3 && !tr.acked.contains(tr.baseSeq)) {
       final lastSent = tr.inFlightLastSentMs[tr.baseSeq] ?? 0;
-      if (tr.lastActivityMs - lastSent >= 20) {
+      if (tr.lastActivityMs - lastSent >= sackRetxDelayMs) {
         tr.inFlightLastSentMs[tr.baseSeq] = 0;
       }
     }

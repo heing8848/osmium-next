@@ -1324,6 +1324,7 @@ public sealed partial class P2PCoordinator : IDisposable
                 }
 
                 string confirmSid = args.SessionId;
+                bool isDirectHostSession = _signaling.IsDirectSession(confirmSid);
                 await _signaling.SendSessionConfirmAsync(confirmSid);
 
                 _ = Task.Run(async () =>
@@ -1342,6 +1343,35 @@ public sealed partial class P2PCoordinator : IDisposable
                         if (stillPending)
                         {
                             await _signaling.SendSessionConfirmAsync(confirmSid);
+                        }
+
+                        // On point-to-point DirectPeerSignaling (Tailscale / LAN zero-server mode),
+                        // both peers ALREADY completed the encrypted AES-256-GCM mutual auth handshake
+                        // before StartHostSession succeeded. If an older peer doesn't send direct
+                        // session_confirm (or the control TCP closed after punch), finalize establishment
+                        // locally so the cloud mutual-confirm watchdog never kills a live Tailscale session.
+                        if (isDirectHostSession && stillPending)
+                        {
+                            await Task.Delay(TimeSpan.FromMilliseconds(800), confirmWatchdogCts.Token);
+                            bool stillPendingDirect;
+                            lock (_hostLock)
+                            {
+                                stillPendingDirect = _activeHostHandle != IntPtr.Zero &&
+                                                     !_hostSessionEstablished &&
+                                                     string.Equals(_activeHostSessionId, confirmSid, StringComparison.Ordinal);
+                            }
+                            if (stillPendingDirect)
+                            {
+                                _log.Info($"Direct peer session {confirmSid} authenticated over direct transport; confirming locally");
+                                OnSignalingSessionEstablished(new SessionEstablishedEventArgs
+                                {
+                                    SessionId = confirmSid,
+                                    StartedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                    ClientDeviceId = args.ClientDeviceId,
+                                    HostDeviceId = _settings.Identity.DeviceId
+                                });
+                                return;
+                            }
                         }
 
                         await Task.Delay(TimeSpan.FromSeconds(28), confirmWatchdogCts.Token);

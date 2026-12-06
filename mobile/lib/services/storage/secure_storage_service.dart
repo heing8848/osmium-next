@@ -3,10 +3,46 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../../core/models/account_models.dart';
+import '../../core/models/device_identity.dart';
+
+class PeerWindowsCredential {
+  const PeerWindowsCredential({
+    this.password = '',
+    this.pin = '',
+    this.autoUnlockOnLockScreen = false,
+  });
+
+  final String password;
+  final String pin;
+  final bool autoUnlockOnLockScreen;
+
+  bool get hasPassword => password.isNotEmpty;
+  bool get hasPin => pin.isNotEmpty;
+  bool get hasAny => hasPassword || hasPin;
+
+  String resolveSecret({required bool preferPin}) => preferPin
+      ? (hasPin ? pin : password)
+      : (hasPassword ? password : pin);
+
+  Map<String, dynamic> toJson() => {
+    'password': password,
+    'pin': pin,
+    'autoUnlockOnLockScreen': autoUnlockOnLockScreen,
+  };
+
+  factory PeerWindowsCredential.fromJson(Map<String, dynamic> json) {
+    return PeerWindowsCredential(
+      password: (json['password'] ?? '').toString(),
+      pin: (json['pin'] ?? '').toString(),
+      autoUnlockOnLockScreen: json['autoUnlockOnLockScreen'] == true,
+    );
+  }
+}
 
 class SecureStorageService {
   static const _kAccountSessionKey = 'osmium_account_session_v1';
   static const _kTurnPasswordKey = 'osmium_turn_password_v1';
+  static const _kPeerWinCredPrefix = 'osmium_peer_win_cred_v1_';
 
   final FlutterSecureStorage _storage = const FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -49,6 +85,51 @@ class SecureStorageService {
       } else {
         await _storage.write(key: _kTurnPasswordKey, value: password);
       }
+    } catch (_) {}
+  }
+
+  Future<PeerWindowsCredential> loadPeerWindowsCredential(
+    String deviceId,
+  ) async {
+    final norm = DeviceIdentity.normalizeDeviceId(deviceId);
+    if (norm.isEmpty) return const PeerWindowsCredential();
+    try {
+      final raw = await _storage.read(key: '$_kPeerWinCredPrefix$norm');
+      if (raw == null || raw.isEmpty) return const PeerWindowsCredential();
+      final map = jsonDecode(raw);
+      if (map is Map<String, dynamic>) {
+        return PeerWindowsCredential.fromJson(map);
+      }
+      if (map is Map) {
+        return PeerWindowsCredential.fromJson(Map<String, dynamic>.from(map));
+      }
+    } catch (_) {}
+    return const PeerWindowsCredential();
+  }
+
+  Future<void> savePeerWindowsCredential(
+    String deviceId,
+    PeerWindowsCredential cred,
+  ) async {
+    final norm = DeviceIdentity.normalizeDeviceId(deviceId);
+    if (norm.isEmpty) return;
+    try {
+      if (!cred.hasAny) {
+        await _storage.delete(key: '$_kPeerWinCredPrefix$norm');
+      } else {
+        await _storage.write(
+          key: '$_kPeerWinCredPrefix$norm',
+          value: jsonEncode(cred.toJson()),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> clearPeerWindowsCredential(String deviceId) async {
+    final norm = DeviceIdentity.normalizeDeviceId(deviceId);
+    if (norm.isEmpty) return;
+    try {
+      await _storage.delete(key: '$_kPeerWinCredPrefix$norm');
     } catch (_) {}
   }
 }

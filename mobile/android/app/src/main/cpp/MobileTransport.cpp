@@ -114,11 +114,19 @@ namespace osmium::mobile
             return IPv4Class::Public;
         }
 
+        bool IsTailscaleIpv6(const in6_addr& a6)
+        {
+            const uint8_t* b = a6.s6_addr;
+            return b[0] == 0xFD && b[1] == 0x7A &&
+                   b[2] == 0x11 && b[3] == 0x5C &&
+                   b[4] == 0xA1 && b[5] == 0xE0;
+        }
+
         bool IsPublicDynamicIPv6(const in6_addr& a6)
         {
             const uint8_t* b = a6.s6_addr;
             // Allow Tailscale IPv6 ULA prefix (fd7a:115c:a1e0::/48)
-            if (b[0] == 0xFD && b[1] == 0x7A && b[2] == 0x11 && b[3] == 0x5C) return true;
+            if (IsTailscaleIpv6(a6)) return true;
             if ((b[0] & 0xE0) != 0x20) return false;
             if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) return false;
             if (b[0] == 0x20 && b[1] == 0x02) return false;
@@ -144,7 +152,12 @@ namespace osmium::mobile
                 if (cls == IPv4Class::Lan || cls == IPv4Class::Loopback) return 1;
                 return 3;
             }
-            if (ss.ss_family == AF_INET6) return 2;
+            if (ss.ss_family == AF_INET6)
+            {
+                const auto& a6 = reinterpret_cast<const sockaddr_in6*>(&ss)->sin6_addr;
+                if (preferTailscale && IsTailscaleIpv6(a6)) return 0;
+                return 2;
+            }
             return 3;
         }
 
@@ -616,6 +629,7 @@ namespace osmium::mobile
             {
                 auto* sa6 = reinterpret_cast<sockaddr_in6*>(ifa->ifa_addr);
                 if (!IsPublicDynamicIPv6(sa6->sin6_addr)) continue;
+                const bool isTs6 = IsTailscaleIpv6(sa6->sin6_addr);
                 CandidateEndpoint ep;
                 sockaddr_in6 clean6{};
                 clean6.sin6_family = AF_INET6;
@@ -623,8 +637,8 @@ namespace osmium::mobile
                 clean6.sin6_port = htons(m_LocalPort6);
                 std::memcpy(&ep.addr, &clean6, sizeof(sockaddr_in6));
                 ep.addrLen = sizeof(sockaddr_in6);
-                ep.type = "pub6";
-                ep.tier = 2;
+                ep.type = isTs6 ? "ts6" : "pub6";
+                ep.tier = isTs6 ? 0 : 2;
                 candidates.push_back(ep);
             }
         }
@@ -751,13 +765,15 @@ namespace osmium::mobile
             if (inet_pton(AF_INET6, ipStr.c_str(), &sa6.sin6_addr) == 1)
             {
                 if (!IsPublicDynamicIPv6(sa6.sin6_addr)) continue;
+                const bool isTs6 = IsTailscaleIpv6(sa6.sin6_addr);
+                if (isTs6 && !preferTailscale) continue;
                 sa6.sin6_family = AF_INET6;
                 sa6.sin6_port = htons(static_cast<uint16_t>(portVal));
                 CandidateEndpoint ep;
                 std::memcpy(&ep.addr, &sa6, sizeof(sockaddr_in6));
                 ep.addrLen = sizeof(sockaddr_in6);
-                ep.type = "pub6";
-                ep.tier = 2;
+                ep.type = isTs6 ? "ts6" : "pub6";
+                ep.tier = isTs6 ? 0 : 2;
                 result.push_back(ep);
             }
         }
@@ -1533,9 +1549,8 @@ namespace osmium::mobile
         else
         {
             uint64_t diff = m_MaxRecvSeq - seq;
-            // Windows tolerates reordering up to 4096 packets; only the last
-            // 64 fit the bitmap, deeper-but-recent packets are still accepted.
-            if (diff >= 4096) return false;
+            // Tolerate deep reordering up to 16384 packets across video + multi-lane file transfer.
+            if (diff >= 16384) return false;
             if (diff < 64)
             {
                 uint64_t bit = 1ULL << diff;
@@ -1675,9 +1690,9 @@ namespace osmium::mobile
         bool needLaunch = false;
         {
             std::lock_guard<std::mutex> kl(m_KcpMutex);
-            const bool isTailscale =
-                (m_Route.load(std::memory_order_relaxed) == static_cast<int32_t>(TransportRoute::Tailscale));
-            const uint32_t kcpMtu = isTailscale ? 1080U : proto::kKcpMtu;
+            const int32_t activeRoute = m_Route.load(std::memory_order_relaxed);
+            const bool isPureLan = (activeRoute == static_cast<int32_t>(TransportRoute::LanIPv4));
+            const uint32_t kcpMtu = isPureLan ? proto::kKcpMtu : 1080U;
             if (!m_KcpCtrl)
             {
                 m_KcpCtrl = std::make_unique<kcp::KcpSession>(proto::kKcpConvControl);
@@ -1743,16 +1758,32 @@ namespace osmium::mobile
         }
     }
 
+    uint32_t MobileTransport::EffectiveAuxFlushCap() const
+    {
+        const int32_t route = m_Route.load(std::memory_order_relaxed);
+        if (route == static_cast<int32_t>(TransportRoute::LanIPv4)) return 64U;
+        if (route == static_cast<int32_t>(TransportRoute::Tailscale)) return 32U;
+        return 16U;
+    }
+
     void MobileTransport::SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments)
     {
         if (segments.empty() || m_Closed.load(std::memory_order_acquire) || m_RelayMode.load(std::memory_order_acquire))
         {
             return;
         }
+        const int32_t route = m_Route.load(std::memory_order_relaxed);
+        const bool paceWan = (route != static_cast<int32_t>(TransportRoute::LanIPv4));
+        const int paceUs = (route == static_cast<int32_t>(TransportRoute::Tailscale)) ? 120 : 180;
         alignas(8) uint8_t pktBuf[sizeof(proto::AppPacketHeader) + 2048];
+        size_t sentInBurst = 0;
         for (const auto& seg : segments)
         {
             if (seg.empty()) continue;
+            if (paceWan && sentInBurst > 0 && (sentInBurst % 8U) == 0U)
+            {
+                std::this_thread::sleep_for(std::chrono::microseconds(paceUs));
+            }
             if (seg.size() <= 2048)
             {
                 std::memset(pktBuf, 0, sizeof(proto::AppPacketHeader));
@@ -1766,6 +1797,7 @@ namespace osmium::mobile
                 std::memcpy(dynBuf.data() + sizeof(proto::AppPacketHeader), seg.data(), seg.size());
                 SendRawEncrypted(proto::AppPacketType::KcpSegment, dynBuf.data(), dynBuf.size());
             }
+            ++sentInBurst;
         }
     }
 
@@ -1788,7 +1820,7 @@ namespace osmium::mobile
                 }
                 if (m_KcpAux)
                 {
-                    m_KcpAux->Update(nowMs, auxSegs, 96U);
+                    m_KcpAux->Update(nowMs, auxSegs, EffectiveAuxFlushCap());
                 }
                 if (ctrlSegs.empty() && auxSegs.empty())
                 {
@@ -1918,14 +1950,14 @@ namespace osmium::mobile
                         }
                         if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
                         {
-                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 96U : 0U);
+                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? EffectiveAuxFlushCap() : 0U);
                             sent = true;
                         }
                         else if (conv == proto::kKcpConvAux)
                         {
                             // NEVER fall back to unreliable raw UDP when KCP aux queue is full:
                             // flush pending segments and return false for clean backpressure.
-                            sess->Flush(nowMs, outSegs, 96U);
+                            sess->Flush(nowMs, outSegs, EffectiveAuxFlushCap());
                             auxBackpressure = true;
                         }
                     }
@@ -2207,6 +2239,29 @@ namespace osmium::mobile
                     continue;
                 }
                 if (wireType == proto::WireMsgType::PunchAck)
+                {
+                    continue;
+                }
+                if (wireType == proto::WireMsgType::PathProbe &&
+                    n >= 40 &&
+                    std::memcmp(wireBuf + 8, m_SessionToken, 16) == 0 &&
+                    wireBuf[6] != static_cast<uint8_t>(m_LocalRole))
+                {
+                    uint8_t ack[40]{};
+                    std::memcpy(ack, wireBuf, 40);
+                    ack[5] = static_cast<uint8_t>(proto::WireMsgType::PathProbeAck);
+                    ack[6] = static_cast<uint8_t>(m_LocalRole);
+                    if (udpConn)
+                    {
+                        ::send(activeSock, ack, sizeof(ack), 0);
+                    }
+                    else
+                    {
+                        RawSendTo(activeSock, from, fromLen, ack, sizeof(ack));
+                    }
+                    continue;
+                }
+                if (wireType == proto::WireMsgType::PathProbeAck)
                 {
                     continue;
                 }

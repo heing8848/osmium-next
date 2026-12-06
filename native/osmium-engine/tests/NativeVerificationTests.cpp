@@ -1,5 +1,7 @@
 #include "../include/OsmiumNative.h"
 #include "../include/OsmiumProtocol.h"
+#include "../include/OsmiumKcp.h"
+#include "../src/HostSystemAgent.h"
 #include "../src/VirtualDisplayManager.h"
 #include "../../drivers/osmium_idd/OsmiumIddIoctl.h"
 
@@ -273,6 +275,165 @@ namespace
         std::cout << "[PASS] Dual-DIB Cursor Extraction & UU alpha<=16 Transparency Threshold (opaque=" << aOpaque
                   << ", nearTrans=" << aNear << ", zeroTrans=" << aZero << ", monoXor=" << aMonoXor
                   << ") + Cursor API Exports" << std::endl;
+        return 0;
+    }
+
+    int TestSmart3DDecisionMatrixAndKcpBackoff()
+    {
+        using osmium::HostSystemAgent;
+        using osmium::Smart3DDecisionInput;
+        const char* reason = nullptr;
+
+        // 1. Maximized Antigravity IDE with taskbar visible & SPI_GETMOUSEVANISH (!ciShowing) -> MUST NOT lock!
+        {
+            Smart3DDecisionInput in{};
+            in.hasForeground = true;
+            in.fgIsNonShell = true;
+            in.isKnownDesktopApp = HostSystemAgent::IsKnownDesktopNonGameExe("Antigravity.exe");
+            in.ciOk = true;
+            in.ciShowing = false;
+            in.coversFullMonitor = false;
+            in.hasCaption = true;
+            if (!in.isKnownDesktopApp) return Fail("Smart3D.KnownDesktop", "Antigravity.exe must be classified desktop");
+            if (HostSystemAgent::EvaluateSmart3DLockDecision(in, reason))
+                return Fail("Smart3D.AntigravityIdleVanish", std::string("false lock: ") + reason);
+        }
+
+        // 2. Chrome maximized with CSS cursor:none (transparent) -> MUST NOT lock!
+        {
+            Smart3DDecisionInput in{};
+            in.hasForeground = true;
+            in.fgIsNonShell = true;
+            in.isKnownDesktopApp = HostSystemAgent::IsKnownDesktopNonGameExe("chrome.exe");
+            in.ciOk = true;
+            in.ciShowing = true;
+            in.cursorTransparent = true;
+            in.coversFullMonitor = false;
+            if (HostSystemAgent::EvaluateSmart3DLockDecision(in, reason))
+                return Fail("Smart3D.ChromeTransparent", std::string("false lock: ") + reason);
+        }
+
+        // 3. Touch cursor suppression (CURSOR_SUPPRESSED) even on a fullscreen game -> MUST NOT lock!
+        {
+            Smart3DDecisionInput in{};
+            in.hasForeground = true;
+            in.fgIsNonShell = true;
+            in.cursorSuppressed = true;
+            in.ciOk = true;
+            in.ciShowing = false;
+            in.d3dFullscreen = true;
+            if (HostSystemAgent::EvaluateSmart3DLockDecision(in, reason))
+                return Fail("Smart3D.CursorSuppressed", std::string("false lock on touch suppression: ") + reason);
+        }
+
+        // 4. Windows Security CredentialUIBroker.exe -> MUST NOT lock!
+        {
+            Smart3DDecisionInput in{};
+            in.hasForeground = true;
+            in.fgIsNonShell = true;
+            in.isSystemAuthPrompt = HostSystemAgent::IsSystemAuthOrShellExe("CredentialUIBroker.exe");
+            in.ciOk = true;
+            in.ciShowing = false;
+            if (!in.isSystemAuthPrompt) return Fail("Smart3D.CredUiFlag", "CredentialUIBroker.exe must be auth prompt");
+            if (HostSystemAgent::EvaluateSmart3DLockDecision(in, reason))
+                return Fail("Smart3D.CredentialUi", std::string("false lock on CredentialUI: ") + reason);
+        }
+
+        // 5. Fullscreen VLC video player hiding cursor idle -> MUST NOT lock!
+        {
+            Smart3DDecisionInput in{};
+            in.hasForeground = true;
+            in.fgIsNonShell = true;
+            in.isKnownDesktopApp = HostSystemAgent::IsKnownDesktopNonGameExe("vlc.exe");
+            in.ciOk = true;
+            in.ciShowing = false;
+            in.coversFullMonitor = true;
+            in.hasCaption = false;
+            in.recentMouseMove = true;
+            in.hiddenAfterMoveStreak = 10;
+            if (HostSystemAgent::EvaluateSmart3DLockDecision(in, reason))
+                return Fail("Smart3D.VlcFullscreen", std::string("false lock on VLC: ") + reason);
+        }
+
+        // 6. Real D3D exclusive fullscreen 3D game (GenshinImpact.exe) -> MUST lock!
+        {
+            Smart3DDecisionInput in{};
+            in.hasForeground = true;
+            in.fgIsNonShell = true;
+            in.isKnownDesktopApp = HostSystemAgent::IsKnownDesktopNonGameExe("GenshinImpact.exe");
+            in.ciOk = true;
+            in.ciShowing = false;
+            in.d3dFullscreen = true;
+            if (!HostSystemAgent::EvaluateSmart3DLockDecision(in, reason))
+                return Fail("Smart3D.D3DFullscreenGame", "failed to lock on D3D fullscreen 3D game");
+        }
+
+        // 7. Borderless fullscreen 3D game hiding cursor after mouse move -> MUST lock!
+        {
+            Smart3DDecisionInput in{};
+            in.hasForeground = true;
+            in.fgIsNonShell = true;
+            in.isKnownDesktopApp = HostSystemAgent::IsKnownDesktopNonGameExe("Valorant-Win64-Shipping.exe");
+            in.ciOk = true;
+            in.ciShowing = false;
+            in.coversFullMonitor = true;
+            in.hasCaption = false;
+            in.recentMouseMove = true;
+            in.hiddenAfterMoveStreak = 4;
+            if (!HostSystemAgent::EvaluateSmart3DLockDecision(in, reason))
+                return Fail("Smart3D.BorderlessGame", "failed to lock on borderless fullscreen 3D game");
+        }
+
+        // 8. Windowed 3D game calling ClipCursor to its client rect -> MUST lock!
+        {
+            Smart3DDecisionInput in{};
+            in.hasForeground = true;
+            in.fgIsNonShell = true;
+            in.isKnownDesktopApp = HostSystemAgent::IsKnownDesktopNonGameExe("StarRail.exe");
+            in.ciOk = true;
+            in.ciShowing = true;
+            in.cursorTransparent = true;
+            in.hasWindowConfinedClip = true;
+            if (!HostSystemAgent::EvaluateSmart3DLockDecision(in, reason))
+                return Fail("Smart3D.WindowedGameClip", "failed to lock on windowed 3D game with ClipCursor");
+        }
+
+        // 9. WebGL FPS in Chrome using Pointer Lock (tight 1x1 ClipCursor) -> MUST lock!
+        {
+            Smart3DDecisionInput in{};
+            in.hasForeground = true;
+            in.fgIsNonShell = true;
+            in.isKnownDesktopApp = HostSystemAgent::IsKnownDesktopNonGameExe("chrome.exe");
+            in.tightClip = true;
+            if (!HostSystemAgent::EvaluateSmart3DLockDecision(in, reason))
+                return Fail("Smart3D.ChromeWebGlPointerLock", "failed to lock on browser Pointer Lock tight_clip");
+        }
+
+        // 10. KCP WAN micro-burst cap & RTO retention verification
+        {
+            osmium::kcp::KcpSession kcp(osmium::proto::kKcpConvAux);
+            kcp.SetMtu(1080U);
+            kcp.SetNoDelay(1, 5, 3, 0);
+            kcp.SetMinRto(40);
+            kcp.SetWndSize(1024, 1024);
+            std::vector<uint8_t> chunk(15360, 0x5A);
+            std::vector<std::vector<uint8_t>> segs;
+            uint32_t t = 1000;
+            kcp.Send(chunk.data(), chunk.size(), t);
+            kcp.Flush(t, segs, 16U);
+            if (segs.size() > 16U)
+                return Fail("Kcp.FlushCap", "expected capped micro-burst <= 16 segments");
+            for (int r = 0; r < 5; ++r)
+            {
+                t += 500;
+                segs.clear();
+                kcp.Update(t, segs, 16U);
+            }
+            if (kcp.WaitSnd() == 0)
+                return Fail("Kcp.RetransmitRetained", "unacked segments should remain in flight");
+        }
+
+        std::cout << "[PASS] Smart 3D Game Detection Matrix (9 desktop/game scenarios) + KCP WAN Micro-Burst Cap" << std::endl;
         return 0;
     }
 
@@ -601,6 +762,7 @@ int main(int argc, char** argv)
     {
         rc |= TestAbiAndProtocolLayout();
         rc |= TestDualDibCursorExtraction();
+        rc |= TestSmart3DDecisionMatrixAndKcpBackoff();
         rc |= TestFiveMonitorVirtualPrimaryTopology();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")

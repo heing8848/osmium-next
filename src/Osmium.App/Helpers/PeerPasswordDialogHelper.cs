@@ -16,27 +16,35 @@ public static class PeerPasswordDialogHelper
         if (string.IsNullOrEmpty(normId)) return false;
 
         var existing = App.Engine.PeerCredentials.Get(normId);
-        bool hasSaved = existing.HasWindowsPassword;
+        bool hasSaved = existing.HasAnyWindowsSecret;
 
         var pwdBox = new PasswordBox
         {
-            Header = "远程电脑解锁密码 / Windows Hello PIN",
-            PlaceholderText = hasSaved
+            Header = "远程电脑锁屏密码 / 主密码",
+            PlaceholderText = existing.HasWindowsPassword
                 ? "已保存密码（留空则保留原密码，输入新密码可覆盖）"
-                : "输入远程电脑锁屏密码或 PIN"
+                : "输入远程电脑锁屏密码（或直接只填下方 PIN）"
+        };
+
+        var pinBox = new PasswordBox
+        {
+            Header = "Windows Hello PIN（可选，用于「Windows 安全性」验证弹窗）",
+            PlaceholderText = existing.HasWindowsPin
+                ? "已保存 PIN（留空则保留原 PIN，输入新 PIN 可覆盖）"
+                : "如果 PIN 与锁屏密码不同，可在此单独填写"
         };
 
         var autoUnlockSwitch = new ToggleSwitch
         {
             Header = "检测到锁屏时自动输入密码",
-            OnContent = "已开启（锁屏时自动唤醒并输入密码）",
-            OffContent = "已关闭（仅在手动点击“一键解锁”时输入）",
+            OnContent = "已开启（锁屏时自动唤醒并输入；Windows 安全性/UAC 弹窗始终需手动点击一键填入）",
+            OffContent = "已关闭（锁屏与安全弹窗均在手动点击后输入）",
             IsOn = hasSaved ? existing.AutoUnlockOnLockScreen : true
         };
 
         var infoText = new TextBlock
         {
-            Text = "安全说明：密码仅通过 Windows DPAPI 加密存储在当前控制端本机（与本机当前 Windows 账户绑定），绝不会同步或上传至任何服务器。",
+            Text = "安全说明：密码与 PIN 仅通过 Windows DPAPI 加密存储在当前控制端本机（与本机当前 Windows 账户绑定），绝不会同步或上传至任何服务器。",
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.72
@@ -49,6 +57,7 @@ public static class PeerPasswordDialogHelper
             MaxWidth = 440
         };
         panel.Children.Add(pwdBox);
+        panel.Children.Add(pinBox);
         panel.Children.Add(autoUnlockSwitch);
         panel.Children.Add(infoText);
 
@@ -60,10 +69,10 @@ public static class PeerPasswordDialogHelper
         {
             XamlRoot = xamlRoot,
             RequestedTheme = theme,
-            Title = $"自动输入密码 · {titlePeer}",
+            Title = $"自动输入密码 / PIN · {titlePeer}",
             Content = panel,
             PrimaryButtonText = "保存",
-            SecondaryButtonText = hasSaved ? "清除已保存密码" : string.Empty,
+            SecondaryButtonText = hasSaved ? "清除已保存凭据" : string.Empty,
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary
         };
@@ -77,10 +86,11 @@ public static class PeerPasswordDialogHelper
 
         if (result == ContentDialogResult.Primary)
         {
-            string entered = pwdBox.Password;
-            if (!string.IsNullOrEmpty(entered))
+            string enteredPwd = pwdBox.Password;
+            string enteredPin = pinBox.Password;
+            if (!string.IsNullOrEmpty(enteredPwd) || !string.IsNullOrEmpty(enteredPin))
             {
-                App.Engine.PeerCredentials.SaveWindowsPassword(normId, entered, autoUnlockSwitch.IsOn);
+                App.Engine.PeerCredentials.SaveWindowsCredentials(normId, enteredPwd, enteredPin, autoUnlockSwitch.IsOn);
                 return true;
             }
 

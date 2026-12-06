@@ -493,6 +493,24 @@ public static class ImmersiveWindowHelper
             return CallWindowProc(prevProc, hwnd, msg, wParam, lParam);
         }
 
+        if (msg == 0x0011) // WM_QUERYENDSESSION
+        {
+            bool isRestartManagerCloseApp = (lParam.ToInt64() & 0x00000001L) != 0;
+            if (isRestartManagerCloseApp && (App.Engine?.Coordinator.IsHostStreaming ?? false))
+            {
+                return IntPtr.Zero;
+            }
+        }
+
+        if (msg == 0x0016 && wParam != IntPtr.Zero) // WM_ENDSESSION
+        {
+            bool isRestartManagerCloseApp = (lParam.ToInt64() & 0x00000001L) != 0;
+            if (isRestartManagerCloseApp && (App.Engine?.Coordinator.IsHostStreaming ?? false))
+            {
+                return IntPtr.Zero;
+            }
+        }
+
         if (CloseMinimizeBlockedWindows.TryGetValue(hwnd, out bool isBlocked) && isBlocked)
         {
             if (msg == WmClose)

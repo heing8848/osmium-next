@@ -2416,13 +2416,15 @@ class RemoteSessionController extends ChangeNotifier {
     _sessionConfirmed = true;
     signaling.sendSessionConfirm(sessionId: sid);
 
-    // The signaling socket may still be reconnecting at that moment, so try
-    // once more unless the server already reported mutual confirmation.
-    Future.delayed(const Duration(seconds: 2), () {
-      if (_disposed || _sessionEstablished || _sessionId != sid) return;
-      if (_phase != SessionPhase.streaming) return;
-      signaling.sendSessionConfirm(sessionId: sid);
-    });
+    // Retry every 2s up to 5 times while streaming until mutual confirmation arrives
+    // (handles Tailscale VPN / signaling WS reconnects cleanly, matching Windows client).
+    for (var attempt = 1; attempt <= 5; attempt++) {
+      Future.delayed(Duration(seconds: attempt * 2), () {
+        if (_disposed || _sessionEstablished || _sessionId != sid) return;
+        if (_phase != SessionPhase.streaming) return;
+        signaling.sendSessionConfirm(sessionId: sid);
+      });
+    }
   }
 
   void _handleRemoteEnded(String reason) {
@@ -2657,6 +2659,42 @@ class RemoteSessionController extends ChangeNotifier {
   void sendUnicodeText(String text) {
     if (_viewOnly || _sessionHandle == null || text.isEmpty) return;
     engine.sendUnicodeText(_sessionHandle, text);
+  }
+
+  bool _sendingWindowsCredential = false;
+
+  /// Sends a locally-stored Windows password or Windows Hello PIN.
+  /// Only presses Space to wake the Lock Screen curtain when [wakeLockScreen]
+  /// is true — NEVER on Windows Security (CredentialUIBroker) or UAC dialogs
+  /// where the PIN/password input is already focused.
+  Future<bool> sendWindowsCredential({
+    required String secret,
+    required bool wakeLockScreen,
+    bool pressEnter = true,
+  }) async {
+    if (_viewOnly ||
+        _sessionHandle == null ||
+        secret.isEmpty ||
+        _sendingWindowsCredential) {
+      return false;
+    }
+    _sendingWindowsCredential = true;
+    try {
+      if (wakeLockScreen) {
+        tapKey(WinKeys.space);
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        if (_disposed || _sessionHandle == null) return false;
+      }
+      sendUnicodeText(secret);
+      if (pressEnter) {
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        if (_disposed || _sessionHandle == null) return false;
+        tapKey(WinKeys.enter);
+      }
+      return true;
+    } finally {
+      _sendingWindowsCredential = false;
+    }
   }
 
   bool? _lastHostTabletKeyboardAllowed;

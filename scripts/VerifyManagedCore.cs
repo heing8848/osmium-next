@@ -193,12 +193,16 @@ internal static class Program
             var authTcs = new TaskCompletionSource<ConnectAuthEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var hostBridgeTcs = new TaskCompletionSource<BridgeReadyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
             var clientBridgeTcs = new TaskCompletionSource<BridgeReadyEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hostEstTcs = new TaskCompletionSource<SessionEstablishedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clientEstTcs = new TaskCompletionSource<SessionEstablishedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             hostSig.IncomingConnect += e => { if (e.SessionId == sid) incomingTcs.TrySetResult(e); };
             hostSig.ConnectAuthReceived += e => { if (e.SessionId == sid) authTcs.TrySetResult(e); };
             hostSig.BridgeReady += e => { if (e.SessionId == sid) hostBridgeTcs.TrySetResult(e); };
+            hostSig.SessionEstablishedReceived += e => { if (e.SessionId == sid) hostEstTcs.TrySetResult(e); };
             clientSig.ConnectChallengeReceived += e => { if (e.SessionId == sid) challengeTcs.TrySetResult(e); };
             clientSig.BridgeReady += e => { if (e.SessionId == sid) clientBridgeTcs.TrySetResult(e); };
+            clientSig.SessionEstablishedReceived += e => { if (e.SessionId == sid) clientEstTcs.TrySetResult(e); };
 
             var openRes = await clientSig.TryOpenDirectPeerSessionAsync(sid, "200866630", "ALFRED-MECHREVO", explicitPort: 47995);
             Assert(openRes.Success && openRes.MatchedDeviceId == "200866630", "Client failed to discover host over direct TCP");
@@ -228,6 +232,14 @@ internal static class Program
                 $"Client BridgeReady missing host Tailscale candidate: {cBridge.CandidatesJson}");
             Assert(hBridge.CandidatesJson.Contains("100.72.200.8", StringComparison.Ordinal),
                 $"Host BridgeReady missing client Tailscale candidate: {hBridge.CandidatesJson}");
+
+            // Verify DirectPeerSignaling mutual session_confirm -> SessionEstablishedReceived on BOTH sides!
+            await hostSig.SendSessionConfirmAsync(sid);
+            await clientSig.SendSessionConfirmAsync(sid);
+            var hEst = await hostEstTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var cEst = await clientEstTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert(hEst.SessionId == sid && cEst.SessionId == sid,
+                "DirectPeerSignaling mutual confirmation failed to emit SessionEstablishedReceived on both peers!");
             clientSig.CloseDirectSession(sid);
 
             // Test B: Spoofed same-account proof MUST NOT be accepted
@@ -244,7 +256,38 @@ internal static class Program
                 "Spoofed direct same-account proof MUST be rejected!");
             clientSig.CloseDirectSession(sid2);
 
-            Console.WriteLine("[PASS] Zero-server DirectPeerSignaling TCP handshake + HMAC same-account verification + spoof rejection");
+            Console.WriteLine("[PASS] Zero-server DirectPeerSignaling TCP handshake + mutual confirm + HMAC verification + spoof rejection");
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void VerifyPeerCredentialsAndAuthPromptDto()
+    {
+        string tmpDir = Path.Combine(Path.GetTempPath(), "osmium_cred_test_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var store = new PeerCredentialStore(tmpDir);
+            store.SaveWindowsCredentials("200-866-630", "MyWinPass!2026", "123456", autoUnlockOnLockScreen: true);
+
+            var reloaded = new PeerCredentialStore(tmpDir).Get("200866630");
+            Assert(reloaded.HasWindowsPassword && reloaded.WindowsPassword == "MyWinPass!2026", "WindowsPassword DPAPI round-trip failed");
+            Assert(reloaded.HasWindowsPin && reloaded.WindowsHelloPin == "123456", "WindowsHelloPin DPAPI round-trip failed");
+            Assert(reloaded.ResolveSecret(preferPin: true) == "123456", "Expected PIN preference for CredentialUI");
+            Assert(reloaded.ResolveSecret(preferPin: false) == "MyWinPass!2026", "Expected password preference for LockScreen");
+
+            store.ClearWindowsPassword("200866630");
+            Assert(!new PeerCredentialStore(tmpDir).Get("200866630").HasAnyWindowsSecret, "ClearWindowsPassword failed to wipe secrets");
+
+            string statusJson = "{\"screenLocked\":false,\"credentialPromptActive\":true,\"authPromptKind\":\"credential_ui\"}";
+            var dto = System.Text.Json.JsonSerializer.Deserialize<HostSessionStatusDto>(statusJson);
+            Assert(dto != null && !dto.ScreenLocked && dto.CredentialPromptActive && dto.AuthPromptKind == "credential_ui",
+                "HostSessionStatusDto failed to parse credentialPromptActive / authPromptKind");
+
+            Console.WriteLine("[PASS] PeerCredentialStore dual Password+PIN DPAPI round-trip & HostSessionStatusDto authPromptKind");
         }
         finally
         {
@@ -307,6 +350,8 @@ internal static class Program
         Assert(normYOff == (IntPtr)56, $"Expected NormY offset 56, got {normYOff}");
         Assert(pxOff == (IntPtr)64, $"Expected BgraPixels offset 64, got {pxOff}");
         Assert(bytesOff == (IntPtr)72, $"Expected BgraBytes offset 72, got {bytesOff}");
+
+        VerifyPeerCredentialsAndAuthPromptDto();
 
         Console.WriteLine("[PASS] C# NativeMethods.OsmiumHostConfig (80B) & OsmiumRemoteCursorInfo (80B) ABI matches C++ OsmiumNative.h");
     }

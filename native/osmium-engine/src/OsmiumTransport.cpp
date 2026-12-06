@@ -795,6 +795,9 @@ namespace osmium
                         auto* sa6 = reinterpret_cast<sockaddr_in6*>(ua->Address.lpSockaddr);
                         if (!IsPublicDynamicIPv6(sa6->sin6_addr)) continue;
 
+                        const bool isTs6 = IsTailscaleIpv6(sa6->sin6_addr);
+                        if (isTs6 && !m_PreferTailscale) continue;
+
                         CandidateEndpoint ep;
                         sockaddr_in6 clean6{};
                         clean6.sin6_family = AF_INET6;
@@ -802,10 +805,10 @@ namespace osmium
                         clean6.sin6_port = htons(m_LocalPort6);
                         memcpy(&ep.addr, &clean6, sizeof(sockaddr_in6));
                         ep.addrLen = sizeof(sockaddr_in6);
-                        ep.type = "pub6";
-                        ep.tier = 2;
+                        ep.type = isTs6 ? "ts6" : "pub6";
+                        ep.tier = isTs6 ? 0 : 2;
                         candidates.push_back(ep);
-                        m_HasPublicV6 = true;
+                        if (!isTs6) m_HasPublicV6 = true;
                     }
                 }
             }
@@ -1159,13 +1162,15 @@ namespace osmium
                 if (inet_pton(AF_INET6, ipStr.c_str(), &sa6.sin6_addr) == 1)
                 {
                     if (!IsPublicDynamicIPv6(sa6.sin6_addr)) continue;
+                    const bool isTs6 = IsTailscaleIpv6(sa6.sin6_addr);
+                    if (isTs6 && !m_PreferTailscale) continue;
                     sa6.sin6_family = AF_INET6;
                     sa6.sin6_port = htons(static_cast<uint16_t>(portVal));
                     CandidateEndpoint ep;
                     memcpy(&ep.addr, &sa6, sizeof(sockaddr_in6));
                     ep.addrLen = sizeof(sockaddr_in6);
-                    ep.type = "pub6";
-                    ep.tier = 2;
+                    ep.type = isTs6 ? "ts6" : "pub6";
+                    ep.tier = isTs6 ? 0 : 2;
                     result.push_back(ep);
                 }
             }
@@ -2234,7 +2239,7 @@ namespace osmium
             // chunks advance m_MaxRecvSeq by >= 4096 during a brief SCTP retransmission.
             if (!m_RelayMode.load(std::memory_order_acquire))
             {
-                if (diff >= 4096)
+                if (diff >= 16384)
                 {
                     m_SeqRejectCount.fetch_add(1, std::memory_order_relaxed);
                     return false;
@@ -2617,8 +2622,9 @@ namespace osmium
         bool needLaunch = false;
         {
             std::lock_guard<std::mutex> kl(m_KcpMutex);
+            const int32_t activeRoute = m_Route.load(std::memory_order_relaxed);
             bool hasTailscaleCandidate =
-                (m_Route.load(std::memory_order_relaxed) == static_cast<int32_t>(TransportRoute::Tailscale));
+                (activeRoute == static_cast<int32_t>(TransportRoute::Tailscale));
             for (const auto& pp : m_ProbePaths)
             {
                 if (pp.route == static_cast<int32_t>(TransportRoute::Tailscale))
@@ -2627,9 +2633,13 @@ namespace osmium
                     break;
                 }
             }
-            // Keep Tailscale inner UDP payloads comfortably below 1280B TUN / outer WireGuard IPv6 MTU
-            // (and safe across live mid-session hot-switches between Tailscale and direct IPv4/IPv6).
-            const uint32_t kcpMtu = hasTailscaleCandidate ? 1080U : proto::kKcpMtu;
+            // Use 1080B KCP MTU across ALL non-LAN routes (Tailscale, Public IPv6, WAN P2P, Relay)
+            // so 1280B TUN/WireGuard, 464XLAT cellular, and PPPoE WAN links never suffer PMTUD blackholes
+            // or Windows/Android MTU asymmetry. Keep full 1180B MTU on pure LAN without Tailscale.
+            const bool isPureLan =
+                (activeRoute == static_cast<int32_t>(TransportRoute::LanIPv4)) && !hasTailscaleCandidate;
+            const uint32_t kcpMtu = isPureLan ? proto::kKcpMtu : 1080U;
+            const uint32_t auxWnd = isPureLan ? 2048U : 1024U;
             if (!m_KcpCtrl)
             {
                 m_KcpCtrl = std::make_unique<kcp::KcpSession>(proto::kKcpConvControl);
@@ -2642,12 +2652,12 @@ namespace osmium
             {
                 m_KcpAux = std::make_unique<kcp::KcpSession>(proto::kKcpConvAux);
                 m_KcpAux->SetMtu(kcpMtu);
-                // BBR + RACK congestion control (nocwnd=0) with 2048-seg window & bounded queue
-                // saturates Gigabit LAN & 50ms+ Tailscale/WAN links while preventing bufferbloat deadlocks.
+                // BBR + RACK congestion control (nocwnd=0); match Android's 1024-seg receive window on
+                // WAN/Tailscale to avoid socket buffer overrun while keeping 2048-seg saturation on LAN.
                 m_KcpAux->SetNoDelay(1, 5, 3, 0);
                 m_KcpAux->SetMinRto(40);
-                m_KcpAux->SetWndSize(2048, 2048);
-                m_KcpAux->SetMaxQueued(2048U);
+                m_KcpAux->SetWndSize(auxWnd, auxWnd);
+                m_KcpAux->SetMaxQueued(auxWnd);
             }
             m_KcpStop = false;
             m_KcpActive.store(true, std::memory_order_release);
@@ -2695,16 +2705,34 @@ namespace osmium
         }
     }
 
+    uint32_t OsmiumTransport::EffectiveAuxFlushCap() const
+    {
+        const int32_t route = m_Route.load(std::memory_order_relaxed);
+        if (route == static_cast<int32_t>(TransportRoute::LanIPv4)) return 64U;
+        if (route == static_cast<int32_t>(TransportRoute::Tailscale)) return 32U;
+        // WAN P2P (IPv4/IPv6): cap burst size so residential NAT routers (16-64 pkt buffers)
+        // and Windows NDIS throttling never tail-drop entire KCP bursts.
+        return 16U;
+    }
+
     void OsmiumTransport::SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments)
     {
         if (segments.empty() || m_Closed.load(std::memory_order_acquire) || m_RelayMode.load(std::memory_order_acquire))
         {
             return;
         }
+        const int32_t route = m_Route.load(std::memory_order_relaxed);
+        const bool paceWan = (route != static_cast<int32_t>(TransportRoute::LanIPv4));
+        const int paceUs = (route == static_cast<int32_t>(TransportRoute::Tailscale)) ? 120 : 180;
         alignas(8) uint8_t pktBuf[sizeof(proto::AppPacketHeader) + 2048];
+        size_t sentInBurst = 0;
         for (const auto& seg : segments)
         {
             if (seg.empty()) continue;
+            if (paceWan && sentInBurst > 0 && (sentInBurst % 8U) == 0U)
+            {
+                std::this_thread::sleep_for(std::chrono::microseconds(paceUs));
+            }
             m_KcpTxSegCount.fetch_add(1, std::memory_order_relaxed);
             if (seg.size() <= 2048)
             {
@@ -2719,6 +2747,7 @@ namespace osmium
                 memcpy(dynBuf.data() + sizeof(proto::AppPacketHeader), seg.data(), seg.size());
                 SendRawEncrypted(proto::AppPacketType::KcpSegment, dynBuf.data(), dynBuf.size());
             }
+            ++sentInBurst;
         }
     }
 
@@ -2744,7 +2773,7 @@ namespace osmium
                 }
                 if (m_KcpAux)
                 {
-                    m_KcpAux->Update(nowMs, auxSegs, 160U);
+                    m_KcpAux->Update(nowMs, auxSegs, EffectiveAuxFlushCap());
                 }
                 if (ctrlSegs.empty() && auxSegs.empty())
                 {
@@ -2878,14 +2907,14 @@ namespace osmium
                         }
                         if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
                         {
-                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 160U : 0U);
+                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? EffectiveAuxFlushCap() : 0U);
                             sent = true;
                         }
                         else if (conv == proto::kKcpConvAux)
                         {
                             // NEVER fall back to unreliable raw UDP when KCP aux queue is full:
                             // flush pending segments and return false so AuxTransferChannel applies backpressure.
-                            sess->Flush(nowMs, outSegs, 160U);
+                            sess->Flush(nowMs, outSegs, EffectiveAuxFlushCap());
                             auxBackpressure = true;
                         }
                     }
@@ -3084,7 +3113,7 @@ namespace osmium
         // Tailscale virtual TUN addresses (100.64.0.0/10) stay constant across physical Wi-Fi/5G
         // transitions; unbinding the connected UDP socket breaks TUN source pinning and churns ports.
         if (m_Route.load(std::memory_order_relaxed) == static_cast<int32_t>(TransportRoute::Tailscale)) return;
-        constexpr uint64_t kMigrationSilenceMs = 4000;
+        constexpr uint64_t kMigrationSilenceMs = 8000;
         if (!m_EncryptionEnabled.load(std::memory_order_acquire) ||
             !m_UdpConnected.load(std::memory_order_acquire)) return;
         const uint64_t lastMs = m_LastAuthRxMs.load(std::memory_order_relaxed);
@@ -3373,6 +3402,26 @@ namespace osmium
                 continue;
             }
 
+            // When currently pinned to our dedicated Tailscale-bound socket (m_SockTs), never
+            // proactively jump off onto an unbound INADDR_ANY/[::] socket (which Clash/Mihomo TUN
+            // can hijack or Android's connected UDP socket will drop) unless a genuinely low-RTT
+            // direct LAN path is verified or the active Tailscale path went silent.
+            const bool pinnedOnTailscale =
+                (curRoute == static_cast<int32_t>(TransportRoute::Tailscale)) &&
+                (m_ActiveSock.load(std::memory_order_acquire) == m_SockTs && m_SockTs != INVALID_SOCKET);
+            if (pinnedOnTailscale)
+            {
+                const bool verifiedFastLan =
+                    (p.route == static_cast<int32_t>(TransportRoute::LanIPv4)) &&
+                    (p.smoothedRttMs <= 8.0) &&
+                    (curRttMs >= 20.0);
+                if (!verifiedFastLan)
+                {
+                    p.betterStreak = 0;
+                    continue;
+                }
+            }
+
             const bool clearlyFaster =
                 (curRttMs > 0.0 && (p.smoothedRttMs + 12.0 <= curRttMs) && (p.smoothedRttMs <= curRttMs * 0.78));
             const bool lanUpgrade =
@@ -3616,7 +3665,8 @@ namespace osmium
             }
             if (!decoded) return 0;
 
-            m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
+            const uint64_t rxNowMs = NowMillis();
+            const uint64_t prevAuthRxMs = m_LastAuthRxMs.exchange(rxNowMs, std::memory_order_relaxed);
             if (!wasConnected && fromLen > 0)
             {
                 const SOCKET curAct = m_ActiveSock.load(std::memory_order_acquire);
@@ -3629,8 +3679,14 @@ namespace osmium
                 {
                     if (m_EncryptionEnabled.load(std::memory_order_acquire))
                     {
-                        const int newTier = ClassifySockAddrTier(from, m_PreferTailscale);
-                        SwitchActivePath(pktSock, from, fromLen, RouteFromTier(newTier), "peer-initiated-hot-switch");
+                        const bool leavingActiveTsSock =
+                            (curAct == m_SockTs && m_SockTs != INVALID_SOCKET && pktSock != m_SockTs &&
+                             prevAuthRxMs > 0 && rxNowMs >= prevAuthRxMs && (rxNowMs - prevAuthRxMs) < 2500ULL);
+                        if (!leavingActiveTsSock)
+                        {
+                            const int newTier = ClassifySockAddrTier(from, m_PreferTailscale);
+                            SwitchActivePath(pktSock, from, fromLen, RouteFromTier(newTier), "peer-initiated-hot-switch");
+                        }
                     }
                 }
                 else if (m_ProbePaths.size() <= 1 && !m_UdpConnected.load(std::memory_order_acquire))

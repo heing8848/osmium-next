@@ -999,6 +999,65 @@ namespace osmium
         std::wstring wide(static_cast<size_t>(wlen), L'\0');
         MultiByteToWideChar(CP_UTF8, 0, utf8, utf8Len, wide.data(), wlen);
 
+        auto tryInjectAsciiViaVirtualHid = [&](const std::wstring& text) -> bool
+        {
+            if (!m_VirtualDevices || !m_VirtualDevices->HasActiveKeyboardHidConsumer()) return false;
+            for (wchar_t ch : text)
+            {
+                if (ch != L'\r' && ch != L'\n' && ch != L'\t' && (ch < 0x20 || ch > 0x7E))
+                {
+                    return false;
+                }
+            }
+            for (size_t i = 0; i < text.size(); ++i)
+            {
+                const wchar_t ch = text[i];
+                if (ch == L'\r')
+                {
+                    if (i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+                    const WORD scan = static_cast<WORD>(MapVirtualKeyW(VK_RETURN, MAPVK_VK_TO_VSC));
+                    m_VirtualDevices->PushKeyEvent(VK_RETURN, scan, false, true);
+                    m_VirtualDevices->PushKeyEvent(VK_RETURN, scan, false, false);
+                    continue;
+                }
+                if (ch == L'\n')
+                {
+                    const WORD scan = static_cast<WORD>(MapVirtualKeyW(VK_RETURN, MAPVK_VK_TO_VSC));
+                    m_VirtualDevices->PushKeyEvent(VK_RETURN, scan, false, true);
+                    m_VirtualDevices->PushKeyEvent(VK_RETURN, scan, false, false);
+                    continue;
+                }
+                if (ch == L'\t')
+                {
+                    const WORD scan = static_cast<WORD>(MapVirtualKeyW(VK_TAB, MAPVK_VK_TO_VSC));
+                    m_VirtualDevices->PushKeyEvent(VK_TAB, scan, false, true);
+                    m_VirtualDevices->PushKeyEvent(VK_TAB, scan, false, false);
+                    continue;
+                }
+                const SHORT vkSpec = VkKeyScanW(ch);
+                if (vkSpec == -1) return false;
+                const WORD vk = static_cast<WORD>(vkSpec & 0xFF);
+                const BYTE shiftState = static_cast<BYTE>((vkSpec >> 8) & 0xFF);
+                if ((shiftState & 0x06) != 0) return false; // Ctrl/Alt combos not safe to guess
+                const bool needShift = (shiftState & 0x01) != 0;
+                const WORD shiftScan = static_cast<WORD>(MapVirtualKeyW(VK_LSHIFT, MAPVK_VK_TO_VSC));
+                const WORD scan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+                if (needShift) m_VirtualDevices->PushKeyEvent(VK_LSHIFT, shiftScan, false, true);
+                m_VirtualDevices->PushKeyEvent(vk, scan, false, true);
+                m_VirtualDevices->PushKeyEvent(vk, scan, false, false);
+                if (needShift) m_VirtualDevices->PushKeyEvent(VK_LSHIFT, shiftScan, false, false);
+            }
+            return true;
+        };
+
+        // On elevated/UIAccess credential prompts (Windows Hello PIN / CredentialUIBroker / UAC /
+        // Lock Screen), user-mode SendInput is silently dropped by UIPI when OsmiumSvc is inactive.
+        // Kernel Virtual HID Keyboard bypasses UIPI completely for ASCII PINs and passwords.
+        if (HostSystemAgent::QueryAuthPromptKind() != AuthPromptKind::None && tryInjectAsciiViaVirtualHid(wide))
+        {
+            return;
+        }
+
         std::vector<INPUT> inputs;
         inputs.reserve(wide.size() * 2);
 

@@ -50,6 +50,38 @@ namespace osmium
     };
 #pragma pack(pop)
 
+    enum class AuthPromptKind : uint8_t
+    {
+        None = 0,
+        LockScreen = 1,
+        CredentialUi = 2,
+        Uac = 3
+    };
+
+    struct Smart3DDecisionInput
+    {
+        bool hasForeground = false;
+        bool fgIsSelf = false;
+        bool fgIsNonShell = false;
+        bool isSystemAuthPrompt = false;
+        bool isKnownDesktopApp = false;
+        bool cursorSuppressed = false;
+        bool ciOk = false;
+        bool ciShowing = true;
+        bool cursorTransparent = false;
+        bool dxgiUsable = false;
+        bool dxgiVisible = true;
+        bool dxgiTransparent = false;
+        bool tightClip = false;
+        bool centerWarpLocked = false;
+        bool hasWindowConfinedClip = false;
+        bool d3dFullscreen = false;
+        bool coversFullMonitor = false;
+        bool hasCaption = true;
+        bool recentMouseMove = false;
+        int hiddenAfterMoveStreak = 0;
+    };
+
     class HostSystemAgent
     {
     public:
@@ -59,6 +91,136 @@ namespace osmium
         static bool SyncThreadDesktopToInput(HDESK* inOutLastDesk = nullptr, bool forceRebind = false);
         static bool IsNonDefaultInputDesktop();
         static bool IsSessionLocked();
+        static AuthPromptKind QueryAuthPromptKind();
+        static const char* AuthPromptKindToString(AuthPromptKind kind);
+        static bool IsSystemAuthOrShellExe(const std::string& exeNameUtf8)
+        {
+            if (exeNameUtf8.empty()) return false;
+            std::string lower = exeNameUtf8;
+            for (char& ch : lower)
+            {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            static const char* const kSysExes[] = {
+                "credentialuibroker.exe",
+                "windows.ui.creddialoghost.exe",
+                "authhost.exe",
+                "consent.exe",
+                "lockapp.exe",
+                "logonui.exe",
+                "searchhost.exe",
+                "shellexperiencehost.exe",
+                "startmenuexperiencehost.exe",
+                "textinputhost.exe",
+                "explorer.exe"
+            };
+            for (const char* name : kSysExes)
+            {
+                if (lower == name) return true;
+            }
+            return false;
+        }
+        static bool IsKnownDesktopNonGameExe(const std::string& exeNameUtf8)
+        {
+            if (exeNameUtf8.empty()) return false;
+            std::string lower = exeNameUtf8;
+            for (char& ch : lower)
+            {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            static const char* const kDesktopExes[] = {
+                "antigravity.exe",
+                "code.exe",
+                "cursor.exe",
+                "windsurf.exe",
+                "devenv.exe",
+                "idea64.exe",
+                "pycharm64.exe",
+                "clion64.exe",
+                "rider64.exe",
+                "chrome.exe",
+                "msedge.exe",
+                "firefox.exe",
+                "brave.exe",
+                "opera.exe",
+                "vivaldi.exe",
+                "electron.exe",
+                "wechat.exe",
+                "weixin.exe",
+                "qq.exe",
+                "feishu.exe",
+                "lark.exe",
+                "dingtalk.exe",
+                "slack.exe",
+                "discord.exe",
+                "telegram.exe",
+                "vlc.exe",
+                "mpv.exe",
+                "potplayermini64.exe",
+                "potplayermini.exe",
+                "bilibili.exe",
+                "windowsterminal.exe",
+                "cmd.exe",
+                "powershell.exe",
+                "pwsh.exe",
+                "notepad.exe",
+                "notepad++.exe",
+                "mspaint.exe",
+                "mstsc.exe",
+                "osmium.exe",
+                "explorer.exe"
+            };
+            for (const char* name : kDesktopExes)
+            {
+                if (lower == name) return true;
+            }
+            return false;
+        }
+        static bool EvaluateSmart3DLockDecision(const Smart3DDecisionInput& in, const char*& outReason)
+        {
+            outReason = "none";
+            if (in.cursorSuppressed || !in.hasForeground || in.fgIsSelf || !in.fgIsNonShell || in.isSystemAuthPrompt)
+            {
+                return false;
+            }
+            if (in.tightClip)
+            {
+                outReason = "tight_clip";
+                return true;
+            }
+            if (in.centerWarpLocked)
+            {
+                outReason = "center_warp";
+                return true;
+            }
+            const bool ciHidden = in.ciOk && !in.ciShowing;
+            const bool ciTrans = in.ciOk && in.ciShowing && in.cursorTransparent;
+            const bool dxgiHidden = in.dxgiUsable && !in.dxgiVisible;
+            const bool dxgiTrans = in.dxgiUsable && in.dxgiTransparent;
+            const bool anyHiddenOrTrans = ciHidden || ciTrans || dxgiHidden || dxgiTrans;
+            if (!anyHiddenOrTrans)
+            {
+                return false;
+            }
+            if (in.hasWindowConfinedClip && !in.isKnownDesktopApp)
+            {
+                outReason = dxgiTrans ? "dxgi_transparent_clip"
+                                      : (ciTrans ? "ci_transparent_clip"
+                                                 : (dxgiHidden ? "dxgi_hidden_clip" : "ci_hidden_clip"));
+                return true;
+            }
+            const bool trueFullscreenGame =
+                !in.isKnownDesktopApp &&
+                (in.d3dFullscreen || (in.coversFullMonitor && !in.hasCaption));
+            if (trueFullscreenGame && (in.d3dFullscreen || (in.recentMouseMove && in.hiddenAfterMoveStreak >= 4)))
+            {
+                outReason = dxgiTrans ? "dxgi_transparent_fs"
+                                      : (ciTrans ? "ci_transparent_fs"
+                                                 : (dxgiHidden ? "dxgi_hidden_fs" : "ci_hidden_fs"));
+                return true;
+            }
+            return false;
+        }
         static bool IsSmartFullscreenOrCursorLocked(RECT targetDisplayRect);
         static bool CaptureHostCursorSnapshot(RECT targetDisplayRect,
                                               uint32_t lastSentShapeHash,

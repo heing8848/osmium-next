@@ -1,15 +1,15 @@
 {
-  "version": "next-2.5",
-  "buildNumber": 34,
+  "version": "next-2.6",
+  "buildNumber": 35,
   "releasedAt": "2026-12-06",
-  "notes": "Osmium next-2.5 手机触控彻底修复（单指自然上下滑动回归）+ 3D 视角/光标流边界加固 + 全链路自动化验证（Windows 与 Android 双端强烈建议升级）：\n1. 彻底修复手机版触控模式「上下滑动变成按住拖拽」的严重退化：\n   - 移除此前导致慢点与滑屏全变按住左键的 70ms/135ms 抢按与 6px 直接拖拽逻辑；默认触控模式恢复「轻点左键、单指上下/左右自然滚轮滑动（带轴向防抖与短划响应）、长按 320ms 震动反馈后松手右键/滑动左键拖拽、双指缩放与双指右键」；\n   - 卡牌/RTS 类游戏可在会话面板或设置按需开启「单指滑屏直接拖拽」，同时保留「Windows 原生触屏」切换项并修复乱序触摸包导致的坐标回跳；\n   - 修复触控板（精细鼠标）模式下轻点后立刻滑屏误触发按住拖拽，修复 3D 游戏视角 361~379ms 点击死区并改用 380ms 震动反馈长按右键，修复 Android 端进入 3D 锁鼠未清零旧绝对坐标及滚轮前可靠同步光标位置；\n   - 修复 Android 更新器因陈旧 jsDelivr 缓存提前误报「已是最新」的问题。\n2. PC 端 3D 游戏鼠标与独立光标流边界加固（完整包含 next-2.4 对标 UU 远程的 60Hz 独立定制光标流 + 无限 360° 旋转 + Tailscale 双栈稳态）：\n   - 修复独立光标流首帧位图未就绪前可能短暂隐藏本地箭头、物理鼠标 30~40ms 极速点击下 RawInput UP 与 WinUI PointerPressed 竞态二次点击，并统一 DXGI 与 GDI 光标透明判定阈值（alpha <= 16）。",
+  "notes": "Osmium next-2.6 稳定性与交互体验全面升级（Windows 与 Android 双端强烈建议同步更新）：\n1. 彻底修复 Tailscale 连接 10~15 秒后（含文件传输后）报 Host disconnected 断连：\n   - 补齐 DirectPeerSignaling 双向 session_confirm / session_established 握手与重试机制；\n   - 修复 Tailscale IPv6 (ts6) 误判为 pub6/tier=2 导致 12 秒时强切离开专用 m_SockTs 套接字；\n   - 修复主机 15 秒心跳超时未计入底层已认证 KCP 流量（GetLastAuthRxMs）导致传输后误断连。\n2. 全面优化广域网 P2P 文件传输稳定性：\n   - 为非局域网 P2P 通道引入 KCP 微突发平滑整形与更合理的 BBR 拥塞退让下限，统一广域网 1080B 安全 MTU，扩大乱序窗口至 16384 并消除 AuxData 静默丢包与 0 字节文件协议差异。\n3. 智能 3D 游戏视角防误触重构：\n   - 彻底解决最大化桌面软件（如 Antigravity IDE / Chrome / 终端 / 播放器）因打字隐藏光标或透明光标误进「360° 游戏视角」导致无法点击的问题；仅在真实 3D 游戏锁视角（D3D 全屏 / 窗口锁鼠 / 中心回弹 / 鼠标移动后持续隐藏）才自动切入，且尊重手动「切桌面」。\n4. 系统密码 / Windows 安全性 PIN 弹窗一键填入（PC + 手机双端）：\n   - 主机 120ms 实时识别 Windows 安全性（CredentialUIBroker.exe）、Windows Hello PIN、UAC 与锁屏，手机与 PC 顶部均自动弹出「一键填 PIN / 密码」悬浮按钮（加密仅存本机，安全弹窗绝不误发空格）。\n5. 修复点击安装包导致远程突然中断：\n   - 移除 setup.iss 在向导出现前强杀 Osmium.exe 的逻辑；拦截第三方安装器 Restart Manager 在远程串流中触发的 ENDSESSION_CLOSEAPP，注册 RegisterApplicationRestart，并修复 UAC 安全桌面识别。\n6. 手机端触控输入避让键盘 + 鼠标模式悬浮按键栏：\n   - 触控模式调起键盘时自动将底部输入区域平滑上移到键盘上方可见区（无 UIA 光标同样生效）；\n   - 鼠标模式新增可拖动可折叠悬浮按键栏：左/右键支持按住配合另一根手指拖拽、中键滚轮下压自由方向拖拽、独立上下滚轮拖动条与微调按钮。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.5/Osmium-next-2.5-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.5/Osmium-next-2.5-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.6/Osmium-next-2.6-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.6/Osmium-next-2.6-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 34,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.5/Osmium-next-2.5-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.5/Osmium-next-2.5-Android.apk"
+    "versionCode": 35,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.6/Osmium-next-2.6-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.6/Osmium-next-2.6-Android.apk"
   }
 }

@@ -165,8 +165,10 @@ function ensureNativeVerifyBinary() {
     path.join(repoRoot, 'native', 'osmium-engine', 'tests', 'NativeVerificationTests.cpp'),
     path.join(repoRoot, 'native', 'osmium-engine', 'src', 'VirtualDisplayManager.cpp'),
     path.join(repoRoot, 'native', 'osmium-engine', 'src', 'VirtualDisplayManager.h'),
+    path.join(repoRoot, 'native', 'osmium-engine', 'src', 'HostSystemAgent.h'),
     path.join(repoRoot, 'native', 'osmium-engine', 'include', 'OsmiumNative.h'),
     path.join(repoRoot, 'native', 'osmium-engine', 'include', 'OsmiumProtocol.h'),
+    path.join(repoRoot, 'native', 'osmium-engine', 'include', 'OsmiumKcp.h'),
     engineDll,
   ];
 
@@ -228,12 +230,24 @@ function verifyCrossPlatformSourceInvariants(mode) {
     if (!winTransport.includes('"ts4"') || !androidTransport.includes('"ts4"')) {
       throw new Error('Missing ts4 candidate support in Windows or Android native transport');
     }
+    if (!winTransport.includes('"ts6"') || !androidTransport.includes('"ts6"')) {
+      throw new Error('Missing ts6 tier-0 candidate classification in Windows or Android native transport');
+    }
     for (const cellularPrefix of ['rmnet', 'ccmni', 'clat']) {
       if (!androidTransport.includes(cellularPrefix)) {
         throw new Error(`Android MobileTransport missing cellular CGNAT exclusion for ${cellularPrefix}`);
       }
     }
-    console.log('[PASS] Cross-platform Tailscale invariants (Windows + Android ts4 tier-0 + cellular CGNAT exclusion)');
+    const setupIss = fs.readFileSync(path.join(repoRoot, 'Osmium.Installer', 'setup.iss'), 'utf8');
+    const initSlice = setupIss.slice(setupIss.indexOf('function InitializeSetup'), setupIss.indexOf('function ShouldSkipPage'));
+    if (initSlice.includes('ForceStopRunningOsmium();')) {
+      throw new Error('setup.iss InitializeSetup must NOT hard-kill Osmium before interactive wizard finishes');
+    }
+    const trayCs = fs.readFileSync(path.join(repoRoot, 'src', 'Osmium.App', 'Helpers', 'TrayIconHelper.cs'), 'utf8');
+    if (!trayCs.includes('EndSessionCloseApp')) {
+      throw new Error('TrayIconHelper missing ENDSESSION_CLOSEAPP Restart Manager protection');
+    }
+    console.log('[PASS] Cross-platform Tailscale (ts4+ts6 tier-0), cellular exclusion, installer & Restart Manager invariants');
   }
 
   if (mode === 'all' || mode === 'configuration') {

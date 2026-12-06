@@ -174,13 +174,18 @@ public static class Program
                 const int retryDelayMs = 100;
                 for (int i = 0; i < maxRetries; i++)
                 {
-                    var instance = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
-                    if (instance.IsCurrent)
+                    try
                     {
-                        goto startApp;
+                        var instance = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
+                        if (instance.IsCurrent)
+                        {
+                            goto startApp;
+                        }
+                    }
+                    catch
+                    {
                     }
 
-                    instance.UnregisterKey();
                     Thread.Sleep(retryDelayMs);
                 }
             }
@@ -195,6 +200,15 @@ public static class Program
             }
 
             startApp:
+            try
+            {
+                // Ensure Windows Restart Manager automatically relaunches Osmium if an installer
+                // or Windows Update ever closes Osmium while idle.
+                RegisterApplicationRestart("--post-update", RestartNoCrash | RestartNoHang);
+            }
+            catch
+            {
+            }
             if (LaunchedAtStartup && ServiceAutoStartHelper.IsServiceHostStreaming())
             {
                 ServiceAutoStartHelper.SignalServiceHostYield(force: false);
@@ -510,6 +524,12 @@ public static class Program
             return string.Format(CultureInfo.InvariantCulture, fallbackFmt, args);
         }
     }
+
+    private const uint RestartNoCrash = 1;
+    private const uint RestartNoHang = 2;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegisterApplicationRestart(string pwzCommandline, uint dwFlags);
 
     private static string? WriteCrashLog(string stage, Exception ex, bool startup)
     {

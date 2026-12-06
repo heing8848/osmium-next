@@ -54,6 +54,12 @@ class _RippleRepaint extends ChangeNotifier {
 ///   picture, sliding scrolls the host, and a tap right-clicks.
 class TouchControlLayer extends StatefulWidget {
   static const Key zoomBadgeKey = ValueKey('zoom-reset-badge');
+  static const Key mousePadLeftKey = ValueKey('mouse-pad-left');
+  static const Key mousePadRightKey = ValueKey('mouse-pad-right');
+  static const Key mousePadMiddleKey = ValueKey('mouse-pad-middle');
+  static const Key mousePadScrollStripKey = ValueKey('mouse-pad-scroll-strip');
+  static const Key mousePadWheelUpKey = ValueKey('mouse-pad-wheel-up');
+  static const Key mousePadWheelDownKey = ValueKey('mouse-pad-wheel-down');
 
   const TouchControlLayer({
     super.key,
@@ -71,7 +77,11 @@ class TouchControlLayer extends StatefulWidget {
     required this.enableHaptics,
     required this.onUserInteraction,
     this.keyboardBar,
+    this.keyboardOpen = false,
     this.showBottomDock = true,
+    this.showPrecisionMousePad = true,
+    this.mousePadAlignment = const Alignment(-0.92, 0.72),
+    this.onMousePadAlignmentChanged,
   });
 
   final RemoteSessionController controller;
@@ -93,7 +103,11 @@ class TouchControlLayer extends StatefulWidget {
   /// Visible height of the keyboard bar above the system IME; with the IME
   /// it is what the picture lifts the host caret clear of.
   final ValueListenable<double>? keyboardBar;
+  final bool keyboardOpen;
   final bool showBottomDock;
+  final bool showPrecisionMousePad;
+  final Alignment mousePadAlignment;
+  final ValueChanged<Alignment>? onMousePadAlignmentChanged;
 
   @override
   State<TouchControlLayer> createState() => TouchControlLayerState();
@@ -109,10 +123,12 @@ class TouchControlLayerState extends State<TouchControlLayer>
   Timer? _zoomBadgeTimer;
   static const Duration _zoomBadgeHold = Duration(seconds: 3);
 
-  // How far the picture is raised to keep the host caret above a keyboard.
+  // How far the picture is raised to keep the host caret or tapped input clear
+  // of the soft keyboard so typing at the bottom stays visible in the upper half.
   double _lift = 0.0;
   double _liftGoal = 0.0;
   double _imeInset = 0.0;
+  Offset? _lastInteractionNorm;
   late final AnimationController _liftAnim;
 
   // Virtual cursor normalized coordinates [0..1] for precisionMouse mode.
@@ -121,6 +137,12 @@ class TouchControlLayerState extends State<TouchControlLayer>
     const Offset(0.5, 0.5),
   );
   bool _precisionDragging = false;
+  final Set<int> _heldDockButtons = <int>{};
+  final Map<int, Timer> _dockBtnReleaseTimers = <int, Timer>{};
+  final Map<int, int> _dockBtnDownMs = <int, int>{};
+  bool _mousePadCollapsed = false;
+  late Alignment _mousePadAlignment;
+  String _manualOverrideFgExe = '';
   bool _isFineMoving = false;
   Timer? _fineMoveFadeTimer;
   late final AnimationController _loupe;
@@ -129,6 +151,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   // InputMouseButton ids: 1 left, 2 middle, 3 right.
   static const int _leftButton = 1;
+  static const int _middleButton = 2;
   static const int _rightButton = 3;
 
   static const Duration _holdDelay = Duration(milliseconds: 320);
@@ -308,6 +331,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
       ..addListener(_onZoomSpringTick);
     _liftAnim = AnimationController.unbounded(vsync: this)
       ..addListener(_onLiftTick);
+    _mousePadAlignment = widget.mousePadAlignment;
     _cursorRepaint = Listenable.merge([_cursorNorm, _loupe]);
     widget.signals.textFocus.addListener(_updateLift);
     widget.signals.hostStatus.addListener(_onHostStatusChanged);
@@ -319,10 +343,24 @@ class TouchControlLayerState extends State<TouchControlLayer>
   void _onHostStatusChanged() {
     if (!mounted) return;
     final smartLocked = widget.signals.hostStatus.value.smartFullscreenEngaged;
+    final fgExe = widget.signals.appContext.value.exe.trim().toLowerCase();
     if (smartLocked && !_wasSmartLocked) {
-      _manualDesktopOverride = false;
+      // Keep user's manual "切桌面" override if the foreground desktop app has
+      // not changed (prevents oscillating focus from re-hijacking normal apps).
+      if (!_manualDesktopOverride ||
+          (fgExe.isNotEmpty &&
+              _manualOverrideFgExe.isNotEmpty &&
+              fgExe != _manualOverrideFgExe)) {
+        _manualDesktopOverride = false;
+        _manualOverrideFgExe = '';
+      }
     } else if (!smartLocked && _wasSmartLocked) {
-      _manualDesktopOverride = false;
+      if (fgExe.isNotEmpty &&
+          _manualOverrideFgExe.isNotEmpty &&
+          fgExe != _manualOverrideFgExe) {
+        _manualDesktopOverride = false;
+        _manualOverrideFgExe = '';
+      }
     }
     _wasSmartLocked = smartLocked;
     final activeNow = _isGameRelativeActive;
@@ -370,6 +408,12 @@ class TouchControlLayerState extends State<TouchControlLayer>
     if (widget.keyboardBar != oldWidget.keyboardBar) {
       oldWidget.keyboardBar?.removeListener(_updateLift);
       widget.keyboardBar?.addListener(_updateLift);
+    }
+    if (widget.keyboardOpen != oldWidget.keyboardOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _updateLift());
+    }
+    if (widget.mousePadAlignment != oldWidget.mousePadAlignment) {
+      _mousePadAlignment = widget.mousePadAlignment;
     }
     if (widget.magnifierEnabled != oldWidget.magnifierEnabled) {
       _setLoupe(
@@ -429,6 +473,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
       _dragging = false;
       _precisionDragging = false;
     }
+    _releaseAllDockButtons();
     _cancelSingleFingerPending();
     _resetSingle();
     _multiTapTimer?.cancel();
@@ -494,10 +539,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _cancelRemoteContacts();
     _flushPendingTapUp();
     if (_touchPointer != null) _touchLift(TouchPhase.cancel);
-    // Leaving mid-drag must not leave the host's left button held down.
+    // Leaving mid-drag must not leave the host's left/middle/right button held down.
     if (_dragging || _precisionDragging) {
       widget.controller.sendMouseButton(_leftButton, false);
     }
+    _releaseAllDockButtons(notifyUi: false);
     _longPressTimer?.cancel();
     _gameLookLongTimer?.cancel();
     for (final aux in _gameAuxPointers.values) {
@@ -546,13 +592,51 @@ class TouchControlLayerState extends State<TouchControlLayer>
     final focus = widget.signals.textFocus.value;
     final caret = focus.caret;
     final cover = _imeInset + (widget.keyboardBar?.value ?? 0.0);
-    if (!focus.active || caret == null || cover <= 0 || _lastViewport.isEmpty) {
+    if (cover <= 0 || _lastViewport.isEmpty) {
+      return 0.0;
+    }
+    // Prefer host UIA caret when available; otherwise fall back to the last
+    // tapped / active cursor position so typing at the bottom of Chrome,
+    // Electron, WeChat, terminals, or games is NEVER hidden behind the keyboard.
+    final double targetNormY;
+    final double extraLinePx;
+    if (focus.active && caret != null) {
+      targetNormY = caret.bottom.clamp(0.0, 1.0);
+      extraLinePx = 4.0;
+    } else if (_lastInteractionNorm != null) {
+      targetNormY = _lastInteractionNorm!.dy.clamp(0.0, 1.0);
+      extraLinePx = 22.0;
+    } else if (widget.keyboardOpen) {
+      targetNormY = _cursorNorm.value.dy.clamp(0.0, 1.0);
+      extraLinePx = 22.0;
+    } else {
       return 0.0;
     }
     final resting = _computeVideoRect(_lastViewport).translate(0, _lift);
-    final caretBottom = resting.top + caret.bottom * resting.height;
-    final clearance = _lastViewport.height - cover - 16;
-    return (caretBottom - clearance).clamp(0.0, cover);
+    final targetBottom = resting.top + targetNormY * resting.height + extraLinePx;
+    final topPad = mounted ? MediaQuery.paddingOf(context).top : 0.0;
+    final clearance = math.max(
+      topPad + 36.0,
+      _lastViewport.height - cover - 36.0,
+    );
+    if (targetBottom <= clearance) return 0.0;
+    final maxUsefulLift = math.max(
+      cover,
+      (resting.bottom - (_lastViewport.height - cover) + 36.0).clamp(
+        0.0,
+        _lastViewport.height * 0.78,
+      ),
+    );
+    return (targetBottom - clearance).clamp(0.0, maxUsefulLift);
+  }
+
+  void _recordInteractionNorm(Offset norm, {bool allowRelift = true}) {
+    _lastInteractionNorm = norm;
+    if (!allowRelift) return;
+    final cover = _imeInset + (widget.keyboardBar?.value ?? 0.0);
+    if (cover > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _updateLift());
+    }
   }
 
   void _onLiftTick() {
@@ -562,10 +646,6 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   void _hapticMedium() {
     if (widget.enableHaptics) OsmiumHaptics.confirm();
-  }
-
-  void _hapticHeavy() {
-    if (widget.enableHaptics) OsmiumHaptics.lock();
   }
 
   void _onRippleTick(Duration elapsed) {
@@ -744,6 +824,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   void _sendPointer(Offset norm) {
     _cursorNorm.value = norm;
+    _recordInteractionNorm(norm);
     widget.controller.sendAbsoluteMouse(norm.dx, norm.dy);
   }
 
@@ -772,6 +853,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     // The cursor moves through a notifier, so dragging in precision mode
     // repaints the cursor layer only — never the whole video surface.
     _cursorNorm.value = next;
+    _lastInteractionNorm = next;
     _isFineMoving = true;
     _setLoupe(true);
     _fineMoveFadeTimer?.cancel();
@@ -1060,6 +1142,13 @@ class TouchControlLayerState extends State<TouchControlLayer>
       return;
     }
 
+    // ControlMode.precisionMouse: when a floating mouse button (L/M/R) is held
+    // by another thumb, skip tap-drag/long-press timers so this finger drives
+    // the cursor immediately for crisp multi-touch drag!
+    if (_heldDockButtons.isNotEmpty) {
+      return;
+    }
+
     // ControlMode.precisionMouse: check for QQ-Remote / laptop-trackpad
     // "tap once, then press & hold/slide to drag" (Tap-then-Hold-Drag).
     final tapAgeMs = nowMs - _lastPrecisionTapUpMs;
@@ -1213,7 +1302,9 @@ class TouchControlLayerState extends State<TouchControlLayer>
           ? (widget.directTouchDragMode && !_directZoomedOnDown && !_armed
                 ? _directSlideSlop
                 : _touchSlop)
-          : (_armed ? _touchSlop : _precisionHoldCancelSlop);
+          : (_heldDockButtons.isNotEmpty
+                ? 3.0
+                : (_armed ? _touchSlop : _precisionHoldCancelSlop));
       if ((e.localPosition - _downPos!).distance <= slop) return;
       _movedBeyondSlop = true;
       _longPressTimer?.cancel();
@@ -1347,8 +1438,9 @@ class TouchControlLayerState extends State<TouchControlLayer>
       final ratio = _initialPinchDist > 12 ? dist / _initialPinchDist : 1.0;
       // A little rubber-band below 1.0; the release springs it back.
       final nextZoom = (_initialZoom * ratio).clamp(0.88, 4.0);
-      // Keep the content under the fingers anchored while it scales.
-      final center = viewport.center(Offset.zero);
+      // Keep the content under the fingers anchored while it scales (including
+      // any vertical keyboard _lift offset).
+      final center = viewport.center(Offset(0, -_lift));
       final anchored =
           focal - center - (prevFocal - center - _pan) * (nextZoom / _zoom);
       setState(() {
@@ -1444,7 +1536,10 @@ class TouchControlLayerState extends State<TouchControlLayer>
         }
       } else if (!_movedBeyondSlop) {
         if (widget.controlMode == ControlMode.precisionMouse) {
-          if (_armed) {
+          if (_heldDockButtons.isNotEmpty) {
+            // Another finger is actively holding L/M/R on the mouse pad; never
+            // emit a conflicting tap-click on the canvas.
+          } else if (_armed) {
             _armed = false;
             _setLoupe(_precisionDragging || _isFineMoving);
             setState(() {});
@@ -1554,6 +1649,9 @@ class TouchControlLayerState extends State<TouchControlLayer>
     Offset? norm,
   }) {
     norm ??= _viewportToNorm(event.localPosition, _computeVideoRect(viewport));
+    if (phase == TouchPhase.down) {
+      _recordInteractionNorm(norm);
+    }
     _remoteContacts[event.pointer] = TouchContact(
       id: id,
       phase: phase,
@@ -1630,6 +1728,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _touchNorm =
         followUp ??
         _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
+    _recordInteractionNorm(_touchNorm);
     _touchDownSent = false;
     _touchTravelled = false;
     _touchZoomed = _zoomed;
@@ -1920,11 +2019,64 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _zoomBadgeVisible = false;
   }
 
-  void _togglePrecisionDrag() {
-    if (!_precisionDragging) _hapticHeavy();
-    setState(() => _precisionDragging = !_precisionDragging);
-    _setLoupe(_precisionDragging || _isFineMoving);
-    widget.controller.sendMouseButton(_leftButton, _precisionDragging);
+  void _onDockButtonDown(int button) {
+    _dockBtnReleaseTimers.remove(button)?.cancel();
+    _longPressTimer?.cancel();
+    _precisionTapCommitTimer?.cancel();
+    _precisionTapCommitTimer = null;
+    _precisionTapPending = false;
+    _precisionTapDragHoldTimer?.cancel();
+    _precisionTapDragCandidate = false;
+    _precisionTapDragConsumedPendingTap = false;
+    _armed = false;
+    widget.controller.sendAbsoluteMouse(
+      _cursorNorm.value.dx,
+      _cursorNorm.value.dy,
+    );
+    widget.controller.sendMouseButton(button, true);
+    _heldDockButtons.add(button);
+    _dockBtnDownMs[button] = DateTime.now().millisecondsSinceEpoch;
+    if (widget.enableHaptics) OsmiumHaptics.selection();
+    _setLoupe(_heldDockButtons.isNotEmpty || _precisionDragging || _isFineMoving);
+    if (mounted) setState(() {});
+  }
+
+  void _onDockButtonUp(int button, {bool cancelled = false}) {
+    if (!_heldDockButtons.remove(button)) return;
+    final downMs = _dockBtnDownMs.remove(button) ?? 0;
+    final elapsed = DateTime.now().millisecondsSinceEpoch - downMs;
+    _setLoupe(_heldDockButtons.isNotEmpty || _precisionDragging || _isFineMoving);
+    if (mounted) setState(() {});
+    if (!cancelled && elapsed >= 0 && elapsed < 40) {
+      _dockBtnReleaseTimers[button]?.cancel();
+      _dockBtnReleaseTimers[button] = Timer(
+        Duration(milliseconds: 40 - elapsed),
+        () {
+          _dockBtnReleaseTimers.remove(button);
+          widget.controller.sendMouseButton(button, false);
+        },
+      );
+    } else {
+      widget.controller.sendMouseButton(button, false);
+    }
+  }
+
+  void _releaseAllDockButtons({bool notifyUi = true}) {
+    for (final timer in _dockBtnReleaseTimers.values) {
+      timer.cancel();
+    }
+    _dockBtnReleaseTimers.clear();
+    if (_heldDockButtons.isEmpty) return;
+    final held = _heldDockButtons.toList(growable: false);
+    _heldDockButtons.clear();
+    _dockBtnDownMs.clear();
+    for (final btn in held) {
+      widget.controller.sendMouseButton(btn, false);
+    }
+    if (notifyUi && mounted) {
+      _setLoupe(_precisionDragging || _isFineMoving);
+      setState(() {});
+    }
   }
 
   @override
@@ -1937,6 +2089,9 @@ class TouchControlLayerState extends State<TouchControlLayer>
         if (viewport != _lastViewport) {
           _pan = _clampPan(_pan, _zoom, viewport);
           _lastViewport = viewport;
+          if (_imeInset > 0 || (widget.keyboardBar?.value ?? 0.0) > 0) {
+            WidgetsBinding.instance.addPostFrameCallback((_) => _updateLift());
+          }
         }
         final zoomVisible = _zoom > 1.05 && _zoomBadgeVisible;
 
@@ -1996,7 +2151,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
                     painter: _PrecisionCursorPainter(
                       norm: _cursorNorm,
                       rectOf: () => _computeVideoRect(viewport),
-                      dragging: _precisionDragging || _dragging || _armed,
+                      dragging:
+                          _precisionDragging ||
+                          _dragging ||
+                          _armed ||
+                          _heldDockButtons.isNotEmpty,
                       loupe: _loupe,
                       repaint: _cursorRepaint,
                     ),
@@ -2025,6 +2184,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
                       } else {
                         setState(() {
                           _manualDesktopOverride = !_manualDesktopOverride;
+                          _manualOverrideFgExe = _manualDesktopOverride
+                              ? widget.signals.appContext.value.exe
+                                    .trim()
+                                    .toLowerCase()
+                              : '';
                           _wasGameRelativeActive = _isGameRelativeActive;
                           _clearStuckPointerState();
                         });
@@ -2116,26 +2280,63 @@ class TouchControlLayerState extends State<TouchControlLayer>
               ),
             ),
 
-            // Precision mouse quick action dock (shown in classic edgeRail layout;
-            // in floating bubble/pill layouts mouse actions live inside the draggable bubble)
+            // Draggable, multi-touch-safe Floating Precision Mouse Action Pad:
+            // Left/Right tap & hold-drag, Middle wheel-press free-scroll/drag,
+            // and tactile continuous vertical Scroll Strip + up/down nudges.
             if (widget.controlMode == ControlMode.precisionMouse &&
                 !_isGameRelativeActive &&
-                widget.showBottomDock)
-              Positioned(
-                bottom: MediaQuery.paddingOf(context).bottom + 14,
-                left: 0,
-                right: 0,
-                child: Center(
-                  child: _PrecisionMouseDock(
-                    dragging: _precisionDragging,
-                    onLeftClick: () =>
-                        _click(viewport, right: false, at: Offset.zero),
-                    onToggleDrag: _togglePrecisionDrag,
-                    onRightClick: () =>
-                        _click(viewport, right: true, at: Offset.zero),
-                    onWheelUp: () => widget.controller.sendMouseWheel(dy: 120),
-                    onWheelDown: () =>
-                        widget.controller.sendMouseWheel(dy: -120),
+                widget.showPrecisionMousePad &&
+                !widget.keyboardOpen)
+              Positioned.fill(
+                child: SafeArea(
+                  minimum: const EdgeInsets.all(10),
+                  child: Align(
+                    alignment: _mousePadAlignment,
+                    child: _FloatingPrecisionMousePad(
+                      collapsed: _mousePadCollapsed,
+                      leftHeld:
+                          _heldDockButtons.contains(_leftButton) ||
+                          _precisionDragging,
+                      rightHeld: _heldDockButtons.contains(_rightButton),
+                      middleHeld: _heldDockButtons.contains(_middleButton),
+                      enableHaptics: widget.enableHaptics,
+                      onToggleCollapse: () => setState(
+                        () => _mousePadCollapsed = !_mousePadCollapsed,
+                      ),
+                      onLeftDown: () => _onDockButtonDown(_leftButton),
+                      onLeftUp: (cancelled) =>
+                          _onDockButtonUp(_leftButton, cancelled: cancelled),
+                      onRightDown: () => _onDockButtonDown(_rightButton),
+                      onRightUp: (cancelled) =>
+                          _onDockButtonUp(_rightButton, cancelled: cancelled),
+                      onMiddleDown: () => _onDockButtonDown(_middleButton),
+                      onMiddleUp: (cancelled) =>
+                          _onDockButtonUp(_middleButton, cancelled: cancelled),
+                      onWheelDelta: (dy) =>
+                          widget.controller.sendMouseWheel(dy: dy),
+                      onDragDelta: (delta) {
+                        final pad = MediaQuery.paddingOf(context);
+                        final usableW = math.max(
+                          120.0,
+                          viewport.width - pad.horizontal - 156.0,
+                        );
+                        final usableH = math.max(
+                          120.0,
+                          viewport.height - pad.vertical - 156.0,
+                        );
+                        final next = Alignment(
+                          (_mousePadAlignment.x + (delta.dx / usableW) * 2.0)
+                              .clamp(-1.0, 1.0),
+                          (_mousePadAlignment.y + (delta.dy / usableH) * 2.0)
+                              .clamp(-1.0, 1.0),
+                        );
+                        setState(() => _mousePadAlignment = next);
+                      },
+                      onDragEnd: () =>
+                          widget.onMousePadAlignmentChanged?.call(
+                            _mousePadAlignment,
+                          ),
+                    ),
                   ),
                 ),
               ),
@@ -2149,71 +2350,390 @@ class TouchControlLayerState extends State<TouchControlLayer>
       _normToViewport(_cursorNorm.value, _computeVideoRect(viewport));
 }
 
-class _PrecisionMouseDock extends StatelessWidget {
-  const _PrecisionMouseDock({
-    required this.dragging,
-    required this.onLeftClick,
-    required this.onToggleDrag,
-    required this.onRightClick,
-    required this.onWheelUp,
-    required this.onWheelDown,
+class _FloatingPrecisionMousePad extends StatefulWidget {
+  const _FloatingPrecisionMousePad({
+    required this.collapsed,
+    required this.leftHeld,
+    required this.rightHeld,
+    required this.middleHeld,
+    required this.enableHaptics,
+    required this.onToggleCollapse,
+    required this.onLeftDown,
+    required this.onLeftUp,
+    required this.onRightDown,
+    required this.onRightUp,
+    required this.onMiddleDown,
+    required this.onMiddleUp,
+    required this.onWheelDelta,
+    required this.onDragDelta,
+    required this.onDragEnd,
   });
 
-  final bool dragging;
-  final VoidCallback onLeftClick;
-  final VoidCallback onToggleDrag;
-  final VoidCallback onRightClick;
-  final VoidCallback onWheelUp;
-  final VoidCallback onWheelDown;
+  final bool collapsed;
+  final bool leftHeld;
+  final bool rightHeld;
+  final bool middleHeld;
+  final bool enableHaptics;
+  final VoidCallback onToggleCollapse;
+  final VoidCallback onLeftDown;
+  final ValueChanged<bool> onLeftUp;
+  final VoidCallback onRightDown;
+  final ValueChanged<bool> onRightUp;
+  final VoidCallback onMiddleDown;
+  final ValueChanged<bool> onMiddleUp;
+  final ValueChanged<int> onWheelDelta;
+  final ValueChanged<Offset> onDragDelta;
+  final VoidCallback onDragEnd;
+
+  @override
+  State<_FloatingPrecisionMousePad> createState() =>
+      _FloatingPrecisionMousePadState();
+}
+
+class _FloatingPrecisionMousePadState
+    extends State<_FloatingPrecisionMousePad> {
+  double _scrollAccumY = 0.0;
+  double _thumbOffset = 0.0;
+  bool _stripDragging = false;
+  Timer? _nudgeRepeatTimer;
+  static const double _scrollStepPx = 12.0;
+
+  @override
+  void dispose() {
+    _nudgeRepeatTimer?.cancel();
+    super.dispose();
+  }
+
+  void _startNudge(int dy) {
+    widget.onWheelDelta(dy);
+    if (widget.enableHaptics) OsmiumHaptics.selection();
+    _nudgeRepeatTimer?.cancel();
+    _nudgeRepeatTimer = Timer(const Duration(milliseconds: 240), () {
+      _nudgeRepeatTimer = Timer.periodic(
+        const Duration(milliseconds: 85),
+        (_) => widget.onWheelDelta(dy),
+      );
+    });
+  }
+
+  void _stopNudge() {
+    _nudgeRepeatTimer?.cancel();
+    _nudgeRepeatTimer = null;
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.collapsed) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onToggleCollapse,
+        onPanUpdate: (d) => widget.onDragDelta(d.delta),
+        onPanEnd: (_) => widget.onDragEnd(),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: BackdropFilter(
+            filter: OsmiumGlass.filter(16),
+            child: Container(
+              height: 36,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: const Color(0x88101622),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: OsmiumColors.sessionGlassBorder,
+                  width: 0.9,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.mouse_rounded,
+                    size: 15,
+                    color: OsmiumColors.accentOnGlass,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '鼠标按键',
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white.withValues(alpha: 0.92),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return DecoratedBox(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(9),
+        borderRadius: BorderRadius.circular(14),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x4D000000),
-            blurRadius: 16,
-            offset: Offset(0, 6),
+            color: Color(0x5A000000),
+            blurRadius: 18,
+            offset: Offset(0, 8),
           ),
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(9),
+        borderRadius: BorderRadius.circular(14),
         child: BackdropFilter(
           filter: OsmiumGlass.filter(18),
           child: Container(
-            height: 38,
-            padding: const EdgeInsets.symmetric(horizontal: 5),
+            width: 158,
+            padding: const EdgeInsets.fromLTRB(7, 5, 7, 7),
             decoration: BoxDecoration(
-              color: const Color(0x750E121B),
-              borderRadius: BorderRadius.circular(9),
+              color: const Color(0x8A0E121B),
+              borderRadius: BorderRadius.circular(14),
               border: Border.all(
                 color: OsmiumColors.sessionGlassBorder,
-                width: 0.8,
+                width: 0.9,
               ),
             ),
-            child: Row(
+            child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                _DockBtn(label: '左键', onTap: onLeftClick),
-                _DockDivider(),
-                _DockBtn(
-                  label: dragging ? '拖拽中' : '拖拽',
-                  active: dragging,
-                  onTap: onToggleDrag,
+                // Top drag handle + fold button
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onPanUpdate: (d) => widget.onDragDelta(d.delta),
+                  onPanEnd: (_) => widget.onDragEnd(),
+                  child: SizedBox(
+                    height: 22,
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.drag_indicator_rounded,
+                          size: 14,
+                          color: Colors.white.withValues(alpha: 0.5),
+                        ),
+                        const SizedBox(width: 3),
+                        Expanded(
+                          child: Text(
+                            '鼠标按键',
+                            style: TextStyle(
+                              fontFamily: OsmiumTheme.fontFamily,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white.withValues(alpha: 0.7),
+                            ),
+                          ),
+                        ),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: widget.onToggleCollapse,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 3),
+                            child: Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 17,
+                              color: Colors.white.withValues(alpha: 0.72),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                _DockDivider(),
-                _DockBtn(label: '右键', onTap: onRightClick),
-                _DockDivider(),
-                _DockIconBtn(
-                  icon: Icons.keyboard_arrow_up_rounded,
-                  onTap: onWheelUp,
-                ),
-                _DockIconBtn(
-                  icon: Icons.keyboard_arrow_down_rounded,
-                  onTap: onWheelDown,
+                const SizedBox(height: 4),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Left column: [L | R] + [Middle Free-Drag]
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _TactileMouseBtn(
+                                  key: TouchControlLayer.mousePadLeftKey,
+                                  label: '左键',
+                                  subLabel: '按住拖',
+                                  active: widget.leftHeld,
+                                  accentColor: OsmiumColors.accentOnGlass,
+                                  height: 52,
+                                  onDown: widget.onLeftDown,
+                                  onUp: widget.onLeftUp,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: _TactileMouseBtn(
+                                  key: TouchControlLayer.mousePadRightKey,
+                                  label: '右键',
+                                  subLabel: '菜单',
+                                  active: widget.rightHeld,
+                                  accentColor: const Color(0xFFF59E0B),
+                                  height: 52,
+                                  onDown: widget.onRightDown,
+                                  onUp: widget.onRightUp,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 5),
+                          _TactileMouseBtn(
+                            key: TouchControlLayer.mousePadMiddleKey,
+                            label: '中键自由拖',
+                            subLabel: '滚轮下压',
+                            active: widget.middleHeld,
+                            accentColor: const Color(0xFF38BDF8),
+                            height: 44,
+                            onDown: widget.onMiddleDown,
+                            onUp: widget.onMiddleUp,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    // Right column: vertical Scroll Strip + ▲ / ▼ nudges
+                    Container(
+                      width: 34,
+                      height: 101,
+                      decoration: BoxDecoration(
+                        color: _stripDragging
+                            ? OsmiumColors.accentOnGlass.withValues(alpha: 0.16)
+                            : Colors.white.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(
+                          color: _stripDragging
+                              ? OsmiumColors.accentOnGlass.withValues(
+                                  alpha: 0.55,
+                                )
+                              : Colors.white.withValues(alpha: 0.14),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Column(
+                        children: [
+                          Listener(
+                            key: TouchControlLayer.mousePadWheelUpKey,
+                            behavior: HitTestBehavior.opaque,
+                            onPointerDown: (_) => _startNudge(120),
+                            onPointerUp: (_) => _stopNudge(),
+                            onPointerCancel: (_) => _stopNudge(),
+                            child: SizedBox(
+                              width: 34,
+                              height: 22,
+                              child: Icon(
+                                Icons.keyboard_arrow_up_rounded,
+                                size: 17,
+                                color: Colors.white.withValues(alpha: 0.85),
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: Listener(
+                              key: TouchControlLayer.mousePadScrollStripKey,
+                              behavior: HitTestBehavior.opaque,
+                              onPointerDown: (_) {
+                                _scrollAccumY = 0.0;
+                                setState(() {
+                                  _stripDragging = true;
+                                  _thumbOffset = 0.0;
+                                });
+                              },
+                              onPointerMove: (e) {
+                                _scrollAccumY += e.delta.dy;
+                                final nextThumb =
+                                    (_thumbOffset + e.delta.dy * 0.45).clamp(
+                                      -14.0,
+                                      14.0,
+                                    );
+                                if (_scrollAccumY.abs() >= _scrollStepPx) {
+                                  final steps =
+                                      (_scrollAccumY / _scrollStepPx)
+                                          .truncate();
+                                  _scrollAccumY -= steps * _scrollStepPx;
+                                  if (steps != 0) {
+                                    // Dragging strip down -> scroll DOWN (negative dy);
+                                    // dragging strip up -> scroll UP (positive dy).
+                                    widget.onWheelDelta(-steps * 120);
+                                    if (widget.enableHaptics) {
+                                      OsmiumHaptics.selection();
+                                    }
+                                  }
+                                }
+                                if (mounted) {
+                                  setState(() => _thumbOffset = nextThumb);
+                                }
+                              },
+                              onPointerUp: (_) {
+                                _scrollAccumY = 0.0;
+                                if (mounted) {
+                                  setState(() {
+                                    _stripDragging = false;
+                                    _thumbOffset = 0.0;
+                                  });
+                                }
+                              },
+                              onPointerCancel: (_) {
+                                _scrollAccumY = 0.0;
+                                if (mounted) {
+                                  setState(() {
+                                    _stripDragging = false;
+                                    _thumbOffset = 0.0;
+                                  });
+                                }
+                              },
+                              child: Center(
+                                child: Transform.translate(
+                                  offset: Offset(0, _thumbOffset),
+                                  child: Container(
+                                    width: 18,
+                                    height: 24,
+                                    decoration: BoxDecoration(
+                                      color: _stripDragging
+                                          ? OsmiumColors.accentOnGlass
+                                          : Colors.white.withValues(
+                                              alpha: 0.28,
+                                            ),
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Column(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        _scrollGripLine(),
+                                        const SizedBox(height: 2.5),
+                                        _scrollGripLine(),
+                                        const SizedBox(height: 2.5),
+                                        _scrollGripLine(),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Listener(
+                            key: TouchControlLayer.mousePadWheelDownKey,
+                            behavior: HitTestBehavior.opaque,
+                            onPointerDown: (_) => _startNudge(-120),
+                            onPointerUp: (_) => _stopNudge(),
+                            onPointerCancel: (_) => _stopNudge(),
+                            child: SizedBox(
+                              width: 34,
+                              height: 22,
+                              child: Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                size: 17,
+                                color: Colors.white.withValues(alpha: 0.85),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -2222,82 +2742,93 @@ class _PrecisionMouseDock extends StatelessWidget {
       ),
     );
   }
+
+  Widget _scrollGripLine() => Container(
+    width: 10,
+    height: 1.4,
+    decoration: BoxDecoration(
+      color: Colors.black.withValues(alpha: 0.45),
+      borderRadius: BorderRadius.circular(1),
+    ),
+  );
 }
 
-class _DockBtn extends StatelessWidget {
-  const _DockBtn({
+class _TactileMouseBtn extends StatelessWidget {
+  const _TactileMouseBtn({
+    super.key,
     required this.label,
-    required this.onTap,
-    this.active = false,
+    required this.subLabel,
+    required this.active,
+    required this.accentColor,
+    required this.height,
+    required this.onDown,
+    required this.onUp,
   });
 
   final String label;
-  final VoidCallback onTap;
+  final String subLabel;
   final bool active;
+  final Color accentColor;
+  final double height;
+  final VoidCallback onDown;
+  final ValueChanged<bool> onUp;
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return Listener(
       behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        height: 28,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
+      onPointerDown: (_) => onDown(),
+      onPointerUp: (_) => onUp(false),
+      onPointerCancel: (_) => onUp(true),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 90),
+        height: height,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: active
-              ? OsmiumColors.accentOnGlass.withValues(alpha: 0.22)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontFamily: OsmiumTheme.fontFamily,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
+              ? accentColor.withValues(alpha: 0.28)
+              : Colors.white.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
             color: active
-                ? OsmiumColors.accentOnGlass
-                : Colors.white.withValues(alpha: 0.92),
+                ? accentColor.withValues(alpha: 0.85)
+                : Colors.white.withValues(alpha: 0.14),
+            width: active ? 1.2 : 0.8,
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _DockIconBtn extends StatelessWidget {
-  const _DockIconBtn({required this.icon, required this.onTap});
-
-  final IconData icon;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: SizedBox(
-        width: 32,
-        height: 32,
-        child: Icon(
-          icon,
-          size: 19,
-          color: Colors.white.withValues(alpha: 0.88),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: active
+                    ? accentColor
+                    : Colors.white.withValues(alpha: 0.94),
+              ),
+            ),
+            const SizedBox(height: 1),
+            Text(
+              subLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: 9.5,
+                fontWeight: FontWeight.w500,
+                color: active
+                    ? accentColor.withValues(alpha: 0.85)
+                    : Colors.white.withValues(alpha: 0.52),
+              ),
+            ),
+          ],
         ),
       ),
-    );
-  }
-}
-
-class _DockDivider extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 0.8,
-      height: 16,
-      margin: const EdgeInsets.symmetric(horizontal: 2),
-      color: Colors.white.withValues(alpha: 0.14),
     );
   }
 }

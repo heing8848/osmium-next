@@ -392,6 +392,25 @@ public sealed partial class FileTransferWindow : Window
             MaxClipboardMb: Math.Clamp(s.SharedClipboardMaxSizeMb, 1, 64)));
 
         _ = App.Engine.Coordinator.ConfirmClientSessionAsync(_standaloneArgs.SessionId);
+        // Retry confirmation a few times in case signaling WebSocket was briefly reconnecting
+        // (matching RemoteSessionWindow so Host's mutual confirmation watchdog never tears down
+        // a live standalone Tailscale/P2P file transfer).
+        string confirmSid = _standaloneArgs.SessionId;
+        _ = Task.Run(async () =>
+        {
+            for (int attempt = 0; attempt < 5 && !_closed; attempt++)
+            {
+                try
+                {
+                    await Task.Delay(2000);
+                    if (_closed) break;
+                    await App.Engine.Coordinator.ConfirmClientSessionAsync(confirmSid);
+                }
+                catch
+                {
+                }
+            }
+        });
 
         if (_initialSendPaths != null && _initialSendPaths.Count > 0)
         {

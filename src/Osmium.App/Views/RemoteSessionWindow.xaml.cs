@@ -963,7 +963,7 @@ public sealed partial class RemoteSessionWindow : Window
             }
 
             HostLockedPillBorder.Visibility = dto.ScreenLocked ? Visibility.Visible : Visibility.Collapsed;
-            UpdateUnlockPasswordUiAndAutoUnlock(dto.ScreenLocked);
+            UpdateUnlockPasswordUiAndAutoUnlock(dto.ScreenLocked, dto.CredentialPromptActive, dto.AuthPromptKind);
             SyncPrivacyScreenMenu();
             SyncHdrAvailabilityFromHostStatus(dto.HostHdrEnabled);
             UpdateHostDriverStatusUi();
@@ -1163,15 +1163,26 @@ public sealed partial class RemoteSessionWindow : Window
         RemoteUninstallDriversMenuItem.Text = LocalizationService.GetString("Session_RemoteUninstallDriver");
     }
 
-    private void UpdateUnlockPasswordUiAndAutoUnlock(bool screenLocked)
+    private void UpdateUnlockPasswordUiAndAutoUnlock(bool screenLocked, bool credentialPromptActive = false, string? authPromptKind = null)
     {
         if (UnlockWithSavedPasswordBtn == null) return;
 
+        bool showPrompt = screenLocked || credentialPromptActive;
         var cred = App.Engine.PeerCredentials.Get(_launchArgs.TargetDeviceId);
-        UnlockWithSavedPasswordBtn.Visibility = screenLocked ? Visibility.Visible : Visibility.Collapsed;
+        UnlockWithSavedPasswordBtn.Visibility = showPrompt ? Visibility.Visible : Visibility.Collapsed;
         if (UnlockWithSavedPasswordText != null)
         {
-            UnlockWithSavedPasswordText.Text = cred.HasWindowsPassword ? "一键解锁" : "设置自动密码";
+            if (credentialPromptActive && !screenLocked)
+            {
+                bool isUac = string.Equals(authPromptKind, "uac", StringComparison.OrdinalIgnoreCase);
+                UnlockWithSavedPasswordText.Text = cred.HasAnyWindowsSecret
+                    ? (isUac ? "一键填入 UAC 密码" : (cred.HasWindowsPin ? "一键填入 PIN" : "一键填入密码"))
+                    : "设置自动密码/PIN";
+            }
+            else
+            {
+                UnlockWithSavedPasswordText.Text = cred.HasAnyWindowsSecret ? "一键解锁" : "设置自动密码";
+            }
         }
 
         if (!screenLocked)
@@ -1185,7 +1196,7 @@ public sealed partial class RemoteSessionWindow : Window
         _wasHostScreenLocked = true;
         if ((justLocked || !_autoUnlockAttemptedForCurrentLock) &&
             !_autoUnlockAttemptedForCurrentLock &&
-            cred.HasWindowsPassword &&
+            cred.HasAnyWindowsSecret &&
             cred.AutoUnlockOnLockScreen)
         {
             _autoUnlockAttemptedForCurrentLock = true;
@@ -1218,11 +1229,8 @@ public sealed partial class RemoteSessionWindow : Window
             if (changed)
             {
                 var cred = App.Engine.PeerCredentials.Get(_launchArgs.TargetDeviceId);
-                if (UnlockWithSavedPasswordText != null)
-                {
-                    UnlockWithSavedPasswordText.Text = cred.HasWindowsPassword ? "一键解锁" : "设置自动密码";
-                }
-                ShowTopToast(cred.HasWindowsPassword ? "已将解锁密码加密保存到本机" : "已清除本地保存的解锁密码");
+                UpdateUnlockPasswordUiAndAutoUnlock(_hostStatus.ScreenLocked, _hostStatus.CredentialPromptActive, _hostStatus.AuthPromptKind);
+                ShowTopToast(cred.HasAnyWindowsSecret ? "已将密码/PIN 加密保存到本机" : "已清除本地保存的密码/PIN");
             }
             return changed;
         }
@@ -1240,47 +1248,57 @@ public sealed partial class RemoteSessionWindow : Window
         IntPtr handle = Volatile.Read(ref _clientHandle);
         if (handle == IntPtr.Zero) return;
 
+        bool isCredDialog = _hostStatus.CredentialPromptActive && !_hostStatus.ScreenLocked;
+        bool isCredUi = string.Equals(_hostStatus.AuthPromptKind, "credential_ui", StringComparison.OrdinalIgnoreCase);
+
         var cred = App.Engine.PeerCredentials.Get(_launchArgs.TargetDeviceId);
-        if (!cred.HasWindowsPassword || string.IsNullOrEmpty(cred.WindowsPassword))
+        string? secret = cred.ResolveSecret(preferPin: isCredUi);
+        if (string.IsNullOrEmpty(secret))
         {
             if (isAuto) return;
             bool saved = await OpenAutoPasswordDialogAsync();
             if (!saved || _isClosed || _remoteSessionEnded) return;
             cred = App.Engine.PeerCredentials.Get(_launchArgs.TargetDeviceId);
-            if (!cred.HasWindowsPassword || string.IsNullOrEmpty(cred.WindowsPassword)) return;
+            secret = cred.ResolveSecret(preferPin: isCredUi);
+            if (string.IsNullOrEmpty(secret)) return;
         }
 
         if (Interlocked.Exchange(ref _sendingSavedPassword, 1) != 0) return;
         try
         {
-            string password = cred.WindowsPassword!;
+            string toType = secret!;
             DispatcherQueue.TryEnqueue(() =>
             {
                 ShowTopToast(isAuto
                     ? "检测到远程锁屏，正在自动输入本地保存的密码..."
-                    : "正在自动输入本地保存的解锁密码...");
+                    : (isCredDialog ? "正在填入本地保存的 PIN / 密码..." : "正在自动输入本地保存的解锁密码..."));
             });
 
-            await Task.Delay(isAuto ? 500 : 120);
+            await Task.Delay(isAuto ? 500 : 100);
             if (_isClosed || _remoteSessionEnded) return;
             if (isAuto && !_hostStatus.ScreenLocked) return;
 
             handle = Volatile.Read(ref _clientHandle);
             if (handle == IntPtr.Zero) return;
 
-            // Wake Windows lock-screen curtain so the password/PIN box receives focus
-            NativeMethods.Osmium_ClientSendKey(handle, 0x20, 0x39, 1, 0); // VK_SPACE down
-            await Task.Delay(40);
-            NativeMethods.Osmium_ClientSendKey(handle, 0x20, 0x39, 0, 0); // VK_SPACE up
+            // Only wake Windows lock-screen curtain with VK_SPACE on actual Lock Screen!
+            // On Windows Security (CredentialUIBroker.exe) & UAC dialogs, the PIN/password box
+            // is already focused; injecting VK_SPACE would corrupt input or dismiss a button.
+            if (!isCredDialog && _hostStatus.ScreenLocked)
+            {
+                NativeMethods.Osmium_ClientSendKey(handle, 0x20, 0x39, 1, 0); // VK_SPACE down
+                await Task.Delay(40);
+                NativeMethods.Osmium_ClientSendKey(handle, 0x20, 0x39, 0, 0); // VK_SPACE up
 
-            await Task.Delay(650);
-            if (_isClosed || _remoteSessionEnded) return;
-            if (isAuto && !_hostStatus.ScreenLocked) return;
+                await Task.Delay(650);
+                if (_isClosed || _remoteSessionEnded) return;
+                if (isAuto && !_hostStatus.ScreenLocked) return;
 
-            handle = Volatile.Read(ref _clientHandle);
-            if (handle == IntPtr.Zero) return;
+                handle = Volatile.Read(ref _clientHandle);
+                if (handle == IntPtr.Zero) return;
+            }
 
-            NativeMethods.Osmium_ClientSendUnicodeText(handle, password);
+            NativeMethods.Osmium_ClientSendUnicodeText(handle, toType);
             await Task.Delay(110);
             if (_isClosed || _remoteSessionEnded) return;
 

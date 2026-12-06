@@ -45,6 +45,9 @@ public sealed partial class SignalingClient
         public string HostCandidatesJson { get; set; } = "[]";
         public string HostAudioCandidatesJson { get; set; } = "[]";
         public bool BridgeReadySent { get; set; }
+        public bool HostConfirmed { get; set; }
+        public bool ClientConfirmed { get; set; }
+        public bool EstablishedEmitted { get; set; }
         public SemaphoreSlim WriteLock { get; } = new(1, 1);
         private int _disposed;
 
@@ -622,12 +625,30 @@ public sealed partial class SignalingClient
                         continue;
                     }
 
+                    if (type == "session_confirm" && boundSession != null)
+                    {
+                        boundSession.ClientConfirmed = true;
+                        await TryEmitDirectSessionEstablishedAsync(boundSession);
+                        continue;
+                    }
+
+                    if (type == "session_established" && boundSession != null)
+                    {
+                        boundSession.HostConfirmed = true;
+                        boundSession.ClientConfirmed = true;
+                        long startedAt = root.TryGetProperty("startedAt", out var stEl) && stEl.TryGetInt64(out var parsedTs)
+                            ? parsedTs
+                            : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        EmitDirectSessionEstablishedLocal(boundSession, startedAt);
+                        continue;
+                    }
+
                     if (type == "session_end" && boundSession != null)
                     {
                         string reason = root.TryGetProperty("reason", out var rEl) && rEl.ValueKind == JsonValueKind.String
                             ? rEl.GetString() ?? "Peer ended session"
                             : "Peer ended session";
-                        SessionEnded?.Invoke(boundSession.SessionId, reason, "client");
+                        SessionEnded?.Invoke(boundSession.SessionId, boundSession.PeerDeviceId, reason);
                         break;
                     }
                 }
@@ -979,12 +1000,26 @@ public sealed partial class SignalingClient
                     });
                     break;
                 }
+                else if (type == "session_confirm")
+                {
+                    session.HostConfirmed = true;
+                    await TryEmitDirectSessionEstablishedAsync(session);
+                }
+                else if (type == "session_established")
+                {
+                    session.HostConfirmed = true;
+                    session.ClientConfirmed = true;
+                    long startedAt = root.TryGetProperty("startedAt", out var stEl) && stEl.TryGetInt64(out var parsedTs)
+                        ? parsedTs
+                        : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    EmitDirectSessionEstablishedLocal(session, startedAt);
+                }
                 else if (type == "session_end")
                 {
                     string reason = root.TryGetProperty("reason", out var rEl) && rEl.ValueKind == JsonValueKind.String
                         ? rEl.GetString() ?? "Host ended session"
                         : "Host ended session";
-                    SessionEnded?.Invoke(session.SessionId, reason, "host");
+                    SessionEnded?.Invoke(session.SessionId, session.PeerDeviceId, reason);
                     break;
                 }
             }
@@ -1174,6 +1209,50 @@ public sealed partial class SignalingClient
         });
         CloseDirectSession(sessionId);
         return ok;
+    }
+
+    private async Task<bool> TrySendDirectSessionConfirmAsync(string sessionId)
+    {
+        if (!_directSessions.TryGetValue(sessionId, out var ds)) return false;
+        if (ds.IsHostSide) ds.HostConfirmed = true;
+        else ds.ClientConfirmed = true;
+
+        bool ok = await ds.SendLineAsync(new
+        {
+            type = "session_confirm",
+            sessionId
+        });
+        await TryEmitDirectSessionEstablishedAsync(ds);
+        return ok;
+    }
+
+    private async Task TryEmitDirectSessionEstablishedAsync(DirectPeerSession ds)
+    {
+        if (!ds.HostConfirmed || !ds.ClientConfirmed || ds.EstablishedEmitted) return;
+        long startedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        EmitDirectSessionEstablishedLocal(ds, startedAt);
+        await ds.SendLineAsync(new
+        {
+            type = "session_established",
+            sessionId = ds.SessionId,
+            startedAt
+        });
+    }
+
+    private void EmitDirectSessionEstablishedLocal(DirectPeerSession ds, long startedAtUnixMs)
+    {
+        if (ds.EstablishedEmitted) return;
+        ds.EstablishedEmitted = true;
+        string myId = DeviceIdentity.NormalizeDeviceId(_deviceId);
+        SessionEstablishedReceived?.Invoke(new SessionEstablishedEventArgs
+        {
+            SessionId = ds.SessionId,
+            StartedAtUnixMs = startedAtUnixMs > 0
+                ? startedAtUnixMs
+                : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            HostDeviceId = ds.IsHostSide ? myId : ds.PeerDeviceId,
+            ClientDeviceId = ds.IsHostSide ? ds.PeerDeviceId : myId
+        });
     }
 
     private async Task<bool> TrySendDirectSessionEndAsync(string sessionId, string reason)

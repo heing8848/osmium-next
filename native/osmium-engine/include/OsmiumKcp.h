@@ -552,13 +552,13 @@ namespace osmium::kcp
                     m_ConsecutiveTimeouts++;
                     if (m_ConsecutiveTimeouts >= 3U)
                     {
-                        // Persistent outage/severe congestion: back off cleanly
-                        m_Cwnd = std::max<uint32_t>(cwnd / 2U, 24U);
+                        // Persistent outage/severe congestion: back off cleanly so shallow NAT buffers drain
+                        m_Cwnd = std::max<uint32_t>(cwnd / 2U, 8U);
                     }
                     else
                     {
-                        // Isolated tail timeout: mild trim, preserve BDP throughput
-                        m_Cwnd = std::max<uint32_t>(cwnd * 85U / 100U, 48U);
+                        // Isolated tail timeout: trim cleanly without starving WAN links
+                        m_Cwnd = std::max<uint32_t>(cwnd * 80U / 100U, 16U);
                     }
                     m_Ssthresh = m_Cwnd;
                     m_Incr = m_Cwnd * m_Mss;
@@ -566,15 +566,18 @@ namespace osmium::kcp
             }
             else if (change && m_NoCwnd == 0)
             {
-                // Only trim cwnd on fast-retransmit if queue inflation AND heavy loss (>10%) occur together
+                // Trim cwnd on fast-retransmit when RTT is inflated + loss > 10%, OR on sustained
+                // shallow-buffer router tail-drop (> 6% loss even without RTT inflation).
                 const bool rttInflated = (m_MinRttMs > 0) &&
                     (m_RxSrtt > m_MinRttMs + std::max<int32_t>(25, m_MinRttMs / 2));
                 const bool heavyLoss = (m_WindowDelivered > 32U) &&
                     (m_WindowRetrans * 10U > m_WindowDelivered);
-                if (canReduce && rttInflated && heavyLoss)
+                const bool shallowTailDrop = (m_WindowDelivered > 32U) &&
+                    (m_WindowRetrans * 100U > m_WindowDelivered * 6U);
+                if (canReduce && ((rttInflated && heavyLoss) || shallowTailDrop))
                 {
                     m_LastCongestionMs = m_Current;
-                    m_Cwnd = std::max<uint32_t>(cwnd * 80U / 100U, 48U);
+                    m_Cwnd = std::max<uint32_t>(cwnd * 80U / 100U, 12U);
                     m_Ssthresh = m_Cwnd;
                     m_Incr = m_Cwnd * m_Mss;
                 }
@@ -768,19 +771,19 @@ namespace osmium::kcp
                     m_BbrCycle = (m_BbrCycle + 1U) % 6U;
                     const bool rttInflated = m_RxSrtt > minRtt + std::max<int32_t>(30, minRtt / 2);
                     uint32_t targetCwnd = 0;
-                    if (lossPermille > 70U || (rttInflated && lossPermille > 35U))
+                    if (lossPermille > 60U || (rttInflated && lossPermille > 30U))
                     {
-                        targetCwnd = std::max<uint32_t>((bdp * 13U) / 10U + 8U, 48U);
+                        targetCwnd = std::max<uint32_t>((bdp * 12U) / 10U + 6U, 12U);
                     }
                     else if (m_BbrCycle == 0U && lossPermille <= 30U)
                     {
-                        targetCwnd = std::max<uint32_t>((bdp * 23U) / 10U + 24U, 96U);
+                        targetCwnd = std::max<uint32_t>((bdp * 22U) / 10U + 16U, 32U);
                     }
                     else
                     {
-                        targetCwnd = std::max<uint32_t>((bdp * 19U) / 10U + 16U, 80U);
+                        targetCwnd = std::max<uint32_t>((bdp * 18U) / 10U + 12U, 24U);
                     }
-                    m_Cwnd = std::clamp<uint32_t>(targetCwnd, 48U, maxCwnd);
+                    m_Cwnd = std::clamp<uint32_t>(targetCwnd, 12U, maxCwnd);
                     m_Ssthresh = m_Cwnd;
                     m_Incr = m_Cwnd * m_Mss;
                 }

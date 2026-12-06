@@ -337,9 +337,19 @@ namespace
         void PushEvent(int32_t type, int32_t flags, const uint8_t* data, size_t len)
         {
             std::lock_guard<std::mutex> lock(eventMutex);
-            if (eventQueue.size() >= 16384)
+            if (eventQueue.size() >= 65536)
             {
-                eventQueue.pop_front();
+                // Never evict reliable AuxData chunks (type 3) if a non-aux status event can be dropped.
+                auto it = eventQueue.begin();
+                while (it != eventQueue.end() && it->type == 3) ++it;
+                if (it != eventQueue.end())
+                {
+                    eventQueue.erase(it);
+                }
+                else
+                {
+                    eventQueue.pop_front();
+                }
             }
             QueuedEvent ev;
             ev.type = type;
@@ -437,9 +447,13 @@ namespace
                 lastStatsMs = nowMs;
             }
 
-            // Detect peer timeout. Past the host's own 15s keepalive, so a network switch has time
-            // to finish and the transport to migrate to the new path.
-            if (nowMs - lastRxMs > 20000ULL)
+            // Detect peer timeout. Past the host's own 15s keepalive, counting any authenticated
+            // wire activity (KCP ACKs / partial multi-segment file chunks) so bulk transfer bursts
+            // never cause a spurious client timeout.
+            const uint64_t transportAuthRxMs = ctx->transport->GetLastAuthRxMs();
+            const uint64_t effectiveRxMs =
+                (transportAuthRxMs > lastRxMs && transportAuthRxMs <= nowMs) ? transportAuthRxMs : lastRxMs;
+            if (nowMs >= effectiveRxMs && nowMs - effectiveRxMs > 20000ULL)
             {
                 ctx->sessionActive.store(false, std::memory_order_release);
                 ctx->PushStringEvent(4, "Connection timed out");

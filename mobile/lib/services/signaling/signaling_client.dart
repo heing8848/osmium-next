@@ -732,6 +732,8 @@ class SignalingClient {
             punchDelayMs: 0,
           ),
         );
+      } else if (type == 'session_confirm' || type == 'session_established') {
+        _sessionEstablishedCtrl.add(conn.sessionId);
       } else if (type == 'connect_reject') {
         _rejectCtrl.add(
           ConnectRejectEvent(
@@ -2008,7 +2010,12 @@ class SignalingClient {
   }
 
   void sendSessionConfirm({required String sessionId}) {
-    if (sessionId.isEmpty || _directSessions.containsKey(sessionId)) return;
+    if (sessionId.isEmpty) return;
+    final direct = _directSessions[sessionId];
+    if (direct != null) {
+      direct.sendJson({'type': 'session_confirm', 'sessionId': sessionId});
+      return;
+    }
     sendJson({'type': 'session_confirm', 'sessionId': sessionId});
   }
 

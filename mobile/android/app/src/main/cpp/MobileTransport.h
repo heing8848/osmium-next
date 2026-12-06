@@ -116,6 +116,7 @@ namespace osmium::mobile
             m_RttSampleSeq.fetch_add(1, std::memory_order_release);
         }
         uint32_t GetRttMs() const { return m_RttMs.load(std::memory_order_relaxed); }
+        uint64_t GetLastAuthRxMs() const { return m_LastAuthRxMs.load(std::memory_order_relaxed); }
         uint64_t GetRttSampleSeq() const { return m_RttSampleSeq.load(std::memory_order_acquire); }
         uint32_t GetPacketLossPercentX100() const;
 
@@ -136,6 +137,7 @@ namespace osmium::mobile
         bool UnframePlaintext(const uint8_t* wire, size_t wireLen, std::vector<uint8_t>& outPlain);
         bool RecordReceivedSequence(uint64_t seq);
         bool SendRawEncrypted(proto::AppPacketType type, const void* appPayload, size_t len);
+        uint32_t EffectiveAuxFlushCap() const;
         void SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments);
         bool HandleIncomingKcpSegment(const uint8_t* segData, size_t segLen, std::vector<uint8_t>& outPlain);
         void StartKcp();

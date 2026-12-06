@@ -1,6 +1,6 @@
 ﻿#define AppName       "Osmium"
-#define AppVersion    "next-2.5"
-#define AppVersionNum "1.3.0.34"
+#define AppVersion    "next-2.6"
+#define AppVersionNum "1.3.0.35"
 #define AppPublisher  "Osmium"
 #define AppExe        "Osmium.exe"
 #define AppId         "{{D84B93F2-6C1E-4A95-8B27-5E3C1094F6A2}"
@@ -237,11 +237,11 @@ begin
   GIsUpgrade := DetectExistingInstall();
   GChooseDirRequested := ExpandConstant('{param:CHOOSEDIR|0}') = '1';
   GProcessesStopped := False;
-
-  // Immediately stop running Osmium processes on upgrades or silent installs BEFORE Restart Manager
-  // inspects locked files, guaranteeing zero interactive prompts during remote updates.
-  if GIsUpgrade or WizardSilent then
-    ForceStopRunningOsmium();
+  // IMPORTANT: Do NOT kill Osmium.exe / OsmiumSvc here in InitializeSetup!
+  // If a user launches Osmium_Setup_*.exe interactively over a remote session, killing
+  // Osmium before wizard pages complete immediately severs remote control so the user
+  // cannot click Next/Install. ForceStopRunningOsmium() runs in PrepareToInstall()
+  // AFTER all wizard interaction is finished and BEFORE Restart Manager checks files.
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -386,9 +386,8 @@ begin
 
   if CurPageID = wpReady then
   begin
-    // Stop any running Osmium instance right before wpPreparing so even fresh installs
-    // over a running portable copy never prompt to close applications.
-    ForceStopRunningOsmium();
+    // Check WebView2 BEFORE stopping running Osmium so any download/status UI stays visible
+    // over a live remote session; ForceStopRunningOsmium() runs right after in PrepareToInstall().
     EnsureWebView2Installed(GIsUpgrade or WizardSilent);
   end;
 end;

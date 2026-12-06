@@ -109,6 +109,7 @@ namespace osmium
             m_RttSampleSeq.fetch_add(1, std::memory_order_release);
         }
         uint32_t GetLastRttMs() const { return m_LastRttMs.load(std::memory_order_relaxed); }
+        uint64_t GetLastAuthRxMs() const { return m_LastAuthRxMs.load(std::memory_order_relaxed); }
         uint32_t GetPathMigrationCount() const { return m_PathMigrations.load(std::memory_order_relaxed); }
         uint64_t GetRttSampleSeq() const { return m_RttSampleSeq.load(std::memory_order_acquire); }
         void GetPacketStats(uint64_t& outReceived, uint64_t& outLost) const;
@@ -155,6 +156,7 @@ namespace osmium
         bool RecordReceivedSequence(uint64_t seq);
         void RefreshSessionKeyForRole();
         bool SendRawEncrypted(proto::AppPacketType pktType, const void* payload, size_t payloadLen);
+        uint32_t EffectiveAuxFlushCap() const;
         void SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments);
         bool HandleIncomingKcpSegment(const uint8_t* segData, size_t segLen, std::vector<uint8_t>& outPlaintext);
         void StartKcp();

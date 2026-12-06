@@ -1607,8 +1607,13 @@ public sealed partial class SignalingClient : IDisposable
 
     public async Task SendSessionConfirmAsync(string sessionId)
     {
-        if (IsDirectSession(sessionId)) return;
-        if (!_isTransportRegistered || string.IsNullOrWhiteSpace(sessionId)) return;
+        if (string.IsNullOrWhiteSpace(sessionId)) return;
+        if (IsDirectSession(sessionId))
+        {
+            await TrySendDirectSessionConfirmAsync(sessionId);
+            return;
+        }
+        if (!_isTransportRegistered) return;
         await SendJsonAsync(new
         {
             type = "session_confirm",
