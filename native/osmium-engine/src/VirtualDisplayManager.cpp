@@ -7,6 +7,8 @@
 #include <shlobj.h>
 #include <sddl.h>
 #include <aclapi.h>
+#include <dxgi.h>
+#include <wrl/client.h>
 #include <algorithm>
 #include <climits>
 #include <cstring>
@@ -23,6 +25,7 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "dxgi.lib")
 
 namespace osmium
 {
@@ -349,13 +352,59 @@ namespace osmium
 
         std::string SelectPreferredMttVddGpuFriendlyName()
         {
-            // Prefer the active primary physical display adapter (e.g. Intel(R) Graphics on hybrid laptops,
-            // or the primary NVIDIA/AMD GPU on desktops) so MttVDD.dll explicitly calls IddCxSetRenderAdapter
-            // instead of skipping render-adapter binding on "<friendlyname>default</friendlyname>".
+            // Prefer DXGI_ADAPTER_DESC::Description for the active primary physical display adapter
+            // (matching how MttVDD.dll enumerates DXGI adapters when calling IddCxSetRenderAdapter).
+            // Using DXGI avoids GDI DeviceString mismatches on hybrid laptops that previously caused
+            // a 4.25-second timeout before falling back to gpu="default".
             std::string primaryPhys;
             std::string anyAttachedPhys;
             std::string anyPhys;
 
+            Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+            if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory)
+            {
+                for (UINT a = 0;; ++a)
+                {
+                    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+                    if (factory->EnumAdapters1(a, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+                    DXGI_ADAPTER_DESC1 desc{};
+                    if (FAILED(adapter->GetDesc1(&desc))) continue;
+                    if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) continue;
+
+                    std::wstring devStr(desc.Description);
+                    if (IsNonPhysicalRenderAdapter(devStr)) continue;
+
+                    std::string utf8 = WideToUtf8(devStr);
+                    if (utf8.empty()) continue;
+
+                    bool hasAttached = false;
+                    bool hasPrimary = false;
+                    for (UINT o = 0;; ++o)
+                    {
+                        Microsoft::WRL::ComPtr<IDXGIOutput> output;
+                        if (adapter->EnumOutputs(o, &output) == DXGI_ERROR_NOT_FOUND) break;
+                        DXGI_OUTPUT_DESC od{};
+                        if (SUCCEEDED(output->GetDesc(&od)) && od.AttachedToDesktop)
+                        {
+                            hasAttached = true;
+                            if (od.DesktopCoordinates.left == 0 && od.DesktopCoordinates.top == 0)
+                            {
+                                hasPrimary = true;
+                            }
+                        }
+                    }
+
+                    if (hasPrimary && primaryPhys.empty()) primaryPhys = utf8;
+                    else if (hasAttached && anyAttachedPhys.empty()) anyAttachedPhys = utf8;
+                    else if (anyPhys.empty()) anyPhys = utf8;
+                }
+            }
+
+            if (!primaryPhys.empty()) return primaryPhys;
+            if (!anyAttachedPhys.empty()) return anyAttachedPhys;
+            if (!anyPhys.empty()) return anyPhys;
+
+            // Fallback to GDI EnumDisplayDevicesW if DXGI enumeration returned nothing
             for (DWORD idx = 0;; ++idx)
             {
                 DISPLAY_DEVICEW dd{};
@@ -583,6 +632,29 @@ namespace osmium
             return ok && rd >= 2 && strncmp(reply, "OK", 2) == 0;
         }
 
+        bool XmlFileContainsMttMode(const std::wstring& configDir, int32_t landW, int32_t landH)
+        {
+            std::ifstream in(configDir + L"\\vdd_settings.xml", std::ios::binary);
+            if (!in) return false;
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            const std::string xml = ss.str();
+            const std::string wTag = "<width>" + std::to_string(landW) + "</width>";
+            const std::string hTag = "<height>" + std::to_string(landH) + "</height>";
+            size_t pos = 0;
+            while ((pos = xml.find(wTag, pos)) != std::string::npos)
+            {
+                const size_t resEnd = xml.find("</resolution>", pos);
+                const size_t hPos = xml.find(hTag, pos);
+                if (hPos != std::string::npos && (resEnd == std::string::npos || hPos < resEnd))
+                {
+                    return true;
+                }
+                pos += wTag.size();
+            }
+            return false;
+        }
+
         // Cleanly enables (or PnP-restarts) Root\MttVDD and registers a crash/kill watchdog lease
         // with OsmiumSvc whenever the service is reachable — even when Osmium.exe runs elevated —
         // so force-killing Osmium.exe ALWAYS causes OsmiumSvc to unplug Root\MttVDD immediately.
@@ -596,15 +668,19 @@ namespace osmium
             {
                 bool running = false;
                 uint32_t devStatus = 0, devProblem = 0;
-                if (DriverSetupHelper::GetDeviceStatus(kMttVddHwId, &running, &devStatus, &devProblem) && running)
+                if (DriverSetupHelper::GetDeviceStatus(
+                        kMttVddHwId, &running, &devStatus, &devProblem, &DriverSetupHelper::kDisplayClassGuid) &&
+                    running)
                 {
                     return true;
                 }
-                // Wait briefly for UMDF/PnP start to finish settling after service call
-                for (int i = 0; i < 10; ++i)
+                // Wait briefly (25ms poll) for UMDF/PnP start to finish settling after service call
+                for (int i = 0; i < 32; ++i)
                 {
-                    Sleep(80);
-                    if (DriverSetupHelper::GetDeviceStatus(kMttVddHwId, &running, &devStatus, &devProblem) && running)
+                    Sleep(25);
+                    if (DriverSetupHelper::GetDeviceStatus(
+                            kMttVddHwId, &running, &devStatus, &devProblem, &DriverSetupHelper::kDisplayClassGuid) &&
+                        running)
                     {
                         return true;
                     }
@@ -621,23 +697,32 @@ namespace osmium
             if (DriverSetupHelper::IsProcessElevated())
             {
                 bool running = false;
-                if (!DriverSetupHelper::IsDeviceInstalled(kMttVddHwId, &running))
+                if (!DriverSetupHelper::IsDeviceInstalled(kMttVddHwId, &running, &DriverSetupHelper::kDisplayClassGuid))
                 {
                     return false;
                 }
                 if (forceRestart && running)
                 {
-                    DriverSetupHelper::SetDeviceEnabled(kMttVddHwId, false);
-                    Sleep(350);
+                    DriverSetupHelper::SetDeviceEnabled(kMttVddHwId, false, &DriverSetupHelper::kDisplayClassGuid);
+                    for (int w = 0; w < 16; ++w)
+                    {
+                        bool stillRunning = false;
+                        DriverSetupHelper::GetDeviceStatus(
+                            kMttVddHwId, &stillRunning, nullptr, nullptr, &DriverSetupHelper::kDisplayClassGuid);
+                        if (!stillRunning) break;
+                        Sleep(25);
+                    }
+                    Sleep(30);
                 }
                 else if (!forceRestart && running)
                 {
                     return true;
                 }
-                bool enOk = DriverSetupHelper::SetDeviceEnabled(kMttVddHwId, true);
+                bool enOk = DriverSetupHelper::SetDeviceEnabled(kMttVddHwId, true, &DriverSetupHelper::kDisplayClassGuid);
                 bool nowRunning = false;
                 uint32_t devStatus = 0, devProblem = 0;
-                DriverSetupHelper::GetDeviceStatus(kMttVddHwId, &nowRunning, &devStatus, &devProblem);
+                DriverSetupHelper::GetDeviceStatus(
+                    kMttVddHwId, &nowRunning, &devStatus, &devProblem, &DriverSetupHelper::kDisplayClassGuid);
                 if (!nowRunning)
                 {
                     OSM_LOG_WARN("Direct elevated SetDeviceEnabled(Root\\MttVDD, true) left device stopped (enOk=%d, status=0x%08X, problem=%u)",
@@ -659,7 +744,8 @@ namespace osmium
         bool DisableMttVddCleanly()
         {
             bool running = false;
-            const bool installed = DriverSetupHelper::IsDeviceInstalled(kMttVddHwId, &running);
+            const bool installed = DriverSetupHelper::IsDeviceInstalled(
+                kMttVddHwId, &running, &DriverSetupHelper::kDisplayClassGuid);
 
             // Always notify OsmiumSvc so any held PID lease is released even if MttVDD is already stopped.
             bool svcOk = SendVddServiceCommand("DISABLE_VDD", 2500);
@@ -670,20 +756,22 @@ namespace osmium
 
             if (!svcOk && running && DriverSetupHelper::IsProcessElevated())
             {
-                svcOk = DriverSetupHelper::SetDeviceEnabled(kMttVddHwId, false);
+                svcOk = DriverSetupHelper::SetDeviceEnabled(kMttVddHwId, false, &DriverSetupHelper::kDisplayClassGuid);
             }
 
             if (running)
             {
-                for (int i = 0; i < 20; ++i)
+                for (int i = 0; i < 64; ++i)
                 {
                     bool stillRunning = false;
-                    if (!DriverSetupHelper::IsDeviceInstalled(kMttVddHwId, &stillRunning) || !stillRunning)
+                    if (!DriverSetupHelper::IsDeviceInstalled(
+                            kMttVddHwId, &stillRunning, &DriverSetupHelper::kDisplayClassGuid) ||
+                        !stillRunning)
                     {
-                        OSM_LOG_INFO("Root\\MttVDD physically unplugged (PnP disabled, wait=%dms)", i * 80);
+                        OSM_LOG_INFO("Root\\MttVDD physically unplugged (PnP disabled, wait=%dms)", i * 25);
                         return true;
                     }
-                    Sleep(80);
+                    Sleep(25);
                 }
                 OSM_LOG_WARN("Root\\MttVDD still reported running after disable request (svcOk=%d, elevated=%d)",
                              svcOk ? 1 : 0, DriverSetupHelper::IsProcessElevated() ? 1 : 0);
@@ -1401,6 +1489,59 @@ namespace osmium
             return false;
         }
 
+        // Read-only probe for an active OR available (targetAvailable == TRUE) Osmium/MttVDD CCD path.
+        // Used by single-shot activation so we skip the redundant first SetDisplayConfig (Extend mode)
+        // and let CommitVirtualDisplayTopologyCcd activate + size + orient + position in ONE atomic call!
+        bool FindVirtualDisplayTargetCcd(std::wstring& outVirtGdi, bool* outAlreadyActive = nullptr)
+        {
+            outVirtGdi.clear();
+            if (outAlreadyActive) *outAlreadyActive = false;
+
+            std::vector<DISPLAYCONFIG_PATH_INFO> activePaths;
+            std::vector<DISPLAYCONFIG_MODE_INFO> activeModes;
+            if (QueryCcdConfig(QDC_ONLY_ACTIVE_PATHS, activePaths, activeModes))
+            {
+                for (const auto& p : activePaths)
+                {
+                    std::wstring gdi;
+                    if (IsCcdPathOsmiumVirtual(p, &gdi) && !gdi.empty())
+                    {
+                        outVirtGdi = gdi;
+                        if (outAlreadyActive) *outAlreadyActive = true;
+                        return true;
+                    }
+                }
+            }
+
+            std::vector<DISPLAYCONFIG_PATH_INFO> allPaths;
+            std::vector<DISPLAYCONFIG_MODE_INFO> allModes;
+            if (!QueryCcdConfig(QDC_ALL_PATHS, allPaths, allModes))
+            {
+                return false;
+            }
+
+            const DISPLAYCONFIG_PATH_INFO* bestVirt = nullptr;
+            std::wstring bestGdi;
+            for (const auto& p : allPaths)
+            {
+                if (!p.targetInfo.targetAvailable) continue;
+                std::wstring gdi;
+                if (!IsCcdPathOsmiumVirtual(p, &gdi) || gdi.empty()) continue;
+                if (!bestVirt || p.sourceInfo.id < bestVirt->sourceInfo.id)
+                {
+                    bestVirt = &p;
+                    bestGdi = gdi;
+                    if (p.sourceInfo.id == 0) break;
+                }
+            }
+            if (bestVirt && !bestGdi.empty())
+            {
+                outVirtGdi = bestGdi;
+                return true;
+            }
+            return false;
+        }
+
         // Finds an active or available Osmium/MttVDD CCD path and activates it if disconnected.
         bool ActivateVirtualDisplayPathCcd(std::wstring& outVirtGdi)
         {
@@ -1504,7 +1645,7 @@ namespace osmium
                 return false;
             }
 
-            for (int attempt = 0; attempt < 20; ++attempt)
+            for (int attempt = 0; attempt < 40; ++attempt)
             {
                 std::vector<DISPLAYCONFIG_PATH_INFO> curPaths;
                 std::vector<DISPLAYCONFIG_MODE_INFO> curModes;
@@ -1520,7 +1661,7 @@ namespace osmium
                         }
                     }
                 }
-                Sleep(80);
+                Sleep(25);
             }
             return false;
         }
@@ -1575,7 +1716,53 @@ namespace osmium
             }
             if (virtIdx < 0)
             {
-                OSM_LOG_WARN("CommitVirtualDisplayTopologyCcd: virtual path not active");
+                // Single-shot atomic activation: pull the newly plugged-in inactive virtual path
+                // directly from QDC_ALL_PATHS so activation + mode/orientation + VirtualOnly/Extend
+                // commit in ONE SetDisplayConfig call (eliminating 1 full DWM modeset & flicker!).
+                std::vector<DISPLAYCONFIG_PATH_INFO> allPaths;
+                std::vector<DISPLAYCONFIG_MODE_INFO> allModes;
+                if (QueryCcdConfig(QDC_ALL_PATHS, allPaths, allModes))
+                {
+                    const DISPLAYCONFIG_PATH_INFO* bestVirt = nullptr;
+                    std::wstring bestGdi;
+                    for (const auto& ap : allPaths)
+                    {
+                        if (!ap.targetInfo.targetAvailable) continue;
+                        std::wstring gdi;
+                        if (!IsCcdPathOsmiumVirtual(ap, &gdi)) continue;
+                        if (!plan.virtualPrimary.gdiDeviceName.empty() &&
+                            _wcsicmp(gdi.c_str(), plan.virtualPrimary.gdiDeviceName.c_str()) == 0)
+                        {
+                            bestVirt = &ap;
+                            bestGdi = gdi;
+                            break;
+                        }
+                        if (!bestVirt || ap.sourceInfo.id < bestVirt->sourceInfo.id)
+                        {
+                            bestVirt = &ap;
+                            bestGdi = gdi;
+                        }
+                    }
+                    if (bestVirt)
+                    {
+                        DISPLAYCONFIG_PATH_INFO addPath = *bestVirt;
+                        addPath.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+                        addPath.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                        addPath.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                        addPath.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+                        addPath.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+                        addPath.targetInfo.refreshRate.Numerator = 0;
+                        addPath.targetInfo.refreshRate.Denominator = 0;
+                        addPath.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+                        virtIdx = static_cast<int>(paths.size());
+                        paths.push_back(addPath);
+                        pathGdis.push_back(bestGdi);
+                    }
+                }
+            }
+            if (virtIdx < 0)
+            {
+                OSM_LOG_WARN("CommitVirtualDisplayTopologyCcd: virtual path not available in active or all CCD paths");
                 return false;
             }
 
@@ -1931,19 +2118,26 @@ namespace osmium
 
     bool VirtualDisplayManager::IsDriverAvailable()
     {
-        for (const wchar_t* hwId : kCompatibleVddHwIds)
+        constexpr size_t kHwIdCount = sizeof(kCompatibleVddHwIds) / sizeof(kCompatibleVddHwIds[0]);
+        size_t matchedIdx = 0;
+        bool running = false;
+        if (!DriverSetupHelper::FindFirstInstalledDevice(
+                kCompatibleVddHwIds, kHwIdCount, &DriverSetupHelper::kDisplayClassGuid, &matchedIdx, &running))
         {
-            bool running = false;
-            if (DriverSetupHelper::IsDeviceInstalled(hwId, &running))
-            {
-                if (running) return true;
-                // If MttVDD was previously disabled/offline, we can cleanly re-enable it via OsmiumSvc or elevation.
-                if (_wcsicmp(hwId, kMttVddHwId) == 0 &&
-                    (DriverSetupHelper::IsProcessElevated() || IsOsmiumSysAgentPipeReachable()))
-                {
-                    return true;
-                }
-            }
+            return false;
+        }
+        if (running) return true;
+        // If MttVDD was previously disabled/offline, we can cleanly re-enable it via OsmiumSvc or elevation.
+        if (_wcsicmp(kCompatibleVddHwIds[matchedIdx], kMttVddHwId) == 0 &&
+            (DriverSetupHelper::IsProcessElevated() || IsOsmiumSysAgentPipeReachable()))
+        {
+            return true;
+        }
+        // Fallback check if another stopped device matched first while MttVDD is installed offline
+        bool mttRunning = false;
+        if (DriverSetupHelper::IsDeviceInstalled(kMttVddHwId, &mttRunning, &DriverSetupHelper::kDisplayClassGuid))
+        {
+            return mttRunning || DriverSetupHelper::IsProcessElevated() || IsOsmiumSysAgentPipeReachable();
         }
         return false;
     }
@@ -2047,7 +2241,8 @@ namespace osmium
         }
 
         bool mttRunning = false;
-        const bool mttInstalled = DriverSetupHelper::IsDeviceInstalled(kMttVddHwId, &mttRunning);
+        const bool mttInstalled = DriverSetupHelper::IsDeviceInstalled(
+            kMttVddHwId, &mttRunning, &DriverSetupHelper::kDisplayClassGuid);
         bool anyVirtActive = false;
         {
             std::vector<DISPLAYCONFIG_PATH_INFO> curPaths;
@@ -2382,6 +2577,27 @@ namespace osmium
 
     std::vector<DisplayMonitorSnapshot> VirtualDisplayManager::CaptureCurrentMonitors()
     {
+        // Query active CCD paths ONCE and map GDI name -> (adapterId, sourceId) so multi-monitor
+        // DPI lookup is O(N) instead of calling QueryDisplayConfig N times (O(N^2)).
+        std::unordered_map<std::wstring, std::pair<LUID, UINT32>> sourceMap;
+        {
+            std::vector<DISPLAYCONFIG_PATH_INFO> ccdPaths;
+            std::vector<DISPLAYCONFIG_MODE_INFO> ccdModes;
+            if (QueryCcdConfig(QDC_ONLY_ACTIVE_PATHS, ccdPaths, ccdModes))
+            {
+                for (const auto& p : ccdPaths)
+                {
+                    std::wstring gdi = GetCcdSourceGdiName(p);
+                    if (gdi.empty()) continue;
+                    for (wchar_t& ch : gdi)
+                    {
+                        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                    }
+                    sourceMap.emplace(std::move(gdi), std::make_pair(p.sourceInfo.adapterId, p.sourceInfo.id));
+                }
+            }
+        }
+
         std::vector<DisplayMonitorSnapshot> result;
         for (DWORD idx = 0;; ++idx)
         {
@@ -2414,7 +2630,31 @@ namespace osmium
                              (snap.left == 0 && snap.top == 0);
             snap.isVirtual = IsVirtualDisplayAdapterString(snap.adapterDeviceId) ||
                              IsVirtualDisplayAdapterString(monitorId);
-            QueryMonitorDpiScalePercent(dd.DeviceName, snap.dpiScalePercent);
+
+            std::wstring lowGdi = snap.gdiDeviceName;
+            for (wchar_t& ch : lowGdi)
+            {
+                if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+            }
+            auto it = sourceMap.find(lowGdi);
+            if (it != sourceMap.end())
+            {
+                DisplayConfigSourceDpiScaleGet req{};
+                req.header.type = static_cast<DISPLAYCONFIG_DEVICE_INFO_TYPE>(-3);
+                req.header.size = sizeof(req);
+                req.header.adapterId = it->second.first;
+                req.header.id = it->second.second;
+                if (DisplayConfigGetDeviceInfo(&req.header) == ERROR_SUCCESS)
+                {
+                    int recIdx = std::clamp(-req.minScaleRel, 0, kDpiScaleStepCount - 1);
+                    int curIdx = std::clamp(recIdx + req.curScaleRel, 0, kDpiScaleStepCount - 1);
+                    snap.dpiScalePercent = kDpiScaleSteps[curIdx];
+                }
+            }
+            else
+            {
+                QueryMonitorDpiScalePercent(dd.DeviceName, snap.dpiScalePercent);
+            }
             result.push_back(std::move(snap));
         }
         return result;
@@ -2464,11 +2704,11 @@ namespace osmium
     bool VirtualDisplayManager::AttachIddVirtualMonitor(int32_t width, int32_t height, int32_t hz, std::wstring& outGdiName)
     {
         outGdiName.clear();
-        auto before = CaptureCurrentMonitors();
 
         HANDLE hIdd = OpenOsmiumIddDeviceHandle();
         if (hIdd != INVALID_HANDLE_VALUE)
         {
+            auto before = CaptureCurrentMonitors();
             OsmiumIddMonitorRequest req{};
             req.connectorIndex = 0;
             req.preferredWidth = static_cast<uint32_t>(std::clamp(width, 640, 7680));
@@ -2484,9 +2724,13 @@ namespace osmium
             CloseHandle(hIdd);
             if (ok)
             {
-                // Poll up to 2.5s for PnP/DWM to attach the new DXGI/GDI output
-                for (int attempt = 0; attempt < 25; ++attempt)
+                // Poll at 25ms up to 2.5s for PnP/DWM to attach the new DXGI/GDI output
+                for (int attempt = 0; attempt < 100; ++attempt)
                 {
+                    if (FindVirtualDisplayTargetCcd(outGdiName) && !outGdiName.empty())
+                    {
+                        return true;
+                    }
                     auto cur = CaptureCurrentMonitors();
                     for (const auto& m : cur)
                     {
@@ -2510,33 +2754,55 @@ namespace osmium
                             return true;
                         }
                     }
-                    Sleep(100);
+                    Sleep(25);
                 }
             }
         }
 
-        // Signed MttVDD / IddCx on-demand hot-plug via PnP enable + Windows CCD.
+        // Signed MttVDD / IddCx on-demand hot-plug via PnP enable + single-shot Windows CCD.
         // At rest, Root\MttVDD stays PnP-disabled so ZERO ghost 5th monitor exists in Windows.
         // Whenever Super Virtual Display is requested, we write vdd_settings.xml FIRST, then ask
         // OsmiumSvc to ENABLE_VDD (or RESTART_VDD if a new custom resolution is needed) — which also
         // registers a PID watchdog lease so even force-killing Osmium.exe unplugs Root\MttVDD immediately!
         bool mttRunning = false;
-        if (DriverSetupHelper::IsDeviceInstalled(kMttVddHwId, &mttRunning))
+        if (DriverSetupHelper::IsDeviceInstalled(kMttVddHwId, &mttRunning, &DriverSetupHelper::kDisplayClassGuid))
         {
             const int32_t reqW = std::clamp(width, 640, 7680) & ~1;
             const int32_t reqH = std::clamp(height, 480, 4320) & ~1;
             const int32_t landW = std::max(reqW, reqH);
             const int32_t landH = std::min(reqW, reqH);
 
+            auto pollVirtualTargetAvailable = [&](int maxAttempts, int sleepMs) -> bool
+            {
+                for (int attempt = 0; attempt < maxAttempts; ++attempt)
+                {
+                    if (FindVirtualDisplayTargetCcd(outGdiName) && !outGdiName.empty())
+                    {
+                        return true;
+                    }
+                    if (attempt + 1 < maxAttempts) Sleep(sleepMs);
+                }
+                return false;
+            };
+
             if (mttRunning)
             {
                 // Always refresh the OsmiumSvc PID watchdog lease even when MttVDD was already running.
                 SendVddServiceCommand("ENABLE_VDD", 2000);
 
-                if (ActivateVirtualDisplayPathCcd(outGdiName) && !outGdiName.empty())
+                bool alreadyActive = false;
+                if (FindVirtualDisplayTargetCcd(outGdiName, &alreadyActive) && !outGdiName.empty())
                 {
-                    if (DisplaySupportsMode(outGdiName.c_str(), reqW, reqH) ||
-                        DisplaySupportsMode(outGdiName.c_str(), landW, landH, /*nativeOnly=*/true))
+                    std::wstring cfgDir = ResolveMttVddConfigDir(false);
+                    bool modeSupported = DisplaySupportsMode(outGdiName.c_str(), reqW, reqH) ||
+                                         DisplaySupportsMode(outGdiName.c_str(), landW, landH, /*nativeOnly=*/true);
+                    if (!modeSupported && !alreadyActive)
+                    {
+                        // Inactive GDI outputs may report zero EnumDisplaySettingsEx modes before CCD activation;
+                        // check whether the already-loaded vdd_settings.xml contains the requested mode.
+                        modeSupported = XmlFileContainsMttMode(cfgDir, landW, landH);
+                    }
+                    if (modeSupported)
                     {
                         return true;
                     }
@@ -2544,18 +2810,12 @@ namespace osmium
                     // Custom resolution not yet present in MttVDD's loaded vdd_settings.xml -> write + clean PnP restart
                     OSM_LOG_INFO("MttVDD %ls lacks mode %dx%d; updating vdd_settings.xml and restarting driver via PnP",
                                  outGdiName.c_str(), landW, landH);
-                    std::wstring cfgDir = ResolveMttVddConfigDir(false);
                     WriteMttVddSettingsXml(cfgDir, 1, landW, landH, hz);
                     if (EnableMttVddCleanly(/*forceRestart=*/true))
                     {
-                        Sleep(300);
-                        for (int attempt = 0; attempt < 35; ++attempt)
+                        if (pollVirtualTargetAvailable(80, 25))
                         {
-                            if (ActivateVirtualDisplayPathCcd(outGdiName) && !outGdiName.empty())
-                            {
-                                return true;
-                            }
-                            Sleep(100);
+                            return true;
                         }
                     }
                     else
@@ -2573,14 +2833,9 @@ namespace osmium
                     WriteMttVddSettingsXml(cfgDir, 1, landW, landH, hz);
                     if (EnableMttVddCleanly(/*forceRestart=*/true))
                     {
-                        Sleep(300);
-                        for (int attempt = 0; attempt < 35; ++attempt)
+                        if (pollVirtualTargetAvailable(80, 25))
                         {
-                            if (ActivateVirtualDisplayPathCcd(outGdiName) && !outGdiName.empty())
-                            {
-                                return true;
-                            }
-                            Sleep(100);
+                            return true;
                         }
                     }
                 }
@@ -2588,7 +2843,8 @@ namespace osmium
             else
             {
                 // Normal on-demand hot-plug from clean PnP-disabled standby: write exact target mode XML first,
-                // then single PnP enable via OsmiumSvc (acquires PID lease) — zero double-restart!
+                // then single PnP enable via OsmiumSvc (acquires PID lease) and poll QDC_ALL_PATHS at 25ms
+                // so CommitVirtualDisplayTopologyCcd commits everything in ONE atomic SetDisplayConfig!
                 const std::string chosenGpu = SelectPreferredMttVddGpuFriendlyName();
                 OSM_LOG_INFO("Hot-plugging Root\\MttVDD on demand (%dx%d@%dHz, gpu='%s') via PnP enable",
                              landW, landH, hz, chosenGpu.c_str());
@@ -2596,19 +2852,15 @@ namespace osmium
                 WriteMttVddSettingsXml(cfgDir, 1, landW, landH, hz, chosenGpu);
                 if (EnableMttVddCleanly(/*forceRestart=*/false))
                 {
-                    Sleep(250);
-                    for (int attempt = 0; attempt < 40; ++attempt)
+                    if (pollVirtualTargetAvailable(72, 25))
                     {
-                        if (ActivateVirtualDisplayPathCcd(outGdiName) && !outGdiName.empty())
-                        {
-                            return true;
-                        }
-                        Sleep(100);
+                        return true;
                     }
                     bool afterRun = false;
                     uint32_t devSt = 0, devProb = 0;
-                    DriverSetupHelper::GetDeviceStatus(kMttVddHwId, &afterRun, &devSt, &devProb);
-                    OSM_LOG_WARN("Root\\MttVDD enabled but no CCD target appeared within 4.2s (running=%d, status=0x%08X, problem=%u, gpu='%s')",
+                    DriverSetupHelper::GetDeviceStatus(
+                        kMttVddHwId, &afterRun, &devSt, &devProb, &DriverSetupHelper::kDisplayClassGuid);
+                    OSM_LOG_WARN("Root\\MttVDD enabled but no CCD target appeared within 1.8s (running=%d, status=0x%08X, problem=%u, gpu='%s')",
                                  afterRun ? 1 : 0, devSt, devProb, chosenGpu.c_str());
                     if (afterRun && chosenGpu != "default")
                     {
@@ -2616,14 +2868,9 @@ namespace osmium
                         WriteMttVddSettingsXml(cfgDir, 1, landW, landH, hz, "default");
                         if (EnableMttVddCleanly(/*forceRestart=*/true))
                         {
-                            Sleep(300);
-                            for (int attempt = 0; attempt < 35; ++attempt)
+                            if (pollVirtualTargetAvailable(80, 25))
                             {
-                                if (ActivateVirtualDisplayPathCcd(outGdiName) && !outGdiName.empty())
-                                {
-                                    return true;
-                                }
-                                Sleep(100);
+                                return true;
                             }
                         }
                     }
@@ -2632,7 +2879,8 @@ namespace osmium
                 {
                     bool afterRun = false;
                     uint32_t devSt = 0, devProb = 0;
-                    DriverSetupHelper::GetDeviceStatus(kMttVddHwId, &afterRun, &devSt, &devProb);
+                    DriverSetupHelper::GetDeviceStatus(
+                        kMttVddHwId, &afterRun, &devSt, &devProb, &DriverSetupHelper::kDisplayClassGuid);
                     OSM_LOG_WARN("EnableMttVddCleanly failed (running=%d, status=0x%08X, problem=%u, elevated=%d, svcPipe=%d)",
                                  afterRun ? 1 : 0, devSt, devProb,
                                  DriverSetupHelper::IsProcessElevated() ? 1 : 0,
@@ -2642,6 +2890,10 @@ namespace osmium
         }
 
         // Final fallback: activate or inspect any compatible Osmium VDD output
+        if (FindVirtualDisplayTargetCcd(outGdiName) && !outGdiName.empty())
+        {
+            return true;
+        }
         if (ActivateVirtualDisplayPathCcd(outGdiName) && !outGdiName.empty())
         {
             return true;
@@ -2737,6 +2989,17 @@ namespace osmium
         bool applied = CommitVirtualDisplayTopologyCcd(plan, request.projectionMode);
         if (!applied)
         {
+            // Fallback: classic 2-step activation (activate virtual path in Extend mode first, then commit)
+            std::wstring activatedGdi;
+            if (ActivateVirtualDisplayPathCcd(activatedGdi) && !activatedGdi.empty())
+            {
+                virtGdi = activatedGdi;
+                plan = ComputeVirtualPrimaryLayout(m_OriginalPhysicalSnapshot, request, virtGdi);
+                applied = CommitVirtualDisplayTopologyCcd(plan, request.projectionMode);
+            }
+        }
+        if (!applied)
+        {
             // Legacy GDI fallback if CCD fails unexpectedly
             std::vector<DisplayMonitorSnapshot> allDesired;
             allDesired.reserve(1 + plan.physicalExtended.size());
@@ -2751,7 +3014,8 @@ namespace osmium
             return false;
         }
 
-        // Verify Windows actually promoted the virtual display to Primary when requested
+        // Verify Windows actually promoted the virtual display to Primary when requested.
+        // Check immediately first (SetDisplayConfig is synchronous), only sleeping on transient lag.
         if (request.makePrimary)
         {
             auto checkPrimary = [&]() -> bool
@@ -2767,14 +3031,24 @@ namespace osmium
                 return false;
             };
 
-            Sleep(80);
-            if (!checkPrimary())
+            bool primarySettled = checkPrimary();
+            for (int w = 0; w < 4 && !primarySettled; ++w)
+            {
+                Sleep(25);
+                primarySettled = checkPrimary();
+            }
+            if (!primarySettled)
             {
                 OSM_LOG_WARN("Virtual display %ls did not settle as primary on first pass; retrying CCD commit",
                              virtGdi.c_str());
                 CommitVirtualDisplayTopologyCcd(plan, request.projectionMode);
-                Sleep(120);
-                if (!checkPrimary())
+                primarySettled = checkPrimary();
+                for (int w = 0; w < 4 && !primarySettled; ++w)
+                {
+                    Sleep(30);
+                    primarySettled = checkPrimary();
+                }
+                if (!primarySettled)
                 {
                     auto dump = CaptureCurrentMonitors();
                     for (const auto& m : dump)

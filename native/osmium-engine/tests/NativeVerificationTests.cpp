@@ -1,11 +1,13 @@
 #include "../include/OsmiumNative.h"
 #include "../include/OsmiumProtocol.h"
 #include "../include/OsmiumKcp.h"
+#include "../src/DriverSetupHelper.h"
 #include "../src/HostSystemAgent.h"
 #include "../src/VirtualDisplayManager.h"
 #include "../../drivers/osmium_idd/OsmiumIddIoctl.h"
 
 #include <cassert>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -751,6 +753,47 @@ namespace
         Osmium_Shutdown();
         return 0;
     }
+
+    int TestVirtualDisplayFastLookupAndDriverProbe()
+    {
+        // Read-only test: NEVER mutates desktop display topology or PnP state.
+        // Verifies display-class-scoped SetupDi lookup is fast and functional.
+        const wchar_t* const hwIds[] = {
+            OSMIUM_IDD_HARDWARE_ID,
+            L"ROOT\\MttVDD",
+            L"MttVDD",
+        };
+        const auto t0 = std::chrono::steady_clock::now();
+        size_t matchedIdx = 0;
+        bool running = false;
+        const bool found = osmium::DriverSetupHelper::FindFirstInstalledDevice(
+            hwIds, 3, &osmium::DriverSetupHelper::kDisplayClassGuid, &matchedIdx, &running);
+        const bool avail = osmium::VirtualDisplayManager::IsDriverAvailable();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+
+        if (elapsedMs > 500)
+        {
+            return Fail("VirtualDisplay.FastDisplayClassProbe",
+                        "Display-class SetupDi probe unexpectedly slow: " + std::to_string(elapsedMs) + "ms");
+        }
+
+        int totalModes = 0;
+        const std::string xml = osmium::VirtualDisplayManager::BuildMttVddSettingsXmlContent(
+            1, 2400, 1080, 120, &totalModes);
+        if (xml.find("<width>2400</width>") == std::string::npos ||
+            xml.find("<height>1080</height>") == std::string::npos ||
+            totalModes <= 0 || totalModes > 60)
+        {
+            return Fail("VirtualDisplay.CompactMttXml",
+                        "Expected 2400x1080 in compact XML with <=60 modes, got totalModes=" + std::to_string(totalModes));
+        }
+
+        std::cout << "[PASS] Display-Class Fast Probe (" << elapsedMs << "ms, found=" << (found ? 1 : 0)
+                  << ", avail=" << (avail ? 1 : 0) << ") + Compact MttVDD XML (" << totalModes << " modes)"
+                  << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -764,6 +807,7 @@ int main(int argc, char** argv)
         rc |= TestDualDibCursorExtraction();
         rc |= TestSmart3DDecisionMatrixAndKcpBackoff();
         rc |= TestFiveMonitorVirtualPrimaryTopology();
+        rc |= TestVirtualDisplayFastLookupAndDriverProbe();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {

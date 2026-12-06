@@ -103,6 +103,7 @@ namespace osmium
         DXGI_COLOR_SPACE_TYPE m_OutputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
         float m_SdrWhiteScale = 1.0f;
         uint64_t m_LastWhiteQueryMs = 0;
+        uint64_t m_InitMs = 0;
         uint64_t m_LastDuplRetryMs = 0;
         uint64_t m_GdiFallbackUntilMs = 0;
         uint64_t m_LastDxgiFrameOrGdiProbeMs = 0;

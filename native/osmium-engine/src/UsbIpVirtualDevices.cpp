@@ -3078,7 +3078,9 @@ namespace osmium
         }
         if (newlyAttached)
         {
-            for (int i = 0; i < 35; ++i)
+            // Short bounded standby check (500ms max instead of 3.5s); when the user later enables
+            // client mic forwarding, SwitchDefaultCaptureToVirtualMic() guarantees unmuted full volume.
+            for (int i = 0; i < 10; ++i)
             {
                 std::wstring virtId = FindVirtualAudioEndpointId(L"Osmium Virtual Microphone", true);
                 if (!virtId.empty())
@@ -3087,7 +3089,7 @@ namespace osmium
                     OSM_LOG_INFO("Osmium Virtual Microphone attached in standby mode (endpoint ready)");
                     break;
                 }
-                Sleep(100);
+                Sleep(50);
             }
         }
         return true;

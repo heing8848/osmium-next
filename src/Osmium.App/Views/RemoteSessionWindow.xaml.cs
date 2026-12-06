@@ -878,6 +878,16 @@ public sealed partial class RemoteSessionWindow : Window
         DispatcherQueue.TryEnqueue(UpdateVideoSwapChainSize);
         SyncKeyboardHookAndCursorCapture();
 
+        // Dispatch Super Virtual Display IMMEDIATELY upon session start (before Virtual Audio
+        // and without waiting for HostStatusJson round-trip), cutting 250-1200ms of startup latency
+        // and superseding any Host-side default 1920x1080 auto-VDD before it runs!
+        if (!_launchArgs.FileTransferOnly && App.Engine.SettingsService.Settings.ClientVirtualDisplayEnabled)
+        {
+            _appliedInitialVirtualDisplaySync = true;
+            var (reqW, reqH, reqDpi, reqOrient) = ResolveDesiredVirtualDisplayParams();
+            SendVirtualDisplayRequest(enabled: true, reqW, reqH, reqDpi, reqOrient);
+        }
+
         if (_virtualSpeakerEnabled || _virtualMicEnabled)
         {
             _lastVirtualAudioToggleMs = Environment.TickCount64;

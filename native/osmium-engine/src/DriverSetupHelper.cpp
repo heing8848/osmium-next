@@ -112,14 +112,17 @@ namespace osmium
         const wchar_t* hardwareId,
         bool* outIsRunning,
         uint32_t* outStatus,
-        uint32_t* outProblem)
+        uint32_t* outProblem,
+        const GUID* classGuid)
     {
         if (outIsRunning) *outIsRunning = false;
         if (outStatus) *outStatus = 0;
         if (outProblem) *outProblem = 0;
         if (!hardwareId) return false;
 
-        HDEVINFO devInfo = SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES);
+        HDEVINFO devInfo = classGuid
+                               ? SetupDiGetClassDevsW(classGuid, nullptr, nullptr, 0)
+                               : SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES);
         if (devInfo == INVALID_HANDLE_VALUE) return false;
 
         bool found = false;
@@ -148,9 +151,67 @@ namespace osmium
         return found;
     }
 
-    bool DriverSetupHelper::IsDeviceInstalled(const wchar_t* hardwareId, bool* outIsRunning)
+    bool DriverSetupHelper::IsDeviceInstalled(const wchar_t* hardwareId, bool* outIsRunning, const GUID* classGuid)
     {
-        return GetDeviceStatus(hardwareId, outIsRunning, nullptr, nullptr);
+        return GetDeviceStatus(hardwareId, outIsRunning, nullptr, nullptr, classGuid);
+    }
+
+    bool DriverSetupHelper::FindFirstInstalledDevice(
+        const wchar_t* const* hardwareIds,
+        size_t count,
+        const GUID* classGuid,
+        size_t* outMatchedIndex,
+        bool* outIsRunning)
+    {
+        if (outMatchedIndex) *outMatchedIndex = 0;
+        if (outIsRunning) *outIsRunning = false;
+        if (!hardwareIds || count == 0) return false;
+
+        HDEVINFO devInfo = classGuid
+                               ? SetupDiGetClassDevsW(classGuid, nullptr, nullptr, 0)
+                               : SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES);
+        if (devInfo == INVALID_HANDLE_VALUE) return false;
+
+        bool foundAny = false;
+        size_t bestIndex = count;
+        bool bestRunning = false;
+
+        SP_DEVINFO_DATA devData{};
+        devData.cbSize = sizeof(devData);
+
+        for (DWORD i = 0; SetupDiEnumDeviceInfo(devInfo, i, &devData); ++i)
+        {
+            size_t matchedIdx = count;
+            for (size_t k = 0; k < count; ++k)
+            {
+                if (hardwareIds[k] && MatchesHardwareId(devInfo, devData, hardwareIds[k]))
+                {
+                    matchedIdx = k;
+                    break;
+                }
+            }
+            if (matchedIdx == count) continue;
+
+            ULONG status = 0, problem = 0;
+            const bool running = (CM_Get_DevNode_Status(&status, &problem, devData.DevInst, 0) == CR_SUCCESS) &&
+                                 ((status & DN_STARTED) != 0) && (problem == 0);
+
+            if (!foundAny || (running && !bestRunning) || (running == bestRunning && matchedIdx < bestIndex))
+            {
+                foundAny = true;
+                bestIndex = matchedIdx;
+                bestRunning = running;
+                if (bestRunning && bestIndex == 0) break;
+            }
+        }
+
+        SetupDiDestroyDeviceInfoList(devInfo);
+        if (foundAny)
+        {
+            if (outMatchedIndex) *outMatchedIndex = bestIndex;
+            if (outIsRunning) *outIsRunning = bestRunning;
+        }
+        return foundAny;
     }
 
     bool DriverSetupHelper::TrustCatalogSignerCert(const std::wstring& catPath)
@@ -377,11 +438,13 @@ namespace osmium
         return true;
     }
 
-    bool DriverSetupHelper::SetDeviceEnabled(const wchar_t* hardwareId, bool enable)
+    bool DriverSetupHelper::SetDeviceEnabled(const wchar_t* hardwareId, bool enable, const GUID* classGuid)
     {
         if (!IsProcessElevated()) return false;
 
-        HDEVINFO devInfo = SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES);
+        HDEVINFO devInfo = classGuid
+                               ? SetupDiGetClassDevsW(classGuid, nullptr, nullptr, 0)
+                               : SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES);
         if (devInfo == INVALID_HANDLE_VALUE) return false;
 
         bool touched = false;
@@ -406,21 +469,27 @@ namespace osmium
 
             if (enable)
             {
-                // Apply BOTH global (ConfigFlags) and config-specific (Hardware Profiles\Current\CSConfigFlags)
-                // enable, matching Microsoft devcon.exe. Third-party tools using `devcon disable` set
-                // CSConfigFlags=1 which persists across reboots and silently blocks DICS_FLAG_GLOBAL alone!
+                // Run global enable first. Only invoke DICS_FLAG_CONFIGSPECIFIC + CM_Reenumerate_DevNode
+                // if the devnode did not already start (e.g. third-party `devcon disable` set CSConfigFlags=1),
+                // avoiding an unnecessary second full PnP DIF_PROPERTYCHANGE round-trip (~200-500ms).
                 bool okGlobal = applyPropChange(DICS_ENABLE, DICS_FLAG_GLOBAL);
-                bool okProfile = applyPropChange(DICS_ENABLE, DICS_FLAG_CONFIGSPECIFIC);
-                if (okGlobal || okProfile) touched = true;
+                bool okProfile = false;
+                if (okGlobal) touched = true;
 
                 ULONG status = 0, problem = 0;
                 CONFIGRET cr = CM_Get_DevNode_Status(&status, &problem, devData.DevInst, 0);
                 if (cr != CR_SUCCESS || (status & DN_STARTED) == 0 || problem != 0)
                 {
+                    okProfile = applyPropChange(DICS_ENABLE, DICS_FLAG_CONFIGSPECIFIC);
+                    if (okProfile) touched = true;
+                    cr = CM_Get_DevNode_Status(&status, &problem, devData.DevInst, 0);
+                }
+                if (cr != CR_SUCCESS || (status & DN_STARTED) == 0 || problem != 0)
+                {
                     // Explicitly clear CM_PROB_DISABLED (22) / re-start stopped devnode
                     CM_Enable_DevNode(devData.DevInst, 0);
                     CM_Reenumerate_DevNode(devData.DevInst, CM_REENUMERATE_SYNCHRONOUS);
-                    for (int w = 0; w < 15; ++w)
+                    for (int w = 0; w < 45; ++w)
                     {
                         if (CM_Get_DevNode_Status(&status, &problem, devData.DevInst, 0) == CR_SUCCESS &&
                             (status & DN_STARTED) != 0 && problem == 0)
@@ -428,7 +497,7 @@ namespace osmium
                             touched = true;
                             break;
                         }
-                        Sleep(80);
+                        Sleep(25);
                     }
                 }
                 OSM_LOG_INFO("DriverSetupHelper::SetDeviceEnabled(%ls, enable=1): global=%d profile=%d status=0x%08lX problem=%lu",

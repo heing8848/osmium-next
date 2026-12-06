@@ -2319,34 +2319,38 @@ namespace osmium
 
         void EnsureVddDirectoryAcl()
         {
-            // Ensure WUDFHost (NT AUTHORITY\LOCAL SERVICE) can always read C:\ProgramData\Osmium\vdd\vdd_settings.xml
-            // and both user-mode Osmium.exe and SYSTEM agents can read/write active_topology_snapshot.json.
-            wchar_t commonAppData[MAX_PATH]{};
-            if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, commonAppData)) &&
-                commonAppData[0] != L'\0')
+            static std::once_flag s_VddAclOnce;
+            std::call_once(s_VddAclOnce, []()
             {
-                std::wstring vddDir = std::wstring(commonAppData) + L"\\Osmium\\vdd";
-                CreateDirectoryW((std::wstring(commonAppData) + L"\\Osmium").c_str(), nullptr);
-                CreateDirectoryW(vddDir.c_str(), nullptr);
-                PSECURITY_DESCRIPTOR pVddSd = nullptr;
-                if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                        L"D:(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;LS)(A;OICI;GRGWSDWD;;;AU)(A;OICI;GR;;;BU)(A;OICI;GR;;;WD)",
-                        SDDL_REVISION_1, &pVddSd, nullptr))
+                // Ensure WUDFHost (NT AUTHORITY\LOCAL SERVICE) can always read C:\ProgramData\Osmium\vdd\vdd_settings.xml
+                // and both user-mode Osmium.exe and SYSTEM agents can read/write active_topology_snapshot.json.
+                wchar_t commonAppData[MAX_PATH]{};
+                if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_COMMON_APPDATA, nullptr, 0, commonAppData)) &&
+                    commonAppData[0] != L'\0')
                 {
-                    PACL pDacl = nullptr;
-                    BOOL daclPresent = FALSE, daclDefaulted = FALSE;
-                    if (GetSecurityDescriptorDacl(pVddSd, &daclPresent, &pDacl, &daclDefaulted) &&
-                        daclPresent && pDacl)
+                    std::wstring vddDir = std::wstring(commonAppData) + L"\\Osmium\\vdd";
+                    CreateDirectoryW((std::wstring(commonAppData) + L"\\Osmium").c_str(), nullptr);
+                    CreateDirectoryW(vddDir.c_str(), nullptr);
+                    PSECURITY_DESCRIPTOR pVddSd = nullptr;
+                    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                            L"D:(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GA;;;LS)(A;OICI;GRGWSDWD;;;AU)(A;OICI;GR;;;BU)(A;OICI;GR;;;WD)",
+                            SDDL_REVISION_1, &pVddSd, nullptr))
                     {
-                        SetNamedSecurityInfoW(
-                            const_cast<LPWSTR>(vddDir.c_str()),
-                            SE_FILE_OBJECT,
-                            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                            nullptr, nullptr, pDacl, nullptr);
+                        PACL pDacl = nullptr;
+                        BOOL daclPresent = FALSE, daclDefaulted = FALSE;
+                        if (GetSecurityDescriptorDacl(pVddSd, &daclPresent, &pDacl, &daclDefaulted) &&
+                            daclPresent && pDacl)
+                        {
+                            SetNamedSecurityInfoW(
+                                const_cast<LPWSTR>(vddDir.c_str()),
+                                SE_FILE_OBJECT,
+                                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                nullptr, nullptr, pDacl, nullptr);
+                        }
+                        LocalFree(pVddSd);
                     }
-                    LocalFree(pVddSd);
                 }
-            }
+            });
         }
 
         bool TriggerSessionDisplayRestore(SessionAgentSupervisor& supervisor, DWORD sessionId)
@@ -2405,9 +2409,9 @@ namespace osmium
                 std::lock_guard<std::mutex> pnpLock(vddPnpMutex);
                 if (vddLeases.HasAnyLiveLease()) return;
                 bool running = false;
-                if (DriverSetupHelper::IsDeviceInstalled(L"Root\\MttVDD", &running) && running)
+                if (DriverSetupHelper::IsDeviceInstalled(L"Root\\MttVDD", &running, &DriverSetupHelper::kDisplayClassGuid) && running)
                 {
-                    bool disOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", false);
+                    bool disOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", false, &DriverSetupHelper::kDisplayClassGuid);
                     OSM_LOG_WARN("OsmiumSvc (%s): physically unplugged idle Root\\MttVDD (ok=%d)",
                                  reason, disOk ? 1 : 0);
                 }
@@ -2486,26 +2490,10 @@ namespace osmium
             sa.nLength = sizeof(sa);
             sa.lpSecurityDescriptor = pSd;
 
-            while (WaitForSingleObject(g_SvcStopEvent, 0) == WAIT_TIMEOUT)
+            std::atomic<int> activePipeWorkers{0};
+
+            auto handlePipeClient = [&](HANDLE pipe)
             {
-                HANDLE pipe = CreateNamedPipeW(
-                    kSysPipeName,
-                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
-                    8, 1024, 1024, 0, pSd ? &sa : nullptr);
-                if (pipe == INVALID_HANDLE_VALUE)
-                {
-                    if (WaitForSingleObject(g_SvcStopEvent, 250) == WAIT_OBJECT_0) break;
-                    continue;
-                }
-
-                if (!WaitConnectNamedPipe(pipe, g_SvcStopEvent))
-                {
-                    CloseHandle(pipe);
-                    if (WaitForSingleObject(g_SvcStopEvent, 0) == WAIT_OBJECT_0) break;
-                    continue;
-                }
-
                 DWORD clientSid = 0;
                 DWORD clientPid = 0;
                 if (!IsAuthorizedPipeClient(pipe, &clientSid, &clientPid))
@@ -2513,7 +2501,7 @@ namespace osmium
                     OSM_LOG_WARN("OsmiumSvc rejected unauthorized client on control pipe (pid=%lu)", clientPid);
                     DisconnectNamedPipe(pipe);
                     CloseHandle(pipe);
-                    continue;
+                    return;
                 }
 
                 char buf[512]{};
@@ -2551,7 +2539,9 @@ namespace osmium
                         bool wasRunning = false;
                         bool nowRunning = false;
                         uint32_t devStatus = 0, devProblem = 0;
-                        if (DriverSetupHelper::GetDeviceStatus(L"Root\\MttVDD", &wasRunning, &devStatus, &devProblem))
+                        if (DriverSetupHelper::GetDeviceStatus(
+                                L"Root\\MttVDD", &wasRunning, &devStatus, &devProblem,
+                                &DriverSetupHelper::kDisplayClassGuid))
                         {
                             if (wasRunning)
                             {
@@ -2560,8 +2550,11 @@ namespace osmium
                             }
                             else
                             {
-                                bool enOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", true);
-                                DriverSetupHelper::GetDeviceStatus(L"Root\\MttVDD", &nowRunning, &devStatus, &devProblem);
+                                bool enOk = DriverSetupHelper::SetDeviceEnabled(
+                                    L"Root\\MttVDD", true, &DriverSetupHelper::kDisplayClassGuid);
+                                DriverSetupHelper::GetDeviceStatus(
+                                    L"Root\\MttVDD", &nowRunning, &devStatus, &devProblem,
+                                    &DriverSetupHelper::kDisplayClassGuid);
                                 ok = enOk && nowRunning;
                             }
                         }
@@ -2575,9 +2568,11 @@ namespace osmium
                         if (!vddLeases.HasAnyLiveLease())
                         {
                             bool running = false;
-                            if (DriverSetupHelper::IsDeviceInstalled(L"Root\\MttVDD", &running) && running)
+                            if (DriverSetupHelper::IsDeviceInstalled(
+                                    L"Root\\MttVDD", &running, &DriverSetupHelper::kDisplayClassGuid) && running)
                             {
-                                ok = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", false);
+                                ok = DriverSetupHelper::SetDeviceEnabled(
+                                    L"Root\\MttVDD", false, &DriverSetupHelper::kDisplayClassGuid);
                             }
                             else
                             {
@@ -2599,12 +2594,25 @@ namespace osmium
 
                         // Clean PnP disable+enable of Root\MttVDD reloads vdd_settings.xml and recovers from any
                         // prior UMDF offline state WITHOUT calling MttVDD's crashing RELOAD_DRIVER pipe handler.
-                        bool disOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", false);
-                        Sleep(350);
-                        bool enOk = DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", true);
+                        bool disOk = DriverSetupHelper::SetDeviceEnabled(
+                            L"Root\\MttVDD", false, &DriverSetupHelper::kDisplayClassGuid);
+                        for (int w = 0; w < 16; ++w)
+                        {
+                            bool stillRunning = false;
+                            DriverSetupHelper::GetDeviceStatus(
+                                L"Root\\MttVDD", &stillRunning, nullptr, nullptr,
+                                &DriverSetupHelper::kDisplayClassGuid);
+                            if (!stillRunning) break;
+                            Sleep(25);
+                        }
+                        Sleep(30);
+                        bool enOk = DriverSetupHelper::SetDeviceEnabled(
+                            L"Root\\MttVDD", true, &DriverSetupHelper::kDisplayClassGuid);
                         bool nowRunning = false;
                         uint32_t devStatus = 0, devProblem = 0;
-                        DriverSetupHelper::GetDeviceStatus(L"Root\\MttVDD", &nowRunning, &devStatus, &devProblem);
+                        DriverSetupHelper::GetDeviceStatus(
+                            L"Root\\MttVDD", &nowRunning, &devStatus, &devProblem,
+                            &DriverSetupHelper::kDisplayClassGuid);
                         ok = enOk && nowRunning;
                         OSM_LOG_INFO("OsmiumSvc RESTART_VDD completed (pid=%lu, disable=%d, enable=%d, nowRunning=%d, status=0x%08X, problem=%u)",
                                      clientPid, disOk ? 1 : 0, enOk ? 1 : 0, nowRunning ? 1 : 0, devStatus, devProblem);
@@ -2693,6 +2701,43 @@ namespace osmium
 
                 DisconnectNamedPipe(pipe);
                 CloseHandle(pipe);
+            };
+
+            while (WaitForSingleObject(g_SvcStopEvent, 0) == WAIT_TIMEOUT)
+            {
+                HANDLE pipe = CreateNamedPipeW(
+                    kSysPipeName,
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+                    8, 1024, 1024, 0, pSd ? &sa : nullptr);
+                if (pipe == INVALID_HANDLE_VALUE)
+                {
+                    if (WaitForSingleObject(g_SvcStopEvent, 250) == WAIT_OBJECT_0) break;
+                    continue;
+                }
+
+                if (!WaitConnectNamedPipe(pipe, g_SvcStopEvent))
+                {
+                    CloseHandle(pipe);
+                    if (WaitForSingleObject(g_SvcStopEvent, 0) == WAIT_OBJECT_0) break;
+                    continue;
+                }
+
+                // Dispatch each pipe client concurrently so slow commands (ENSURE_INPUT_AGENT up to 2s,
+                // ENSURE_WEBCLIENT up to 5s) never head-of-line block ENABLE_VDD / RESTART_VDD!
+                activePipeWorkers.fetch_add(1, std::memory_order_acq_rel);
+                std::thread([&handlePipeClient, &activePipeWorkers, pipe]()
+                {
+                    handlePipeClient(pipe);
+                    activePipeWorkers.fetch_sub(1, std::memory_order_acq_rel);
+                }).detach();
+            }
+
+            // Wait for any in-flight pipe worker threads before destroying supervisor/vddLeases/vddPnpMutex.
+            const uint64_t drainDeadline = NowMillis() + 4000ULL;
+            while (activePipeWorkers.load(std::memory_order_acquire) > 0 && NowMillis() < drainDeadline)
+            {
+                Sleep(10);
             }
 
             if (vddWatchdogThread.joinable())
@@ -2707,9 +2752,11 @@ namespace osmium
                 // Service stopping/system shutting down: ensure Root\MttVDD is parked disabled.
                 std::lock_guard<std::mutex> pnpLock(vddPnpMutex);
                 bool running = false;
-                if (DriverSetupHelper::IsDeviceInstalled(L"Root\\MttVDD", &running) && running)
+                if (DriverSetupHelper::IsDeviceInstalled(
+                        L"Root\\MttVDD", &running, &DriverSetupHelper::kDisplayClassGuid) && running)
                 {
-                    DriverSetupHelper::SetDeviceEnabled(L"Root\\MttVDD", false);
+                    DriverSetupHelper::SetDeviceEnabled(
+                        L"Root\\MttVDD", false, &DriverSetupHelper::kDisplayClassGuid);
                 }
             }
             supervisor.StopAll();

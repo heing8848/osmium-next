@@ -1301,9 +1301,12 @@ class RemoteSessionController extends ChangeNotifier {
       // Pre-create Android SurfaceProducer in parallel with tunnel authentication
       // so zero MethodChannel latency sits between auth completion and first video frame.
       if (!req.fileTransferOnly) {
+        final preDims = (!_viewOnly && _settings.enableVirtualDisplay)
+            ? _resolveDesiredVirtualDisplayParams()
+            : null;
         preSurfaceFuture = platformBridge.createSurface(
-          width: _settings.desiredWidth,
-          height: _settings.desiredHeight,
+          width: preDims?.width ?? _settings.desiredWidth,
+          height: preDims?.height ?? _settings.desiredHeight,
         );
       }
 
@@ -1422,6 +1425,11 @@ class RemoteSessionController extends ChangeNotifier {
             audioTransport: _audioTransportHandle,
           );
         }
+
+        // Dispatch Super Virtual Display IMMEDIATELY right after startSession (before
+        // setVirtualAudio and without waiting for a throwaway physical-screen first frame),
+        // cutting 500-1500ms of latency and superseding any Host-side default 1920x1080 init.
+        _maybeAutoEnableVirtualDisplay();
 
         if (_audioMuted) {
           engine.setAudioMute(_sessionHandle, true);
@@ -2205,12 +2213,22 @@ class RemoteSessionController extends ChangeNotifier {
               if (nowMs - _lastVirtualAudioToggleMs >= 10000) {
                 _virtualSpeaker = next.virtualSpeakerActive;
               }
-              if (next.virtualDisplayActive &&
+              if (!next.virtualDisplayActive && next.hasVirtualDisplayDriver) {
+                _maybeAutoEnableVirtualDisplay();
+              } else if (next.virtualDisplayActive &&
                   !_virtualDisplayMatchedHost &&
                   !_viewOnly &&
                   _settings.virtualDisplayMatchDeviceScreen) {
                 _virtualDisplayMatchedHost = true;
-                configureVirtualDisplay(enabled: true, silentToast: true);
+                final desired = _resolveDesiredVirtualDisplayParams();
+                final needsMatch =
+                    (next.nativeWidth - desired.width).abs() > 4 ||
+                    (next.nativeHeight - desired.height).abs() > 4 ||
+                    next.virtualDisplayDpiPercent != desired.dpi ||
+                    next.virtualDisplayOrientation != desired.orientation;
+                if (needsMatch) {
+                  configureVirtualDisplay(enabled: true, silentToast: true);
+                }
               }
               final actionChanged =
                   next.lastAction != prevAction ||
@@ -2348,10 +2366,11 @@ class RemoteSessionController extends ChangeNotifier {
     switch (event) {
       case NativeSurfaceChangedEvent(:final surfaceHandleId):
         _surfaceHandleId = surfaceHandleId;
+        // OsmiumMobile_UpdateSurface already rebinds the ANativeWindow, clears queues/gate,
+        // resets the reassembler, and sends a single VideoIdrRequest. Do NOT call
+        // engine.requestIdr() again here — doing so tears down AMediaCodec a second time
+        // and trips the host's IDR cooldown (adding 350-1000ms+ stall on resolution changes).
         engine.updateSurface(_sessionHandle, surfaceHandleId);
-        if (surfaceHandleId != 0) {
-          engine.requestIdr(_sessionHandle);
-        }
         break;
       case NativePointerDeltaEvent(:final dx, :final dy):
         if (!_viewOnly) {
@@ -2460,6 +2479,17 @@ class RemoteSessionController extends ChangeNotifier {
     5 => 'Tailscale',
     _ => '',
   };
+
+  @visibleForTesting
+  void attachTestSessionHandleForTest(
+    Pointer<Void> handle, {
+    bool startPipelines = true,
+  }) {
+    _sessionHandle = handle;
+    if (startPipelines) {
+      _setupRuntimePipelines();
+    }
+  }
 
   void _maybeAutoEnableVirtualDisplay() {
     if (_virtualDisplayAutoApplied ||
@@ -2909,15 +2939,13 @@ class RemoteSessionController extends ChangeNotifier {
     _pendingVirtualDisplayRequests.clear();
   }
 
-  void configureVirtualDisplay({
-    required bool enabled,
-    int? width,
-    int? height,
-    int? dpiPercent,
-    int? orientation,
-    bool silentToast = false,
-  }) {
-    if (_viewOnly || _sessionHandle == null) return;
+  ({int width, int height, int dpi, int orientation})
+      _resolveDesiredVirtualDisplayParams({
+        int? width,
+        int? height,
+        int? dpiPercent,
+        int? orientation,
+      }) {
     final effOrient =
         (orientation ??
                 (_orientationMode == 1
@@ -2966,6 +2994,28 @@ class RemoteSessionController extends ChangeNotifier {
                     ? _hostStatus.virtualDisplayDpiPercent
                     : _settings.virtualDisplayDpiPercent))
             .clamp(100, 350);
+    return (width: effW, height: effH, dpi: effDpi, orientation: effOrient);
+  }
+
+  void configureVirtualDisplay({
+    required bool enabled,
+    int? width,
+    int? height,
+    int? dpiPercent,
+    int? orientation,
+    bool silentToast = false,
+  }) {
+    if (_viewOnly || _sessionHandle == null) return;
+    final desired = _resolveDesiredVirtualDisplayParams(
+      width: width,
+      height: height,
+      dpiPercent: dpiPercent,
+      orientation: orientation,
+    );
+    final effW = desired.width;
+    final effH = desired.height;
+    final effDpi = desired.dpi;
+    final effOrient = desired.orientation;
     if (enabled) {
       _virtualDisplayMatchedHost = true;
     }

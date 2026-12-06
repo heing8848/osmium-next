@@ -400,7 +400,15 @@ namespace
         std::mutex sysActionMutex;
         std::condition_variable sysActionCv;
         std::deque<int32_t> sysActionQueue;
+
+        // Dedicated Virtual Display worker queue so ControlVirtualDisplay executes immediately
+        // in parallel with EnsureInputAgent, USB/IP HID attach, and Virtual Audio setup (eliminating
+        // 1-16s head-of-line blocking on HostSysActionLoop).
+        std::mutex vddMutex;
+        std::condition_variable vddCv;
         std::deque<proto::ControlVirtualDisplayPayload> pendingVirtualDisplayRequests;
+        bool hostAutoVirtualDisplayPending = false;
+        proto::ControlVirtualDisplayPayload hostAutoVirtualDisplayRequest{};
 
         std::mutex hostAuxMutex;
         std::condition_variable hostAuxCv;
@@ -411,6 +419,7 @@ namespace
         std::thread auxThread;
         std::thread audioRecvThread;
         std::thread sysActionThread;
+        std::thread virtualDisplayThread;
         std::thread statusThread;
     };
 
@@ -446,12 +455,12 @@ namespace
         if (!ctx || !ctx->virtualDisplay.IsActive()) return -1;
         std::wstring gdiName = ctx->virtualDisplay.GetVirtualGdiDeviceName();
         if (gdiName.empty()) return -1;
-        const int attempts = std::max(1, (maxWaitMs / 100) + 1);
+        const int attempts = std::max(1, (maxWaitMs / 25) + 1);
         for (int i = 0; i < attempts; ++i)
         {
             const int idx = HostCapture::FindDisplayIndexByGdiName(gdiName.c_str());
             if (idx >= 0) return idx;
-            if (i + 1 < attempts) Sleep(100);
+            if (i + 1 < attempts) Sleep(25);
         }
         return -1;
     }
@@ -602,7 +611,6 @@ namespace
 
     void HostStatusLoop(HostSessionContext* ctx)
     {
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         uint64_t lastAuthPromptPollMs = 0;
         AuthPromptKind lastAuthPromptKind = AuthPromptKind::None;
@@ -770,6 +778,8 @@ namespace
 
     void ApplyVirtualDisplayRequest(HostSessionContext* ctx, const proto::ControlVirtualDisplayPayload& request)
     {
+        if (!ctx || ctx->stopFlag.load(std::memory_order_acquire)) return;
+        const uint64_t tStartMs = NowMillis();
         if (ctx->config.allowInputControl == 0)
         {
             std::lock_guard<std::mutex> lock(ctx->cfgMutex);
@@ -793,11 +803,21 @@ namespace
             std::string errCode;
             if (ctx->virtualDisplay.ApplyConfiguration(req, errCode))
             {
+                const uint64_t tApplyMs = NowMillis();
                 const int vIdx = ResolveActiveVirtualDisplayIndex(ctx, 2500);
+                const uint64_t tDxgiMs = NowMillis();
                 if (vIdx < 0)
                 {
                     OSM_LOG_WARN("ControlVirtualDisplay active on %ls but DXGI index was not yet enumerated after 2500ms",
                                  ctx->virtualDisplay.GetVirtualGdiDeviceName().c_str());
+                }
+                else
+                {
+                    OSM_LOG_INFO("ControlVirtualDisplay ready in %llu ms (apply=%llu ms, dxgi=%llu ms, idx=%d, %dx%d@%dHz)",
+                                 static_cast<unsigned long long>(tDxgiMs - tStartMs),
+                                 static_cast<unsigned long long>(tApplyMs - tStartMs),
+                                 static_cast<unsigned long long>(tDxgiMs - tApplyMs),
+                                 vIdx, req.width, req.height, req.refreshRateHz);
                 }
                 {
                     std::lock_guard<std::mutex> lock(ctx->cfgMutex);
@@ -813,6 +833,9 @@ namespace
             }
             else
             {
+                OSM_LOG_WARN("ControlVirtualDisplay failed in %llu ms (err=%s)",
+                             static_cast<unsigned long long>(NowMillis() - tStartMs),
+                             errCode.empty() ? "VIRTUAL_DISPLAY_FAILED" : errCode.c_str());
                 {
                     std::lock_guard<std::mutex> lock(ctx->cfgMutex);
                     ctx->lastActionMsg = errCode.empty() ? "VIRTUAL_DISPLAY_FAILED" : errCode;
@@ -837,6 +860,66 @@ namespace
             ctx->reconfigNeeded.store(true);
             NotifyHostStatusDirty(ctx, true, true);
         }
+    }
+
+    void HostVirtualDisplayLoop(HostSessionContext* ctx)
+    {
+        HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+        // If the host enabled HostEnableVirtualDisplay, give the client a brief 180ms grace window
+        // to deliver its device-matched ControlVirtualDisplay request so we create the exact target
+        // resolution on the very first shot (zero throwaway 1920x1080 + zero PnP RESTART_VDD!).
+        {
+            proto::ControlVirtualDisplayPayload autoReq{};
+            bool shouldRunAuto = false;
+            {
+                std::unique_lock<std::mutex> lock(ctx->vddMutex);
+                if (ctx->hostAutoVirtualDisplayPending)
+                {
+                    ctx->vddCv.wait_for(lock, std::chrono::milliseconds(180), [&]()
+                    {
+                        return ctx->stopFlag.load(std::memory_order_acquire) ||
+                               !ctx->pendingVirtualDisplayRequests.empty() ||
+                               !ctx->hostAutoVirtualDisplayPending;
+                    });
+                    if (!ctx->stopFlag.load(std::memory_order_acquire) &&
+                        ctx->hostAutoVirtualDisplayPending &&
+                        ctx->pendingVirtualDisplayRequests.empty())
+                    {
+                        ctx->hostAutoVirtualDisplayPending = false;
+                        autoReq = ctx->hostAutoVirtualDisplayRequest;
+                        shouldRunAuto = true;
+                    }
+                    else
+                    {
+                        ctx->hostAutoVirtualDisplayPending = false;
+                    }
+                }
+            }
+            if (shouldRunAuto)
+            {
+                ApplyVirtualDisplayRequest(ctx, autoReq);
+            }
+        }
+
+        while (!ctx->stopFlag.load(std::memory_order_acquire))
+        {
+            proto::ControlVirtualDisplayPayload req{};
+            {
+                std::unique_lock<std::mutex> lock(ctx->vddMutex);
+                ctx->vddCv.wait(lock, [&]()
+                {
+                    return ctx->stopFlag.load(std::memory_order_acquire) ||
+                           !ctx->pendingVirtualDisplayRequests.empty();
+                });
+                if (ctx->stopFlag.load(std::memory_order_acquire)) break;
+                req = ctx->pendingVirtualDisplayRequests.front();
+                ctx->pendingVirtualDisplayRequests.pop_front();
+            }
+            ApplyVirtualDisplayRequest(ctx, req);
+        }
+
+        if (SUCCEEDED(hrCom)) CoUninitialize();
     }
 
     void HostSysActionLoop(HostSessionContext* ctx)
@@ -889,26 +972,17 @@ namespace
             }
             int32_t action = 0;
             bool doVirtAudio = false;
-            bool doVirtualDisplay = false;
-            proto::ControlVirtualDisplayPayload virtualDisplayRequest{};
             {
                 std::unique_lock<std::mutex> lock(ctx->sysActionMutex);
                 ctx->sysActionCv.wait_for(lock, std::chrono::milliseconds(150), [&]()
                 {
                     return ctx->stopFlag.load() || !ctx->sysActionQueue.empty() ||
-                           !ctx->pendingVirtualDisplayRequests.empty() ||
                            ctx->virtualAudioPending.load(std::memory_order_acquire);
                 });
                 if (ctx->stopFlag.load()) break;
                 if (ctx->virtualAudioPending.exchange(false, std::memory_order_acq_rel))
                 {
                     doVirtAudio = true;
-                }
-                else if (!ctx->pendingVirtualDisplayRequests.empty())
-                {
-                    virtualDisplayRequest = ctx->pendingVirtualDisplayRequests.front();
-                    ctx->pendingVirtualDisplayRequests.pop_front();
-                    doVirtualDisplay = true;
                 }
                 else if (!ctx->sysActionQueue.empty())
                 {
@@ -948,12 +1022,6 @@ namespace
                     }
                 }
                 NotifyHostStatusDirty(ctx, false, true);
-                continue;
-            }
-
-            if (doVirtualDisplay)
-            {
-                ApplyVirtualDisplayRequest(ctx, virtualDisplayRequest);
                 continue;
             }
 
@@ -2878,13 +2946,14 @@ namespace
                 {
                     const auto* p = reinterpret_cast<const proto::ControlVirtualDisplayPayload*>(plain.data());
                     {
-                        std::lock_guard<std::mutex> lock(ctx->sysActionMutex);
-                        // Coalesce queued virtual display toggles/resizes so rapid user clicks never
-                        // pile up redundant 5-second CCD mode switches.
+                        std::lock_guard<std::mutex> lock(ctx->vddMutex);
+                        // Coalesce queued virtual display toggles/resizes and supersede any pending
+                        // host-side default auto-VDD so the client's exact mode wins on the first shot.
+                        ctx->hostAutoVirtualDisplayPending = false;
                         ctx->pendingVirtualDisplayRequests.clear();
                         ctx->pendingVirtualDisplayRequests.push_back(*p);
                     }
-                    ctx->sysActionCv.notify_one();
+                    ctx->vddCv.notify_one();
                 }
                 else if (type == proto::AppPacketType::ControlVideoParams && plain.size() >= sizeof(
                     proto::ControlVideoParamsPayload))
@@ -5808,38 +5877,26 @@ OSMIUM_API int32_t Osmium_StartHostSession(
 
     if (ctx->config.enableVirtualDisplay != 0 && ctx->config.allowInputControl != 0)
     {
-        VirtualDisplayConfigRequest vreq{};
-        vreq.enabled = true;
-        vreq.makePrimary = true;
-        vreq.isolateInput = true;
+        proto::ControlVirtualDisplayPayload vreq{};
+        vreq.enabled = 1;
+        vreq.makePrimary = 1;
+        vreq.isolateInput = 1;
         vreq.width = ctx->config.virtualDisplayWidth > 0
                          ? ctx->config.virtualDisplayWidth
                          : (profile.targetWidth > 0 ? profile.targetWidth : 1920);
         vreq.height = ctx->config.virtualDisplayHeight > 0
                           ? ctx->config.virtualDisplayHeight
                           : (profile.targetHeight > 0 ? profile.targetHeight : 1080);
-        vreq.refreshRateHz = profile.fps > 0 ? profile.fps : 60;
+        vreq.refreshRate = profile.fps > 0 ? profile.fps : 60;
         vreq.dpiScalePercent = ctx->config.virtualDisplayDpiPercent > 0 ? ctx->config.virtualDisplayDpiPercent : 100;
         vreq.orientation = std::clamp<int32_t>(ctx->config.virtualDisplayOrientation, 0, 3);
-
-        std::string vErr;
-        if (ctx->virtualDisplay.ApplyConfiguration(vreq, vErr))
-        {
-            const int vIdx = ResolveActiveVirtualDisplayIndex(ctx, 2500);
-            ctx->activeDisplayIndex = (vIdx >= 0) ? vIdx : 0;
-            ctx->injector.SetConfineRelativeToTargetRect(true);
-            ctx->lastActionMsg = "VIRTUAL_DISPLAY_ACTIVE";
-            ++ctx->lastActionSeq;
-        }
-        else
-        {
-            ctx->lastActionMsg = vErr.empty() ? "VIRTUAL_DISPLAY_FAILED" : vErr;
-            ++ctx->lastActionSeq;
-        }
+        ctx->hostAutoVirtualDisplayRequest = vreq;
+        ctx->hostAutoVirtualDisplayPending = true;
     }
 
     ctx->injector.SetVirtualDevices(&ctx->virtualUsb);
     ctx->audio.SetVirtualDevices(&ctx->virtualUsb);
+    ctx->virtualDisplayThread = std::thread(HostVirtualDisplayLoop, ctx);
     ctx->sysActionThread = std::thread(HostSysActionLoop, ctx);
     ctx->statusThread = std::thread(HostStatusLoop, ctx);
     ctx->auxThread = std::thread(HostAuxCallbackLoop, ctx);
@@ -5883,6 +5940,7 @@ OSMIUM_API void Osmium_StopHostSession(void* hostHandle)
     try
     {
         ctx->stopFlag.store(true, std::memory_order_release);
+        ctx->vddCv.notify_all();
         ctx->sysActionCv.notify_all();
         ctx->statusCv.notify_all();
         ctx->hostAuxCv.notify_all();
@@ -5938,6 +5996,7 @@ OSMIUM_API void Osmium_StopHostSession(void* hostHandle)
             safeJoin(ctx->audioRecvThread);
         }
         safeJoin(ctx->statusThread);
+        safeJoin(ctx->virtualDisplayThread);
         safeJoin(ctx->sysActionThread);
 
         // Now that all worker threads (including audioRecvThread and recvThread) are joined,

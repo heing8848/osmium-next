@@ -396,13 +396,24 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     {
         Shutdown();
         m_DisplayIndex = displayIndex;
+        m_InitMs = NowMillis();
         SetCaptureCursor(captureCursor);
 
-        if (InitDuplication())
+        // Immediately after a CCD/VirtualDisplay modeset, DWM may take 30-120ms to expose the new
+        // IDXGIOutputDuplication endpoint. Retry quickly before falling back to GDI so HostVideoEncoder
+        // receives a real D3D11 device for zero-copy hardware encoding on the very first attempt.
+        for (int attempt = 0; attempt < 5; ++attempt)
         {
-            OSM_LOG_INFO("HostCapture initialized DXGI Desktop Duplication on display %d (%dx%d)",
-                         m_DisplayIndex, m_Width, m_Height);
-            return true;
+            if (InitDuplication())
+            {
+                OSM_LOG_INFO("HostCapture initialized DXGI Desktop Duplication on display %d (%dx%d, attempt=%d)",
+                             m_DisplayIndex, m_Width, m_Height, attempt + 1);
+                return true;
+            }
+            if (attempt + 1 < 5)
+            {
+                Sleep(30);
+            }
         }
 
         if (!RefreshMonitorBoundsForGdi())
@@ -478,6 +489,8 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         m_LastFrameIsHdr10Pq = false;
         m_HasLastFrame = false;
         m_LastDxgiFrameOrGdiProbeMs = 0;
+        m_InitMs = 0;
+        m_LastDuplRetryMs = 0;
         m_InitialHdrTimeouts = 0;
         m_ConsecutiveDuplFailures = 0;
         m_GdiFallbackUntilMs = 0;
@@ -1967,6 +1980,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         if (CaptureSecureDesktop(outFrame)) return true;
 
         const uint64_t nowMs = NowMillis();
+        const bool inInitGrace = (m_InitMs != 0 && nowMs >= m_InitMs && (nowMs - m_InitMs) < 1800ULL);
         if (m_GdiFallbackUntilMs != 0 && nowMs < m_GdiFallbackUntilMs)
         {
             return captureGdi(true);
@@ -1974,7 +1988,8 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
 
         if (!m_Duplication)
         {
-            if (nowMs - m_LastDuplRetryMs >= 250)
+            const uint64_t retryIntervalMs = inInitGrace ? 40ULL : 250ULL;
+            if (m_LastDuplRetryMs == 0 || nowMs - m_LastDuplRetryMs >= retryIntervalMs)
             {
                 m_LastDuplRetryMs = nowMs;
                 InitDuplication();
@@ -2094,11 +2109,12 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             OSM_LOG_WARN("AcquireNextFrame failed (hr=0x%08X, count=%u); reinitializing duplication",
                          hr, m_ConsecutiveDuplFailures);
             m_LastDuplRetryMs = NowMillis();
-            if (m_ConsecutiveDuplFailures >= 3)
+            const uint32_t failThreshold = inInitGrace ? 8U : 3U;
+            if (m_ConsecutiveDuplFailures >= failThreshold)
             {
-                OSM_LOG_WARN("DXGI Desktop Duplication repeatedly failed; falling back to GDI for 5s");
+                OSM_LOG_WARN("DXGI Desktop Duplication repeatedly failed; falling back to GDI for 1.5s");
                 ReleaseD3DResources();
-                m_GdiFallbackUntilMs = m_LastDuplRetryMs + 5000;
+                m_GdiFallbackUntilMs = m_LastDuplRetryMs + 1500;
                 m_ConsecutiveDuplFailures = 0;
                 return captureGdi(true);
             }
@@ -2249,12 +2265,12 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         if (!mapSucceeded)
         {
             m_ConsecutiveDuplFailures++;
-            if (m_ConsecutiveDuplFailures >= 3)
+            if (m_ConsecutiveDuplFailures >= (inInitGrace ? 8U : 3U))
             {
-                OSM_LOG_WARN("DXGI frame readback failed %u times; falling back to GDI for 5s",
+                OSM_LOG_WARN("DXGI frame readback failed %u times; falling back to GDI for 1.5s",
                              m_ConsecutiveDuplFailures);
                 ReleaseD3DResources();
-                m_GdiFallbackUntilMs = NowMillis() + 5000;
+                m_GdiFallbackUntilMs = NowMillis() + 1500;
                 m_ConsecutiveDuplFailures = 0;
             }
             return captureGdi(true);
@@ -2270,7 +2286,13 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
     bool HostCapture::CaptureSecureDesktop(CapturedFrame& outFrame)
     {
         if (!m_SecureCapture) m_SecureCapture = std::make_unique<SecureDesktopCaptureReader>();
-        if (!m_SecureDesktopActive) RefreshMonitorBoundsForGdi();
+        // Avoid calling RefreshMonitorBoundsForGdi() (which triggers CreateDXGIFactory1 + QueryDisplayConfig)
+        // on every normal desktop frame — that hammered Win32k's display-config lock at 60-240Hz during
+        // virtual display attach/modeset. m_DesktopRect is already populated by Initialize()/InitDuplication().
+        if (m_DesktopRect.right <= m_DesktopRect.left || m_DesktopRect.bottom <= m_DesktopRect.top)
+        {
+            RefreshMonitorBoundsForGdi();
+        }
 
         uint64_t frameSeq = 0;
         bool updated = false;

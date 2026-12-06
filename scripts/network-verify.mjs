@@ -165,6 +165,8 @@ function ensureNativeVerifyBinary() {
     path.join(repoRoot, 'native', 'osmium-engine', 'tests', 'NativeVerificationTests.cpp'),
     path.join(repoRoot, 'native', 'osmium-engine', 'src', 'VirtualDisplayManager.cpp'),
     path.join(repoRoot, 'native', 'osmium-engine', 'src', 'VirtualDisplayManager.h'),
+    path.join(repoRoot, 'native', 'osmium-engine', 'src', 'DriverSetupHelper.cpp'),
+    path.join(repoRoot, 'native', 'osmium-engine', 'src', 'DriverSetupHelper.h'),
     path.join(repoRoot, 'native', 'osmium-engine', 'src', 'HostSystemAgent.h'),
     path.join(repoRoot, 'native', 'osmium-engine', 'include', 'OsmiumNative.h'),
     path.join(repoRoot, 'native', 'osmium-engine', 'include', 'OsmiumProtocol.h'),
@@ -186,7 +188,7 @@ function ensureNativeVerifyBinary() {
       `cd /d "${buildCacheDir}"`,
       `call "${VCVARS64_PATH}" >nul`,
       'if errorlevel 1 exit /b %errorlevel%',
-      `cl.exe /nologo /std:c++20 /EHsc /MT /O2 /utf-8 /I"${inc1}" /I"${inc2}" "${testCpp}" "${vddCpp}" "${drvCpp}" /Fe"${exeOut}" /link "${engineLib}" user32.lib gdi32.lib setupapi.lib newdev.lib cfgmgr32.lib advapi32.lib shell32.lib shlwapi.lib`,
+      `cl.exe /nologo /std:c++20 /EHsc /MT /O2 /utf-8 /I"${inc1}" /I"${inc2}" "${testCpp}" "${vddCpp}" "${drvCpp}" /Fe"${exeOut}" /link "${engineLib}" user32.lib gdi32.lib dxgi.lib setupapi.lib newdev.lib cfgmgr32.lib advapi32.lib shell32.lib shlwapi.lib`,
     ];
     fs.writeFileSync(batPath, batLines.join('\r\n') + '\r\n', 'utf8');
     runChecked('cmd.exe', ['/d', '/c', batPath], {
@@ -273,7 +275,80 @@ function verifyCrossPlatformSourceInvariants(mode) {
     if (!fs.existsSync(iddInf) || !fs.existsSync(iddCpp)) {
       throw new Error('Missing Osmium IDD virtual display driver sources');
     }
-    console.log('[PASS] Osmium IDD virtual display driver INF & UMDF2 IddCx sources verified');
+
+    // Virtual Display low-latency pipeline invariants (next-2.7)
+    const engineCpp = fs.readFileSync(
+      path.join(repoRoot, 'native', 'osmium-engine', 'src', 'OsmiumEngine.cpp'),
+      'utf8',
+    );
+    const vddCppSrc = fs.readFileSync(
+      path.join(repoRoot, 'native', 'osmium-engine', 'src', 'VirtualDisplayManager.cpp'),
+      'utf8',
+    );
+    const captureCpp = fs.readFileSync(
+      path.join(repoRoot, 'native', 'osmium-engine', 'src', 'HostCapture.cpp'),
+      'utf8',
+    );
+    const agentCpp = fs.readFileSync(
+      path.join(repoRoot, 'native', 'osmium-engine', 'src', 'HostSystemAgent.cpp'),
+      'utf8',
+    );
+    const winSessionCs = fs.readFileSync(
+      path.join(repoRoot, 'src', 'Osmium.App', 'Views', 'RemoteSessionWindow.xaml.cs'),
+      'utf8',
+    );
+    const mobileCtrlDart = fs.readFileSync(
+      path.join(repoRoot, 'mobile', 'lib', 'services', 'session', 'remote_session_controller.dart'),
+      'utf8',
+    );
+
+    if (!engineCpp.includes('HostVirtualDisplayLoop') || !engineCpp.includes('virtualDisplayThread')) {
+      throw new Error('OsmiumEngine.cpp must execute ControlVirtualDisplay on dedicated virtualDisplayThread');
+    }
+    if (!engineCpp.includes('hostAutoVirtualDisplayPending')) {
+      throw new Error('OsmiumEngine.cpp missing non-blocking hostAutoVirtualDisplayPending grace wait');
+    }
+    if (!vddCppSrc.includes('FindVirtualDisplayTargetCcd') || !vddCppSrc.includes('CreateDXGIFactory1')) {
+      throw new Error('VirtualDisplayManager.cpp missing single-shot FindVirtualDisplayTargetCcd or DXGI adapter matching');
+    }
+    if (!vddCppSrc.includes('DriverSetupHelper::kDisplayClassGuid')) {
+      throw new Error('VirtualDisplayManager.cpp must scope SetupDi lookups to kDisplayClassGuid');
+    }
+    if (captureCpp.includes('if (!m_SecureDesktopActive) RefreshMonitorBoundsForGdi();')) {
+      throw new Error('HostCapture::CaptureSecureDesktop must NOT call RefreshMonitorBoundsForGdi() on every normal frame');
+    }
+    if (!agentCpp.includes('activePipeWorkers') || !agentCpp.includes('s_VddAclOnce')) {
+      throw new Error('HostSystemAgent.cpp missing concurrent pipe worker dispatch or one-time VDD ACL guard');
+    }
+    const startEmbeddedSlice = winSessionCs.slice(
+      winSessionCs.indexOf('private void StartEmbeddedNativeSession()'),
+      winSessionCs.indexOf('private void ApplyHostStatusJson('),
+    );
+    const vddSendIdx = startEmbeddedSlice.indexOf('SendVirtualDisplayRequest(enabled: true');
+    const audioSendIdx = startEmbeddedSlice.indexOf('Osmium_ClientSetVirtualAudio(');
+    if (vddSendIdx < 0 || audioSendIdx < 0 || vddSendIdx > audioSendIdx) {
+      throw new Error('RemoteSessionWindow.StartEmbeddedNativeSession must dispatch ControlVirtualDisplay BEFORE VirtualAudio');
+    }
+    const mobileConnectSlice = mobileCtrlDart.slice(
+      mobileCtrlDart.indexOf('_sessionHandle = engine.startSession('),
+      mobileCtrlDart.indexOf('_setupRuntimePipelines();'),
+    );
+    const mobVddIdx = mobileConnectSlice.indexOf('_maybeAutoEnableVirtualDisplay();');
+    const mobAudioIdx = mobileConnectSlice.indexOf('engine.setVirtualAudio(');
+    if (mobVddIdx < 0 || mobAudioIdx < 0 || mobVddIdx > mobAudioIdx) {
+      throw new Error('Mobile RemoteSessionController must dispatch _maybeAutoEnableVirtualDisplay() BEFORE setVirtualAudio');
+    }
+    const surfEventSlice = mobileCtrlDart
+      .slice(
+        mobileCtrlDart.indexOf('case NativeSurfaceChangedEvent('),
+        mobileCtrlDart.indexOf('case NativePointerDeltaEvent('),
+      )
+      .replace(/\/\/.*$/gm, '');
+    if (surfEventSlice.includes('engine.requestIdr(')) {
+      throw new Error('Mobile NativeSurfaceChangedEvent must NOT call redundant engine.requestIdr() after engine.updateSurface()');
+    }
+
+    console.log('[PASS] Osmium IDD sources & Virtual Display low-latency pipeline invariants verified');
   }
 }
 
