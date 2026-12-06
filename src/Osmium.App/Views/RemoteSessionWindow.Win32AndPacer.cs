@@ -89,7 +89,7 @@ public sealed partial class RemoteSessionWindow : Window
                     continue;
                 }
 
-                int effectiveHz = _isCursorCaptured ? Math.Max(300, _targetMouseSamplingHz) : _targetMouseSamplingHz;
+                int effectiveHz = _isCursorCaptured ? Math.Max(500, _targetMouseSamplingHz) : _targetMouseSamplingHz;
                 long minTicks = Math.Max(1L, Stopwatch.Frequency / Math.Max(60, effectiveHz));
                 long now = Stopwatch.GetTimestamp();
                 long remaining = (_lastMouseSendTicks + minTicks) - now;
@@ -105,7 +105,7 @@ public sealed partial class RemoteSessionWindow : Window
 
             if (sleepMs >= 1)
             {
-                Thread.Sleep(Math.Min(sleepMs, 6));
+                Thread.Sleep(_isCursorCaptured ? 1 : Math.Min(sleepMs, 6));
             }
             else
             {
@@ -137,7 +137,7 @@ public sealed partial class RemoteSessionWindow : Window
         bool captured = _isCursorCaptured;
         ushort bf = rm.ButtonFlags;
         long now = Stopwatch.GetTimestamp();
-        int effectiveHz = captured ? Math.Max(300, _targetMouseSamplingHz) : _targetMouseSamplingHz;
+        int effectiveHz = captured ? Math.Max(500, _targetMouseSamplingHz) : _targetMouseSamplingHz;
         long minTicks = Math.Max(1L, Stopwatch.Frequency / Math.Max(60, effectiveHz));
 
         if (!captured)
@@ -262,7 +262,9 @@ public sealed partial class RemoteSessionWindow : Window
         int driftLimitY = Math.Clamp(_captureSafeHalfH / 2, 10, 20);
         if (Math.Abs(cur.X - cx) >= driftLimitX || Math.Abs(cur.Y - cy) >= driftLimitY)
         {
-            _hasPrevRawAbs = false;
+            // Do NOT clear _hasPrevRawAbs here: SetCursorPos warps the OS cursor, not hardware
+            // absolute touchpad coordinates (e.g. Surface Book Precision Touchpad). Clearing it
+            // every 10-20px discarded real 3D look deltas and made 3D camera aiming sluggish.
             SetCursorPos(cx, cy);
         }
     }

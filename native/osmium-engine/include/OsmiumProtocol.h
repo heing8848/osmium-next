@@ -461,14 +461,16 @@ namespace osmium::proto
     constexpr size_t kMaxVideoChunkPayload = 1240;
     constexpr size_t kMaxLanVideoChunkPayload = 1380;
     constexpr size_t kMaxWanVideoChunkPayload = 1152;
-    // Tailscale TUN MTU is 1280 and outer WireGuard over IPv6/5G adds 80 bytes; keeping inner
-    // video/FEC payload <= 1024 bytes ensures outer WireGuard packets stay <= 1208 bytes (zero fragmentation).
-    constexpr size_t kMaxTailscaleVideoChunkPayload = 1024;
+    // Tailscale TUN MTU is 1280 bytes; matching WAN payload (1152B) keeps inner IPv6+UDP+FEC at
+    // 1276 bytes (<= 1280B TUN MTU, zero inner fragmentation) while cutting Tailscale PPS by ~11%.
+    constexpr size_t kMaxTailscaleVideoChunkPayload = 1152;
     constexpr size_t kMaxRelayVideoChunkPayload = 16384;
     static_assert(kMaxWanVideoChunkPayload + sizeof(EncryptedFrameHeader) + sizeof(VideoChunkHeader) + 48 <= 1280,
                   "WAN video datagrams must fit the minimum IPv6 MTU");
     static_assert(kMaxWanVideoChunkPayload + sizeof(EncryptedFrameHeader) + sizeof(VideoFecHeader) + 48 <= 1280,
                   "WAN FEC parity datagrams must fit the minimum IPv6 MTU");
+    static_assert(kMaxTailscaleVideoChunkPayload + sizeof(EncryptedFrameHeader) + sizeof(VideoFecHeader) + 48 <= 1280,
+                  "Tailscale video/FEC datagrams must fit the 1280-byte WireGuard TUN MTU");
     static_assert(kMaxLanVideoChunkPayload + sizeof(EncryptedFrameHeader) + sizeof(VideoFecHeader) + 28 <= 1500,
                   "LAN FEC parity datagrams must fit a 1500-byte IPv4 MTU");
     constexpr size_t kMaxAuxDataPayload = 32768;

@@ -249,7 +249,28 @@ function verifyCrossPlatformSourceInvariants(mode) {
     if (!trayCs.includes('EndSessionCloseApp')) {
       throw new Error('TrayIconHelper missing ENDSESSION_CLOSEAPP Restart Manager protection');
     }
-    console.log('[PASS] Cross-platform Tailscale (ts4+ts6 tier-0), cellular exclusion, installer & Restart Manager invariants');
+
+    // next-2.8 transport & Tailscale smoothness invariants
+    if (!winTransport.includes('m_PendingHotSwitchStreak') || !winTransport.includes('m_LastActivePathRxMs')) {
+      throw new Error('OsmiumTransport.cpp missing peer-initiated-hot-switch hysteresis/cooldown guards');
+    }
+    if (!winTransport.includes('bool allowPacingSleep') || !androidTransport.includes('bool allowPacingSleep')) {
+      throw new Error('Transport SendKcpSegments must gate pacing sleep behind allowPacingSleep (never stall ReceiveEncrypted)');
+    }
+    if (!winTransport.includes('m_RecvWindow[4]') && !winTransport.includes('kWindowBits = 256ULL')) {
+      throw new Error('OsmiumTransport.cpp missing 256-bit reorder window');
+    }
+    if (!androidTransport.includes('kWindowBits = 256ULL')) {
+      throw new Error('MobileTransport.cpp missing 256-bit reorder window');
+    }
+    const mobDropSlice = androidTransport.slice(
+      androidTransport.indexOf('const bool droppable ='),
+      androidTransport.indexOf('std::vector<uint8_t> wireVec'),
+    );
+    if (mobDropSlice.includes('InputMouseMove')) {
+      throw new Error('MobileTransport.cpp must NOT route InputMouseMove into lowest-priority m_RelayDropSendQueue');
+    }
+    console.log('[PASS] Cross-platform Tailscale (ts4+ts6 tier-0, 256b reorder, hot-switch hysteresis, non-blocking KCP), cellular exclusion & installer invariants');
   }
 
   if (mode === 'all' || mode === 'configuration') {
@@ -348,7 +369,66 @@ function verifyCrossPlatformSourceInvariants(mode) {
       throw new Error('Mobile NativeSurfaceChangedEvent must NOT call redundant engine.requestIdr() after engine.updateSurface()');
     }
 
-    console.log('[PASS] Osmium IDD sources & Virtual Display low-latency pipeline invariants verified');
+    // next-2.8 3D Mouse, 60Hz Decode Catch-up, Virtual Audio Stability & Hybrid Laptop VDD invariants
+    const usbIpCpp = fs.readFileSync(
+      path.join(repoRoot, 'native', 'osmium-engine', 'src', 'UsbIpVirtualDevices.cpp'),
+      'utf8',
+    );
+    const pushDeltaSlice = usbIpCpp
+      .slice(
+        usbIpCpp.indexOf('void UsbIpVirtualDevices::PushMouseDelta('),
+        usbIpCpp.indexOf('void UsbIpVirtualDevices::PushMouseAbsolute('),
+      )
+      .replace(/\/\/.*$/gm, '');
+    if (pushDeltaSlice.includes('kMaxStep = 64') || pushDeltaSlice.includes('kMaxChunks')) {
+      throw new Error('UsbIpVirtualDevices::PushMouseDelta must emit 1 atomic 16-bit HID report (no 64px chunk splitter)');
+    }
+    if (!usbIpCpp.includes('uint8_t combined[sizeof(UsbipHeaderWire) + 64]')) {
+      throw new Error('UsbIpVirtualDevices sendReply must coalesce USB/IP header + HID report into one SendExact()');
+    }
+    const pacerCs = fs.readFileSync(
+      path.join(repoRoot, 'src', 'Osmium.App', 'Views', 'RemoteSessionWindow.Win32AndPacer.cs'),
+      'utf8',
+    );
+    const recenterSlice = pacerCs
+      .slice(
+        pacerCs.indexOf('private void RecenterCapturedCursorIfNeeded()'),
+        pacerCs.indexOf('private void ForwardRawButtonReleases('),
+      )
+      .replace(/\/\/.*$/gm, '');
+    if (recenterSlice.includes('_hasPrevRawAbs = false')) {
+      throw new Error('RecenterCapturedCursorIfNeeded must NOT clear _hasPrevRawAbs (drops Surface touchpad deltas)');
+    }
+    if (!pacerCs.includes('Math.Max(500, _targetMouseSamplingHz)')) {
+      throw new Error('3D captured mouse pacer must allow >= 500Hz sampling');
+    }
+    const audioSyncSlice = winSessionCs
+      .slice(
+        winSessionCs.indexOf('if (Environment.TickCount64 - _lastVirtualAudioToggleMs > 10000)'),
+        winSessionCs.indexOf('if (!_appliedInitialVirtualDisplaySync)'),
+      )
+      .replace(/\/\/.*$/gm, '');
+    if (audioSyncSlice.includes('Osmium_ClientSetVirtualAudio')) {
+      throw new Error('ApplyHostStatusJson must NOT echo Osmium_ClientSetVirtualAudio back to host (9s detach/attach storm)');
+    }
+    const clientDecCpp = fs.readFileSync(
+      path.join(repoRoot, 'native', 'osmium-engine', 'src', 'ClientVideoDecoder.cpp'),
+      'utf8',
+    );
+    if (!clientDecCpp.includes('bool skipPresent') || !engineCpp.includes('consecutiveSkippedPresents')) {
+      throw new Error('Missing decode-only catch-up (skipPresent) for 60Hz clients receiving 90-240fps streams');
+    }
+    if (!captureCpp.includes('SetGPUThreadPriority')) {
+      throw new Error('HostCapture must elevate D3D11 GPU thread priority for smooth encoding during 3D games');
+    }
+    if (!engineCpp.includes('std::clamp<int>(static_cast<int>(frameIntervalUs / 1000ULL) + 1, 4, 34)')) {
+      throw new Error('HostVideoLoop initialCaptureWaitMs clamp ceiling must be 34ms (not 16ms)');
+    }
+    if (!vddCppSrc.includes('primaryIsIntelIgpu && hasDiscreteGpu')) {
+      throw new Error('VirtualDisplayManager must return "default" on hybrid Intel iGPU + discrete GPU laptops');
+    }
+
+    console.log('[PASS] Osmium IDD sources, Virtual Display low-latency & next-2.8 3D mouse/video/audio invariants verified');
   }
 }
 

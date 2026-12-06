@@ -739,6 +739,26 @@ void main() {
       expect(wheels.every((w) => w.dx > 0), isTrue);
     });
 
+    testWidgets('3D game micro-aim drag (2.0px) immediately rotates camera without slop stickiness',
+        (tester) async {
+      final env = await _mountTouchLayer(
+        tester,
+        controlMode: ControlMode.gameRelative,
+      );
+      final g = await tester.startGesture(const Offset(300, 220));
+      await tester.pump(const Duration(milliseconds: 16));
+      await g.moveTo(const Offset(302.0, 220.0));
+      await tester.pump(const Duration(milliseconds: 16));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 40));
+
+      final moves = env.controller.log.whereType<RelMoveEvent>().toList();
+      expect(moves, isNotEmpty,
+          reason: '2.0px logical micro-aim must exceed _gameLookSlop=1.2 and emit immediate relative look');
+      expect(moves.first.dx, greaterThan(0));
+      expect(env.controller.log.whereType<ClickEvent>(), isEmpty);
+    });
+
     test('OsmiumSettings defaults directTouchDragMode=false and preserves JSON round-trip', () {
       final legacy = OsmiumSettings.fromJson({'controlMode': 0, 'nativeWindowsTouch': false});
       expect(legacy.directTouchDragMode, isFalse);

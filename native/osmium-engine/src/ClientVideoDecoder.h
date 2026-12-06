@@ -65,7 +65,8 @@ namespace osmium
             size_t len,
             const OsmiumClientStats& statsSnapshot,
             double& outDecodeMs,
-            bool forceImmediatePresent = false);
+            bool forceImmediatePresent = false,
+            bool skipPresent = false);
 
         void UpdateOverlayStats(const OsmiumClientStats& statsSnapshot);
 

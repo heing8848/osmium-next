@@ -157,7 +157,7 @@ namespace osmium
         void RefreshSessionKeyForRole();
         bool SendRawEncrypted(proto::AppPacketType pktType, const void* payload, size_t payloadLen);
         uint32_t EffectiveAuxFlushCap() const;
-        void SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments);
+        void SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments, bool allowPacingSleep = false);
         bool HandleIncomingKcpSegment(const uint8_t* segData, size_t segLen, std::vector<uint8_t>& outPlaintext);
         void StartKcp();
         void StopKcp();
@@ -186,6 +186,10 @@ namespace osmium
         uint64_t m_LastPathProbeTickMs = 0;
         uint64_t m_LastPathProbeSendMs = 0;
         uint64_t m_LastPathSwitchMs = 0;
+        uint64_t m_LastActivePathRxMs = 0;
+        SOCKET m_PendingHotSwitchSock = INVALID_SOCKET;
+        sockaddr_storage m_PendingHotSwitchPeer{};
+        uint32_t m_PendingHotSwitchStreak = 0;
         uint64_t m_LastInterfaceCheckMs = 0;
         uint32_t m_PathProbeSeq = 0;
         uint32_t m_ActiveProbeRttMs = 0;
@@ -242,7 +246,7 @@ namespace osmium
         mutable std::mutex m_StatsMutex;
         uint64_t m_FirstRecvSeq = 0;
         uint64_t m_MaxRecvSeq = 0;
-        uint64_t m_RecvWindowMask = 0;
+        uint64_t m_RecvWindow[4]{};
         uint64_t m_WinStartMs = 0;
         uint64_t m_WinRecv = 0;
         uint64_t m_WinLost = 0;

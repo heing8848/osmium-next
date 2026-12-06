@@ -1007,6 +1007,15 @@ public sealed partial class RemoteSessionWindow : Window
                             win.RecenterCapturedCursorIfNeeded();
                         }
 
+                        // During 3D cursor capture over the video area, WM_INPUT already handles all
+                        // high-rate motion; short-circuit WM_MOUSEMOVE / WM_POINTERUPDATE so WinUI
+                        // XAML isn't flooded at 500-1000Hz (which added UI-thread jitter to 3D look).
+                        if ((msg == WmMouseMove || msg == WmPointerUpdate) && !win._pointerInTopBar)
+                        {
+                            SetCursor(IntPtr.Zero);
+                            return IntPtr.Zero;
+                        }
+
                         IntPtr res = CallWindowProc(entry.PrevWndProc, hwnd, msg, wParam, lParam);
                         SetCursor(IntPtr.Zero);
                         return res;

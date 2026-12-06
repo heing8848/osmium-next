@@ -673,8 +673,31 @@ namespace osmium
         void EnqueueReport(const VirtualMouseReport& rpt)
         {
             std::lock_guard<std::mutex> lock(m_QueueMutex);
-            // If queue backs up under extreme burst, coalesce pure-movement reports rather than
-            // ever dropping a button transition.
+            // Always coalesce consecutive pure-relative movement reports (identical button state,
+            // zero wheel) directly into the queued tail report so 3D camera latency stays <= 1
+            // USB poll interval (~1 ms) with 100% angle preservation and strict button/wheel order.
+            if (!m_Reports.empty())
+            {
+                auto& back = m_Reports.back();
+                if (rpt.reportId == 1 && back.reportId == 1 &&
+                    rpt.wheel == 0 && rpt.hwheel == 0 && (rpt.dx != 0 || rpt.dy != 0) &&
+                    back.wheel == 0 && back.hwheel == 0 && back.buttons == rpt.buttons &&
+                    (back.dx != 0 || back.dy != 0))
+                {
+                    back.dx = static_cast<int16_t>(std::clamp<int32_t>(
+                        static_cast<int32_t>(back.dx) + static_cast<int32_t>(rpt.dx), -32767, 32767));
+                    back.dy = static_cast<int16_t>(std::clamp<int32_t>(
+                        static_cast<int32_t>(back.dy) + static_cast<int32_t>(rpt.dy), -32767, 32767));
+                    m_QueueCv.notify_all();
+                    return;
+                }
+                if (rpt.reportId == 2 && back.reportId == 2)
+                {
+                    back = rpt;
+                    m_QueueCv.notify_all();
+                    return;
+                }
+            }
             if (m_Reports.size() >= 192)
             {
                 auto it = m_Reports.begin();
@@ -758,6 +781,13 @@ namespace osmium
                 rep.ret_submit.error_count = Swap32(0);
 
                 std::lock_guard<std::mutex> wl(writeMutex);
+                if (payloadLen > 0 && payload && payloadLen <= 64)
+                {
+                    uint8_t combined[sizeof(UsbipHeaderWire) + 64];
+                    memcpy(combined, &rep, sizeof(rep));
+                    memcpy(combined + sizeof(rep), payload, payloadLen);
+                    return SendExact(sock, combined, sizeof(rep) + payloadLen);
+                }
                 if (!SendExact(sock, &rep, sizeof(rep))) return false;
                 if (payloadLen > 0 && payload && !SendExact(sock, payload, payloadLen)) return false;
                 return true;
@@ -1151,6 +1181,13 @@ namespace osmium
                 rep.ret_submit.error_count = Swap32(0);
 
                 std::lock_guard<std::mutex> wl(writeMutex);
+                if (payloadLen > 0 && payload && payloadLen <= 64)
+                {
+                    uint8_t combined[sizeof(UsbipHeaderWire) + 64];
+                    memcpy(combined, &rep, sizeof(rep));
+                    memcpy(combined + sizeof(rep), payload, payloadLen);
+                    return SendExact(sock, combined, sizeof(rep) + payloadLen);
+                }
                 if (!SendExact(sock, &rep, sizeof(rep))) return false;
                 if (payloadLen > 0 && payload && !SendExact(sock, payload, payloadLen)) return false;
                 return true;
@@ -2764,42 +2801,14 @@ namespace osmium
         }
         if (!dev) return;
 
-        // UU-style mouse_section_split: break huge flick deltas into smooth <=64-count HID chunks
-        // so 3D games / DirectInput engines never drop, clamp, or stutter on fast 180-degree turns.
-        constexpr int32_t kMaxStep = 64;
-        constexpr int32_t kMaxChunks = 16;
-        const uint8_t buttons = m_MouseButtons.load();
-        const int32_t clampedDx = std::clamp(dx, -32767, 32767);
-        const int32_t clampedDy = std::clamp(dy, -32767, 32767);
-        const int32_t maxAbs = std::max(std::abs(clampedDx), std::abs(clampedDy));
-        if (maxAbs <= kMaxStep)
-        {
-            VirtualMouseReport rpt{};
-            rpt.buttons = buttons;
-            rpt.dx = static_cast<int16_t>(clampedDx);
-            rpt.dy = static_cast<int16_t>(clampedDy);
-            dev->EnqueueReport(rpt);
-            return;
-        }
-
-        const int32_t chunks = std::clamp((maxAbs + kMaxStep - 1) / kMaxStep, 2, kMaxChunks);
-        int32_t prevX = 0;
-        int32_t prevY = 0;
-        for (int32_t i = 1; i <= chunks; ++i)
-        {
-            const int32_t curX = (clampedDx * i) / chunks;
-            const int32_t curY = (clampedDy * i) / chunks;
-            const int32_t stepX = curX - prevX;
-            const int32_t stepY = curY - prevY;
-            prevX = curX;
-            prevY = curY;
-            if (stepX == 0 && stepY == 0) continue;
-            VirtualMouseReport rpt{};
-            rpt.buttons = buttons;
-            rpt.dx = static_cast<int16_t>(std::clamp(stepX, -32767, 32767));
-            rpt.dy = static_cast<int16_t>(std::clamp(stepY, -32767, 32767));
-            dev->EnqueueReport(rpt);
-        }
+        // Report ID 1 declares native 16-bit signed relative X/Y (-32767..32767); emit a single
+        // atomic HID report instead of splitting into 2-16 chunks that artificially queue up behind
+        // USB/IP interrupt polling and cause 3D camera trailing lag.
+        VirtualMouseReport rpt{};
+        rpt.buttons = m_MouseButtons.load();
+        rpt.dx = static_cast<int16_t>(std::clamp(dx, -32767, 32767));
+        rpt.dy = static_cast<int16_t>(std::clamp(dy, -32767, 32767));
+        dev->EnqueueReport(rpt);
     }
 
     void UsbIpVirtualDevices::PushMouseAbsolute(uint16_t absX, uint16_t absY)

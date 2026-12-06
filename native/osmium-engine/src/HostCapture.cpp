@@ -1203,6 +1203,19 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             &m_Context);
         if (FAILED(hr)) return false;
 
+        // Elevate GPU scheduling priority so DXGI NV12 VideoProcessorBlt & NVENC aren't starved
+        // behind a 100%-GPU 3D game (previously caused 8-14ms convert+encode spikes on RTX 5090).
+        {
+            ComPtr<IDXGIDevice> dxgiDev;
+            if (SUCCEEDED(m_Device.As(&dxgiDev)) && dxgiDev)
+            {
+                if (FAILED(dxgiDev->SetGPUThreadPriority(7)))
+                {
+                    dxgiDev->SetGPUThreadPriority(5);
+                }
+            }
+        }
+
         m_DeviceName = targetDesc.DeviceName;
         m_OutputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
         ComPtr<IDXGIOutput6> output6;
@@ -2065,7 +2078,32 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             m_Duplication->ReleaseFrame();
             m_DuplicationFrameHeld = false;
         }
-        HRESULT hr = m_Duplication->AcquireNextFrame(effectiveTimeout, &frameInfo, &desktopRes);
+        const uint64_t acquireDeadlineMs = NowMillis() + static_cast<uint64_t>(effectiveTimeout);
+        HRESULT hr = S_OK;
+        for (int ptrRetry = 0; ptrRetry < 6; ++ptrRetry)
+        {
+            const uint64_t tNowMs = NowMillis();
+            const UINT remMs = (ptrRetry == 0)
+                                   ? effectiveTimeout
+                                   : static_cast<UINT>(tNowMs < acquireDeadlineMs ? (acquireDeadlineMs - tNowMs) : 0ULL);
+            frameInfo = {};
+            desktopRes.Reset();
+            hr = m_Duplication->AcquireNextFrame(remMs, &frameInfo, &desktopRes);
+            if (hr == S_OK && frameInfo.LastPresentTime.QuadPart == 0 && !captureCursor &&
+                hasUsableCache && m_ConsecutiveDuplFailures == 0 && ptrRetry < 5)
+            {
+                m_DuplicationFrameHeld = true;
+                UpdateDxgiPointer(frameInfo);
+                m_Duplication->ReleaseFrame();
+                m_DuplicationFrameHeld = false;
+                if (NowMillis() >= acquireDeadlineMs)
+                {
+                    return copyCachedFrame(false);
+                }
+                continue;
+            }
+            break;
+        }
 
         if (hr == DXGI_ERROR_WAIT_TIMEOUT)
         {

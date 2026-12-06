@@ -1,15 +1,15 @@
 {
-  "version": "next-2.7",
-  "buildNumber": 36,
+  "version": "next-2.8",
+  "buildNumber": 37,
   "releasedAt": "2026-12-06",
-  "notes": "Osmium next-2.7 超级屏幕极速启动专项优化（Windows 与 Android 双端强烈建议同步更新）：\n1. 主机独立虚拟屏工作线程，彻底消除 1~16 秒队头阻塞：\n   - 将 ControlVirtualDisplay 从 HostSysActionLoop 拆出至独立 virtualDisplayThread，不再排队等待输入代理预热、虚拟键鼠 HID 及虚拟声卡/麦克风挂载；\n   - 主机自动开启虚拟屏时支持 180ms 并发窗口优先承接客户端原生分辨率，消除 1920x1080 预建 + 二次 PnP 重启。\n2. 单次原子 SetDisplayConfig 与快速轮询，大幅压缩热插拔与切换耗时：\n   - CommitVirtualDisplayTopologyCcd 直接从 QDC_ALL_PATHS 拉起未激活虚拟屏，一步完成启用+分辨率+旋转+虚拟主屏布局，免去冗余的第一次扩展模式切屏与双次闪烁；\n   - 使用 DXGI Adapter Description 精准匹配渲染显卡（避免混合显卡笔记本 4.25 秒超时回退），移除多处固定 Sleep 并改用 25ms 快速轮询。\n3. 驱动探测与服务管道全面提速：\n   - 虚拟显示器 SetupDi 探测限定 GUID_DEVCLASS_DISPLAY 单次扫描（耗时由 ~250ms 降至 ~13ms），按需跳过冗余 CONFIGSPECIFIC 变更；\n   - OsmiumSvc 控制管道改为每连接独立并发处理，ENABLE_VDD 不再被 ENSURE_INPUT_AGENT/ENSURE_WEBCLIENT 阻塞。\n4. 修复采集层逐帧 CCD/DXGI 锁竞争与 5 秒 GDI 锁死：\n   - 修复 CaptureSecureDesktop 每帧无条件调用 RefreshMonitorBoundsForGdi() 导致 60~240Hz 抢占 Win32k 显示配置锁的问题；\n   - 切屏后 1.8 秒宽限期内采用 40ms 快速 DXGI 恢复与初始化短重试，首帧即走零拷贝硬件编码。\n5. 手机与电脑客户端连接即刻触发超级屏幕，并修复移动端二次解码重建：\n   - Android 与 Windows 客户端在 startSession 后即刻（先于虚拟音频）下发虚拟主屏请求，不再苦等物理屏首帧或状态轮询；\n   - Android 预创建 Surface 直接匹配虚拟屏尺寸，并移除 NativeSurfaceChangedEvent 后冗余的 requestIdr() 二次解码器重建与主机 IDR 冷却卡顿。",
+  "notes": "Osmium next-2.8 3D 鼠标准心低延迟与 Tailscale 视频流平顺性深度修复（Windows 与 Android 双端强烈建议同步更新）：\n1. 彻底根治 3D 视角鼠标不跟手与拖尾延迟：\n   - Host USB/IP 虚拟鼠标（1-1）移除 64px/16 分片拆分，直接发单包 16-bit 相对位移，并将连续纯移动报告实时尾合并（队列深度由 191 降至 <=1，完整保留总转角且严格保序按键/滚轮），同时合并 USB/IP 头与 HID 负载为单次发送；\n   - Windows 桌面端 3D 捕获轮询提升至 >=500Hz、修复 RecenterCapturedCursorIfNeeded 每 10-20px 清空 _hasPrevRawAbs 导致 Surface 触控板丢帧的问题，并在 3D 锁定期间拦截无用的 WM_MOUSEMOVE/WM_POINTERUPDATE 避免 XAML 线程抖动；\n   - Android 端 3D 微操起手死区由 3.0px 降至 1.2px，并把 Relay 模式下的 InputMouseMove 提升至高优先级控制队列。\n2. 彻底根治 60Hz 客户端画面堆积、每 1.9 秒掉帧卡顿与 Tailscale 画面发卡：\n   - ClientVideoDecoder 新增解码追帧（skipPresent）：60Hz 屏幕（如 Surface Book）接收 90-240fps 视频流时对队列中的过渡帧只解码保 DPB 参考链、不阻塞 DWM SwapChain::Present，彻底消除 250-650ms 画面积压与每 1.9 秒触发的 IDR 重置卡顿；\n   - Tailscale 分片提升至 1152B（内层 1276B <= 1280B TUN MTU）、零丢包低延迟下 FEC 降至 10%（总包率 -20%），普通 P 帧免同步忙等，大帧/关键帧节流上限由 16ms 压缩至 3-6ms，健康直连软启动码率由 3.5 Mbps 提至 16 Mbps，VBV 提升至 300 KB；\n   - 提升 HostCapture D3D11 GPU 线程优先级（SetGPUThreadPriority），修复指针专属帧误返旧缓存与 60fps 等待上限误夹在 16ms 的问题。\n3. 修复实机日志捕获的三大隐性卡顿元凶：\n   - 修复 OsmiumTransport peer-initiated-hot-switch 缺少滞回冷却且未保护 Tailscale IPv6，导致 38Hz 隧道乒乓震荡的问题；\n   - 修复客户端 ApplyHostStatusJson 回传 Osmium_ClientSetVirtualAudio 导致的 9 秒无限虚拟声卡/麦克风断连重挂风暴；\n   - KCP 接收线程发 ACK 不再 sleep_for 阻塞 UDP 收包，收包乱序窗口由 64-bit 扩展至 256-bit，并修复双显卡笔记本 MttVDD 误选 Intel 集显导致 14 秒超时重启的问题。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.7/Osmium-next-2.7-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.7/Osmium-next-2.7-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.8/Osmium-next-2.8-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.8/Osmium-next-2.8-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 36,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.7/Osmium-next-2.7-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.7/Osmium-next-2.7-Android.apk"
+    "versionCode": 37,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.8/Osmium-next-2.8-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.8/Osmium-next-2.8-Android.apk"
   }
 }

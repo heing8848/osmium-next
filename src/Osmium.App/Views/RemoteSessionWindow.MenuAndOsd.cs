@@ -1435,6 +1435,7 @@ public sealed partial class RemoteSessionWindow : Window
         App.Engine.SettingsService.Settings.EnableVirtualMic = _virtualMicEnabled;
         App.Engine.SettingsService.SaveSettings();
 
+        _lastVirtualAudioToggleMs = Environment.TickCount64;
         NativeMethods.Osmium_ClientSetVirtualAudio(
             _clientHandle,
             _virtualSpeakerEnabled ? 1 : 0,
@@ -1463,6 +1464,7 @@ public sealed partial class RemoteSessionWindow : Window
 
             if (_virtualMicEnabled && _clientHandle != IntPtr.Zero)
             {
+                _lastVirtualAudioToggleMs = Environment.TickCount64;
                 NativeMethods.Osmium_ClientSetVirtualAudio(
                     _clientHandle,
                     _virtualSpeakerEnabled ? 1 : 0,

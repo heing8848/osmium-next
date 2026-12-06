@@ -250,13 +250,13 @@ namespace osmium
         const int safeFps = std::max(1, fps);
         if (isWanRoute)
         {
-            // Keep WAN/Relay VBV tight enough (~65ms or 3 frames, 12 KB..137.5 KB) so narrow
-            // Tailscale DERP/WAN links can emit compact 8-15 KB keyframes at 350-600 kbps while
-            // still giving 50-110 KB crisp keyframes at normal bitrates.
+            // Keep WAN/Tailscale VBV compact at low DERP bitrates (12 KB floor at 350-600 kbps)
+            // while allowing up to 300 KB (2.4 Mbits) on fast 15-60 Mbps Tailscale/P2P links so
+            // high-motion 3D scenes don't crush QP or stutter on VBV starvation.
             const int64_t minFramesVbv = (bps * 3LL) / safeFps;
-            const int64_t windowVbv = (bps * 65LL) / 1000LL;
+            const int64_t windowVbv = (bps * 80LL) / 1000LL;
             return static_cast<int>(std::clamp<int64_t>(
-                std::max<int64_t>(minFramesVbv, windowVbv), 96000LL, 1100000LL));
+                std::max<int64_t>(minFramesVbv, windowVbv), 96000LL, 2400000LL));
         }
 
         // LAN links tolerate larger bursts, but capping at 4 Mbits (500 KB) still prevents

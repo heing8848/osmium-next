@@ -359,6 +359,8 @@ namespace osmium
             std::string primaryPhys;
             std::string anyAttachedPhys;
             std::string anyPhys;
+            bool primaryIsIntelIgpu = false;
+            bool hasDiscreteGpu = false;
 
             Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
             if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory)
@@ -377,6 +379,12 @@ namespace osmium
                     std::string utf8 = WideToUtf8(devStr);
                     if (utf8.empty()) continue;
 
+                    if ((desc.VendorId == 0x10DE || desc.VendorId == 0x1002) &&
+                        desc.DedicatedVideoMemory >= (1024ULL * 1024ULL * 1024ULL))
+                    {
+                        hasDiscreteGpu = true;
+                    }
+
                     bool hasAttached = false;
                     bool hasPrimary = false;
                     for (UINT o = 0;; ++o)
@@ -394,10 +402,22 @@ namespace osmium
                         }
                     }
 
-                    if (hasPrimary && primaryPhys.empty()) primaryPhys = utf8;
+                    if (hasPrimary && primaryPhys.empty())
+                    {
+                        primaryPhys = utf8;
+                        primaryIsIntelIgpu = (desc.VendorId == 0x8086);
+                    }
                     else if (hasAttached && anyAttachedPhys.empty()) anyAttachedPhys = utf8;
                     else if (anyPhys.empty()) anyPhys = utf8;
                 }
+            }
+
+            // On Optimus / hybrid laptops (Intel iGPU driving the laptop panel + discrete NVIDIA/AMD GPU),
+            // MttVDD fails to enumerate a CCD target when pinned by name to "Intel(R) Graphics" and falls
+            // back after ~14s to gpu="default" (which binds cleanly to the discrete GPU with zero-copy NVENC).
+            if (primaryIsIntelIgpu && hasDiscreteGpu)
+            {
+                return "default";
             }
 
             if (!primaryPhys.empty()) return primaryPhys;

@@ -2055,7 +2055,8 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
         size_t len,
         const OsmiumClientStats& statsSnapshot,
         double& outDecodeMs,
-        bool forceImmediatePresent)
+        bool forceImmediatePresent,
+        bool skipPresent)
     {
         std::lock_guard<std::mutex> lock(m_RenderMutex);
         outDecodeMs = 0.0;
@@ -2157,6 +2158,15 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
             m_LastSrcHdr = srcHdr;
 
             outDecodeMs = static_cast<double>(NowMicros() - t0) / 1000.0;
+            if (skipPresent)
+            {
+                // Decode-only catch-up: keep H.264/HEVC DPB references intact while skipping
+                // SwapChain::Present / VideoProcessorBlt on already-superseded queued frames so
+                // 60Hz displays cleanly ingest 90-240fps streams with zero queue buildup or IDR storms.
+                renderedAny = true;
+                av_frame_unref(m_Frame);
+                continue;
+            }
             ResizeSwapChainIfNeeded(srcHdr);
 
             if (m_Frame->format == AV_PIX_FMT_D3D11)
@@ -2167,7 +2177,11 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
                     const int xferErr = av_hwframe_transfer_data(m_SwFrame, m_Frame, 0);
                     if (xferErr >= 0)
                     {
-                        if (!PresentSoftwareFrame(m_SwFrame, srcHdr, statsSnapshot, forceImmediatePresent))
+                        if (PresentSoftwareFrame(m_SwFrame, srcHdr, statsSnapshot, forceImmediatePresent))
+                        {
+                            renderedAny = true;
+                        }
+                        else
                         {
                             const uint32_t swFails = m_DiagPresentSwFails.fetch_add(1, std::memory_order_relaxed) + 1;
                             if (swFails <= 5 || (swFails % 60) == 0)

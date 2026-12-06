@@ -2191,40 +2191,65 @@ namespace osmium
 
     bool OsmiumTransport::RecordReceivedSequence(uint64_t seq)
     {
+        constexpr uint64_t kWindowBits = 256ULL;
+        auto isBitSet = [&](uint64_t b) -> bool
+        {
+            return (m_RecvWindow[b / 64ULL] & (1ULL << (b % 64ULL))) != 0ULL;
+        };
+
         uint64_t newlyLost = 0;
         if (m_MaxRecvSeq == 0)
         {
             m_FirstRecvSeq = seq;
             m_MaxRecvSeq = seq;
-            m_RecvWindowMask = 1ULL;
+            m_RecvWindow[0] = 1ULL;
+            m_RecvWindow[1] = 0ULL;
+            m_RecvWindow[2] = 0ULL;
+            m_RecvWindow[3] = 0ULL;
         }
         else if (seq > m_MaxRecvSeq)
         {
-            uint64_t adv = seq - m_MaxRecvSeq;
-            if (adv >= 64)
+            const uint64_t adv = seq - m_MaxRecvSeq;
+            if (adv >= kWindowBits)
             {
-                for (uint64_t b = 0; b < 64; ++b)
+                for (uint64_t b = 0; b < kWindowBits; ++b)
                 {
-                    if ((m_RecvWindowMask & (1ULL << b)) == 0 &&
-                        m_MaxRecvSeq >= b && (m_MaxRecvSeq - b) >= m_FirstRecvSeq)
+                    if (!isBitSet(b) && m_MaxRecvSeq >= b && (m_MaxRecvSeq - b) >= m_FirstRecvSeq)
                     {
                         newlyLost++;
                     }
                 }
-                newlyLost += (adv - 64);
-                m_RecvWindowMask = 1ULL;
+                newlyLost += (adv - kWindowBits);
+                m_RecvWindow[0] = 1ULL;
+                m_RecvWindow[1] = 0ULL;
+                m_RecvWindow[2] = 0ULL;
+                m_RecvWindow[3] = 0ULL;
             }
             else
             {
-                for (uint64_t b = 64 - adv; b < 64; ++b)
+                for (uint64_t b = kWindowBits - adv; b < kWindowBits; ++b)
                 {
-                    if ((m_RecvWindowMask & (1ULL << b)) == 0 &&
-                        m_MaxRecvSeq >= b && (m_MaxRecvSeq - b) >= m_FirstRecvSeq)
+                    if (!isBitSet(b) && m_MaxRecvSeq >= b && (m_MaxRecvSeq - b) >= m_FirstRecvSeq)
                     {
                         newlyLost++;
                     }
                 }
-                m_RecvWindowMask = (m_RecvWindowMask << adv) | 1ULL;
+                const uint32_t wordShift = static_cast<uint32_t>(adv / 64ULL);
+                const uint32_t bitShift = static_cast<uint32_t>(adv % 64ULL);
+                uint64_t next[4]{};
+                for (uint32_t i = 0; i < 4U; ++i)
+                {
+                    if (i + wordShift < 4U)
+                    {
+                        next[i + wordShift] |= (m_RecvWindow[i] << bitShift);
+                    }
+                    if (bitShift > 0U && i + wordShift + 1U < 4U)
+                    {
+                        next[i + wordShift + 1U] |= (m_RecvWindow[i] >> (64U - bitShift));
+                    }
+                }
+                memcpy(m_RecvWindow, next, sizeof(m_RecvWindow));
+                m_RecvWindow[0] |= 1ULL;
             }
             m_MaxRecvSeq = seq;
             m_MaxRecvSeqAtomic.store(seq, std::memory_order_relaxed);
@@ -2232,7 +2257,7 @@ namespace osmium
         }
         else
         {
-            uint64_t diff = m_MaxRecvSeq - seq;
+            const uint64_t diff = m_MaxRecvSeq - seq;
             // Cloud Relay (WSS/TLS) and WebRTC (DTLS+SCTP) already provide transport-layer
             // replay protection, and WebRTC shares one sequence space across ordered _ctrlChannel
             // and unordered _mediaChannel: never reject delayed control/click packets when video
@@ -2244,15 +2269,16 @@ namespace osmium
                     m_SeqRejectCount.fetch_add(1, std::memory_order_relaxed);
                     return false;
                 }
-                if (diff < 64)
+                if (diff < kWindowBits)
                 {
-                    const uint64_t bit = 1ULL << diff;
-                    if ((m_RecvWindowMask & bit) != 0)
+                    const uint32_t w = static_cast<uint32_t>(diff / 64ULL);
+                    const uint64_t bit = 1ULL << (diff % 64ULL);
+                    if ((m_RecvWindow[w] & bit) != 0ULL)
                     {
                         m_SeqRejectCount.fetch_add(1, std::memory_order_relaxed);
                         return false;
                     }
-                    m_RecvWindowMask |= bit;
+                    m_RecvWindow[w] |= bit;
                 }
             }
         }
@@ -2469,7 +2495,7 @@ namespace osmium
             std::lock_guard<std::mutex> rl(m_RecvCryptoMutex);
             m_FirstRecvSeq = 0;
             m_MaxRecvSeq = 0;
-            m_RecvWindowMask = 0;
+            memset(m_RecvWindow, 0, sizeof(m_RecvWindow));
             m_WinStartMs = 0;
             m_WinRecv = 0;
             m_WinLost = 0;
@@ -2715,14 +2741,14 @@ namespace osmium
         return 16U;
     }
 
-    void OsmiumTransport::SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments)
+    void OsmiumTransport::SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments, bool allowPacingSleep)
     {
         if (segments.empty() || m_Closed.load(std::memory_order_acquire) || m_RelayMode.load(std::memory_order_acquire))
         {
             return;
         }
         const int32_t route = m_Route.load(std::memory_order_relaxed);
-        const bool paceWan = (route != static_cast<int32_t>(TransportRoute::LanIPv4));
+        const bool paceWan = allowPacingSleep && (route != static_cast<int32_t>(TransportRoute::LanIPv4));
         const int paceUs = (route == static_cast<int32_t>(TransportRoute::Tailscale)) ? 120 : 180;
         alignas(8) uint8_t pktBuf[sizeof(proto::AppPacketHeader) + 2048];
         size_t sentInBurst = 0;
@@ -2797,11 +2823,11 @@ namespace osmium
             }
             if (!ctrlSegs.empty())
             {
-                SendKcpSegments(ctrlSegs);
+                SendKcpSegments(ctrlSegs, false);
             }
             if (!auxSegs.empty())
             {
-                SendKcpSegments(auxSegs);
+                SendKcpSegments(auxSegs, true);
             }
         }
     }
@@ -3216,6 +3242,9 @@ namespace osmium
         }
 
         m_LastPathSwitchMs = NowMillis();
+        m_LastActivePathRxMs = m_LastPathSwitchMs;
+        m_PendingHotSwitchSock = INVALID_SOCKET;
+        m_PendingHotSwitchStreak = 0;
         m_PathMigrations.fetch_add(1, std::memory_order_relaxed);
         for (auto& p : m_ProbePaths)
         {
@@ -3402,20 +3431,26 @@ namespace osmium
                 continue;
             }
 
-            // When currently pinned to our dedicated Tailscale-bound socket (m_SockTs), never
-            // proactively jump off onto an unbound INADDR_ANY/[::] socket (which Clash/Mihomo TUN
-            // can hijack or Android's connected UDP socket will drop) unless a genuinely low-RTT
-            // direct LAN path is verified or the active Tailscale path went silent.
-            const bool pinnedOnTailscale =
-                (curRoute == static_cast<int32_t>(TransportRoute::Tailscale)) &&
-                (m_ActiveSock.load(std::memory_order_acquire) == m_SockTs && m_SockTs != INVALID_SOCKET);
-            if (pinnedOnTailscale)
+            // When on a healthy Tailscale tunnel (IPv4 m_SockTs OR IPv6 fd7a:115c:a1e0::/48),
+            // never proactively jump onto public WAN P2P on minor jitter (which caused ping-pong
+            // oscillation between Tailscale IPv6 and IPv4 P2P). Only switch off Tailscale if a
+            // verified fast LAN path is found, OR Tailscale is visibly stuck on high-RTT DERP
+            // (>=60ms) while a much faster direct path exists, OR active Tailscale has >=3% loss.
+            const bool activeIsTailscale = (curRoute == static_cast<int32_t>(TransportRoute::Tailscale));
+            const bool pinnedOnTsSock =
+                activeIsTailscale && (m_ActiveSock.load(std::memory_order_acquire) == m_SockTs && m_SockTs != INVALID_SOCKET);
+            if (activeIsTailscale && !activeDegraded)
             {
                 const bool verifiedFastLan =
                     (p.route == static_cast<int32_t>(TransportRoute::LanIPv4)) &&
                     (p.smoothedRttMs <= 8.0) &&
                     (curRttMs >= 20.0);
-                if (!verifiedFastLan)
+                const bool derpEscape =
+                    !pinnedOnTsSock &&
+                    (curRttMs >= 60.0) &&
+                    (p.smoothedRttMs + 25.0 <= curRttMs) &&
+                    (p.smoothedRttMs <= curRttMs * 0.65);
+                if (!verifiedFastLan && !derpEscape)
                 {
                     p.betterStreak = 0;
                     continue;
@@ -3666,7 +3701,7 @@ namespace osmium
             if (!decoded) return 0;
 
             const uint64_t rxNowMs = NowMillis();
-            const uint64_t prevAuthRxMs = m_LastAuthRxMs.exchange(rxNowMs, std::memory_order_relaxed);
+            m_LastAuthRxMs.store(rxNowMs, std::memory_order_relaxed);
             if (!wasConnected && fromLen > 0)
             {
                 const SOCKET curAct = m_ActiveSock.load(std::memory_order_acquire);
@@ -3679,19 +3714,52 @@ namespace osmium
                 {
                     if (m_EncryptionEnabled.load(std::memory_order_acquire))
                     {
-                        const bool leavingActiveTsSock =
-                            (curAct == m_SockTs && m_SockTs != INVALID_SOCKET && pktSock != m_SockTs &&
-                             prevAuthRxMs > 0 && rxNowMs >= prevAuthRxMs && (rxNowMs - prevAuthRxMs) < 2500ULL);
-                        if (!leavingActiveTsSock)
+                        if (pktSock == m_PendingHotSwitchSock && IsSameAddr(m_PendingHotSwitchPeer, from))
+                        {
+                            m_PendingHotSwitchStreak = std::min<uint32_t>(m_PendingHotSwitchStreak + 1U, 100U);
+                        }
+                        else
+                        {
+                            m_PendingHotSwitchSock = pktSock;
+                            m_PendingHotSwitchPeer = from;
+                            m_PendingHotSwitchStreak = 1U;
+                        }
+
+                        const uint64_t activeSilentMs =
+                            (m_LastActivePathRxMs > 0 && rxNowMs >= m_LastActivePathRxMs)
+                                ? (rxNowMs - m_LastActivePathRxMs)
+                                : 0ULL;
+                        const bool curIsTs = (m_Route.load(std::memory_order_relaxed) ==
+                                              static_cast<int32_t>(TransportRoute::Tailscale));
+                        const bool leavingActiveTs =
+                            curIsTs && (m_LastActivePathRxMs > 0) && (activeSilentMs < 2500ULL);
+                        const bool cooldownOk =
+                            (m_LastPathSwitchMs == 0 || rxNowMs < m_LastPathSwitchMs ||
+                             (rxNowMs - m_LastPathSwitchMs) >= 1500ULL);
+                        const bool activeGoneSilent = (m_LastActivePathRxMs > 0 && activeSilentMs >= 800ULL);
+                        // Require either active-path silence or sustained off-path streak after cooldown
+                        // so simultaneous in-flight packets across Tailscale & P2P never trigger a
+                        // 38Hz tunnel hot-switch ping-pong storm.
+                        const bool allowSwitch =
+                            activeGoneSilent ||
+                            (cooldownOk && !leavingActiveTs && m_PendingHotSwitchStreak >= 3U) ||
+                            (cooldownOk && leavingActiveTs && activeSilentMs >= 400ULL &&
+                             m_PendingHotSwitchStreak >= 6U);
+                        if (allowSwitch)
                         {
                             const int newTier = ClassifySockAddrTier(from, m_PreferTailscale);
                             SwitchActivePath(pktSock, from, fromLen, RouteFromTier(newTier), "peer-initiated-hot-switch");
                         }
                     }
                 }
-                else if (m_ProbePaths.size() <= 1 && !m_UdpConnected.load(std::memory_order_acquire))
+                else
                 {
-                    AdoptPeerAddress(pktSock, from, fromLen, m_EncryptionEnabled.load(std::memory_order_acquire));
+                    m_LastActivePathRxMs = rxNowMs;
+                    m_PendingHotSwitchStreak = 0;
+                    if (m_ProbePaths.size() <= 1 && !m_UdpConnected.load(std::memory_order_acquire))
+                    {
+                        AdoptPeerAddress(pktSock, from, fromLen, m_EncryptionEnabled.load(std::memory_order_acquire));
+                    }
                 }
             }
 

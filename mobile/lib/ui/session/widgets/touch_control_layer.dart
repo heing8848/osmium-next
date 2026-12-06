@@ -278,7 +278,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
   Timer? _gameLookLongTimer;
   final Map<int, ({Offset downPos, bool moved, bool longArmed, Timer? timer})>
   _gameAuxPointers = {};
-  static const double _gameLookSlop = 3.0;
+  static const double _gameLookSlop = 1.2;
   static const Duration _gameLongTapDuration = Duration(milliseconds: 380);
 
   bool get _isGameRelativeActive =>

@@ -1301,7 +1301,7 @@ namespace osmium::mobile
             std::lock_guard<std::mutex> rl(m_RecvCryptoMutex);
             m_FirstRecvSeq = 0;
             m_MaxRecvSeq = 0;
-            m_RecvWindowMask = 0;
+            std::memset(m_RecvWindow, 0, sizeof(m_RecvWindow));
             m_WinStartMs = 0;
             m_WinRecv = 0;
             m_WinLost = 0;
@@ -1508,54 +1508,80 @@ namespace osmium::mobile
 
     bool MobileTransport::RecordReceivedSequence(uint64_t seq)
     {
+        constexpr uint64_t kWindowBits = 256ULL;
+        auto isBitSet = [&](uint64_t b) -> bool
+        {
+            return (m_RecvWindow[b / 64ULL] & (1ULL << (b % 64ULL))) != 0ULL;
+        };
+
         uint64_t newlyLost = 0;
         if (m_MaxRecvSeq == 0)
         {
             m_FirstRecvSeq = seq;
             m_MaxRecvSeq = seq;
-            m_RecvWindowMask = 1ULL;
+            m_RecvWindow[0] = 1ULL;
+            m_RecvWindow[1] = 0ULL;
+            m_RecvWindow[2] = 0ULL;
+            m_RecvWindow[3] = 0ULL;
         }
         else if (seq > m_MaxRecvSeq)
         {
-            uint64_t adv = seq - m_MaxRecvSeq;
-            if (adv >= 64)
+            const uint64_t adv = seq - m_MaxRecvSeq;
+            if (adv >= kWindowBits)
             {
-                for (uint64_t b = 0; b < 64; ++b)
+                for (uint64_t b = 0; b < kWindowBits; ++b)
                 {
-                    if ((m_RecvWindowMask & (1ULL << b)) == 0 &&
-                        m_MaxRecvSeq >= b && (m_MaxRecvSeq - b) >= m_FirstRecvSeq)
+                    if (!isBitSet(b) && m_MaxRecvSeq >= b && (m_MaxRecvSeq - b) >= m_FirstRecvSeq)
                     {
                         newlyLost++;
                     }
                 }
-                newlyLost += (adv - 64);
-                m_RecvWindowMask = 1ULL;
+                newlyLost += (adv - kWindowBits);
+                m_RecvWindow[0] = 1ULL;
+                m_RecvWindow[1] = 0ULL;
+                m_RecvWindow[2] = 0ULL;
+                m_RecvWindow[3] = 0ULL;
             }
             else
             {
-                for (uint64_t b = 64 - adv; b < 64; ++b)
+                for (uint64_t b = kWindowBits - adv; b < kWindowBits; ++b)
                 {
-                    if ((m_RecvWindowMask & (1ULL << b)) == 0 &&
-                        m_MaxRecvSeq >= b && (m_MaxRecvSeq - b) >= m_FirstRecvSeq)
+                    if (!isBitSet(b) && m_MaxRecvSeq >= b && (m_MaxRecvSeq - b) >= m_FirstRecvSeq)
                     {
                         newlyLost++;
                     }
                 }
-                m_RecvWindowMask = (m_RecvWindowMask << adv) | 1ULL;
+                const uint32_t wordShift = static_cast<uint32_t>(adv / 64ULL);
+                const uint32_t bitShift = static_cast<uint32_t>(adv % 64ULL);
+                uint64_t next[4]{};
+                for (uint32_t i = 0; i < 4U; ++i)
+                {
+                    if (i + wordShift < 4U)
+                    {
+                        next[i + wordShift] |= (m_RecvWindow[i] << bitShift);
+                    }
+                    if (bitShift > 0U && i + wordShift + 1U < 4U)
+                    {
+                        next[i + wordShift + 1U] |= (m_RecvWindow[i] >> (64U - bitShift));
+                    }
+                }
+                std::memcpy(m_RecvWindow, next, sizeof(m_RecvWindow));
+                m_RecvWindow[0] |= 1ULL;
             }
             if (newlyLost > 0) m_LostPacketCount.fetch_add(newlyLost, std::memory_order_relaxed);
             m_MaxRecvSeq = seq;
         }
         else
         {
-            uint64_t diff = m_MaxRecvSeq - seq;
+            const uint64_t diff = m_MaxRecvSeq - seq;
             // Tolerate deep reordering up to 16384 packets across video + multi-lane file transfer.
             if (diff >= 16384) return false;
-            if (diff < 64)
+            if (diff < kWindowBits)
             {
-                uint64_t bit = 1ULL << diff;
-                if ((m_RecvWindowMask & bit) != 0) return false;
-                m_RecvWindowMask |= bit;
+                const uint32_t w = static_cast<uint32_t>(diff / 64ULL);
+                const uint64_t bit = 1ULL << (diff % 64ULL);
+                if ((m_RecvWindow[w] & bit) != 0ULL) return false;
+                m_RecvWindow[w] |= bit;
             }
         }
         m_RecvPacketCount.fetch_add(1, std::memory_order_relaxed);
@@ -1766,14 +1792,14 @@ namespace osmium::mobile
         return 16U;
     }
 
-    void MobileTransport::SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments)
+    void MobileTransport::SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments, bool allowPacingSleep)
     {
         if (segments.empty() || m_Closed.load(std::memory_order_acquire) || m_RelayMode.load(std::memory_order_acquire))
         {
             return;
         }
         const int32_t route = m_Route.load(std::memory_order_relaxed);
-        const bool paceWan = (route != static_cast<int32_t>(TransportRoute::LanIPv4));
+        const bool paceWan = allowPacingSleep && (route != static_cast<int32_t>(TransportRoute::LanIPv4));
         const int paceUs = (route == static_cast<int32_t>(TransportRoute::Tailscale)) ? 120 : 180;
         alignas(8) uint8_t pktBuf[sizeof(proto::AppPacketHeader) + 2048];
         size_t sentInBurst = 0;
@@ -1844,11 +1870,11 @@ namespace osmium::mobile
             }
             if (!ctrlSegs.empty())
             {
-                SendKcpSegments(ctrlSegs);
+                SendKcpSegments(ctrlSegs, false);
             }
             if (!auxSegs.empty())
             {
-                SendKcpSegments(auxSegs);
+                SendKcpSegments(auxSegs, true);
             }
         }
     }
@@ -2026,7 +2052,7 @@ namespace osmium::mobile
             const bool isAudio = (type == proto::AppPacketType::AudioFrame ||
                                   type == proto::AppPacketType::ClientMicAudioFrame);
             const bool droppable = (type == proto::AppPacketType::VideoChunk ||
-                                    type == proto::AppPacketType::InputMouseMove);
+                                    type == proto::AppPacketType::VideoFecChunk);
             std::vector<uint8_t> wireVec(wirePtr, wirePtr + wireLen);
             std::lock_guard<std::mutex> ql(m_RelaySendMutex);
             if (isAudio)

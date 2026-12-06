@@ -138,7 +138,7 @@ namespace osmium::mobile
         bool RecordReceivedSequence(uint64_t seq);
         bool SendRawEncrypted(proto::AppPacketType type, const void* appPayload, size_t len);
         uint32_t EffectiveAuxFlushCap() const;
-        void SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments);
+        void SendKcpSegments(const std::vector<std::vector<uint8_t>>& segments, bool allowPacingSleep = false);
         bool HandleIncomingKcpSegment(const uint8_t* segData, size_t segLen, std::vector<uint8_t>& outPlain);
         void StartKcp();
         void StopKcp();
@@ -185,7 +185,7 @@ namespace osmium::mobile
 
         uint64_t m_FirstRecvSeq = 0;
         uint64_t m_MaxRecvSeq = 0;
-        uint64_t m_RecvWindowMask = 0;
+        uint64_t m_RecvWindow[4]{};
         uint64_t m_WinStartMs = 0;
         uint64_t m_WinRecv = 0;
         uint64_t m_WinLost = 0;

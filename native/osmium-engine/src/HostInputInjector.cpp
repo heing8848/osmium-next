@@ -753,11 +753,12 @@ namespace osmium
                 return;
             }
 
-            // Fallback when USB/IP driver is unavailable: smooth chunked SendInput relative move.
+            // Fallback when USB/IP driver is unavailable: single-call SendInput relative move
+            // for normal/fast flicks (only chunk extreme >1024px synthetic jumps).
             HostSystemAgent::SyncThreadDesktopToInput(&m_LastInputDesk);
-            constexpr int32_t kMaxStep = 64;
+            constexpr int32_t kMaxStep = 1024;
             const int32_t maxAbs = std::max(std::abs(dx), std::abs(dy));
-            const int32_t chunks = (maxAbs <= kMaxStep) ? 1 : std::clamp((maxAbs + kMaxStep - 1) / kMaxStep, 2, 16);
+            const int32_t chunks = (maxAbs <= kMaxStep) ? 1 : std::clamp((maxAbs + kMaxStep - 1) / kMaxStep, 2, 8);
             int32_t prevX = 0;
             int32_t prevY = 0;
             UINT totalSent = 0;

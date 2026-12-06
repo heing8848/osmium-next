@@ -980,7 +980,10 @@ public sealed partial class RemoteSessionWindow : Window
 
             if (Environment.TickCount64 - _lastVirtualAudioToggleMs > 10000)
             {
-                bool prevMic = _virtualMicEnabled;
+                // Mirror host-reported virtual audio state into UI only — NEVER echo
+                // Osmium_ClientSetVirtualAudio back to the Host in response to HostStatusJson,
+                // otherwise delayed status packets form an infinite 9-second USB/IP 1-3/1-2
+                // detach/re-attach oscillation loop!
                 bool prevUp = _isUpdatingUi;
                 _isUpdatingUi = true;
                 try
@@ -995,14 +998,6 @@ public sealed partial class RemoteSessionWindow : Window
                     _isUpdatingUi = prevUp;
                 }
                 UpdateMicToolbarButtonVisual();
-                if (prevMic != _virtualMicEnabled && _clientHandle != IntPtr.Zero)
-                {
-                    NativeMethods.Osmium_ClientSetVirtualAudio(
-                        _clientHandle,
-                        _virtualSpeakerEnabled ? 1 : 0,
-                        _virtualMicEnabled ? 1 : 0,
-                        string.IsNullOrWhiteSpace(_selectedLocalMicId) ? null : _selectedLocalMicId);
-                }
             }
 
             if (!_appliedInitialVirtualDisplaySync)
@@ -1053,6 +1048,7 @@ public sealed partial class RemoteSessionWindow : Window
 
                     if (hadMicEnabled && _clientHandle != IntPtr.Zero)
                     {
+                        _lastVirtualAudioToggleMs = Environment.TickCount64;
                         NativeMethods.Osmium_ClientSetVirtualAudio(
                             _clientHandle, dto.VirtualSpeakerActive ? 1 : 0, 0, null);
                     }

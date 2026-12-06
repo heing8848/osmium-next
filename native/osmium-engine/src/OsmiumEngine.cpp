@@ -999,6 +999,12 @@ namespace
             {
                 const bool wantSpk = ctx->desiredVirtualSpeaker.load(std::memory_order_acquire);
                 const bool wantMic = ctx->desiredVirtualMic.load(std::memory_order_acquire);
+                const bool curSpk = ctx->virtualUsb.IsVirtualSpeakerActive();
+                const bool curMic = ctx->virtualUsb.IsVirtualMicActive();
+                if (wantSpk == curSpk && wantMic == curMic)
+                {
+                    continue;
+                }
                 bool spkOk = ctx->virtualUsb.SetVirtualSpeakerEnabled(wantSpk);
                 // Whenever virtual audio is active during a remote session, attach BOTH
                 // Osmium Virtual Speaker (1-3) and Osmium Virtual Microphone (1-2) so both
@@ -1193,10 +1199,10 @@ namespace
     // Parity share of data shards, sized from the client's measured raw packet loss (before FEC
     // repair). Moonlight/Sunshine default to a fixed 20%; scaling with loss keeps clean links cheap
     // and lossy WAN paths recoverable.
-    int ComputeFecPercent(bool isLanRoute, uint32_t lossPermille)
+    int ComputeFecPercent(bool isLanRoute, bool isCleanTailscale, uint32_t lossPermille)
     {
         const int loss = static_cast<int>(std::min<uint32_t>(lossPermille, 1000U));
-        return isLanRoute
+        return (isLanRoute || isCleanTailscale)
                    ? std::clamp(10 + (loss * 2) / 10, 10, 40)
                    : std::clamp(20 + (loss * 3) / 10, 20, 60);
     }
@@ -1296,7 +1302,11 @@ namespace
                 dispIdx = ctx->activeDisplayIndex;
                 settings = ctx->videoSettings;
                 ApplyHostMouseModeLocked(ctx);
-                capCursor = ctx->virtualMouseRequested || !ctx->hideHostCursorInHostMode;
+                const bool streamCursor = ctx->clientSupportsCursorStream.load(std::memory_order_acquire);
+                const bool secureFallback = ctx->secureDesktopVideoCursor.load(std::memory_order_acquire);
+                capCursor = streamCursor
+                                ? secureFallback
+                                : (ctx->virtualMouseRequested ? true : !ctx->hideHostCursorInHostMode);
             }
 
             if (forceInitCapture || dispIdx != ctx->capture.GetDisplayIndex())
@@ -1356,9 +1366,13 @@ namespace
             const int32_t initRoute = ctx->transport->GetTransportRoute();
             const bool isWanOrRelay = (initRoute != static_cast<int32_t>(TransportRoute::LanIPv4));
             const bool isTailscaleInit = (initRoute == static_cast<int32_t>(TransportRoute::Tailscale));
-            // Soft-start WAN/Tailscale/Relay sessions conservatively so Keyframe #1 stays compact
-            // even over high-RTT overseas DERP relays; AIMD ramps up to configuredBitrateKbps on clean links.
-            const int32_t softStartCapKbps = isTailscaleInit ? 3500 : (isWanOrRelay ? 6000 : settings.bitrateKbps);
+            const uint32_t initRttMs = ctx->transport->GetLastRttMs();
+            // Soft-start conservatively only on high-RTT/DERP links (>=100ms); healthy direct
+            // Tailscale/P2P links start at 16 Mbps instead of 3.5 Mbps so they don't spend 40s
+            // ramping up and triggering repeated NVENC IDR resets.
+            const int32_t softStartCapKbps = isTailscaleInit
+                                                 ? ((initRttMs >= 100U) ? 4000 : 16000)
+                                                 : (isWanOrRelay ? ((initRttMs >= 100U) ? 6000 : 16000) : settings.bitrateKbps);
             const int32_t initialWanKbps = (forceInitCapture && isWanOrRelay)
                                                ? std::min<int32_t>(settings.bitrateKbps, softStartCapKbps)
                                                : settings.bitrateKbps;
@@ -2121,7 +2135,7 @@ namespace
             // [PATCH] +1ms 余量：60fps 时 frameInterval 取整是 16ms，而 DWM 的 Present
             // 间隔是 16.67ms，等 16ms 会周期性错过一个 Present。多给 1ms 让等待窗口
             // 完整覆盖一个 Present 周期；有帧时 AcquireNextFrame 会立即返回，不受影响。
-            const int initialCaptureWaitMs = std::clamp<int>(static_cast<int>(frameIntervalUs / 1000ULL) + 1, 4, 16);
+            const int initialCaptureWaitMs = std::clamp<int>(static_cast<int>(frameIntervalUs / 1000ULL) + 1, 4, 34);
 
             const uint64_t captureStartUs = NowMicros();
             const bool captured = ctx->capture.CaptureNextFrame(capFrame, initialCaptureWaitMs, wantPqCapture,
@@ -2234,6 +2248,10 @@ namespace
                             const uint32_t latestRttMs = std::max<uint32_t>(
                                 static_cast<uint32_t>(ctx->transport->GetLastRttMs()),
                                 ctx->clientFeedbackRttMs.load(std::memory_order_relaxed));
+                            const uint32_t lossPermille =
+                                ctx->clientFeedbackLossPermille.load(std::memory_order_relaxed);
+                            const bool isCleanTailscale =
+                                isTailscaleRoute && congLevel == 0 && lossPermille == 0 && latestRttMs < 80U;
                             const bool severeQueueBloat =
                                 !isLanRoute && !isRelayRoute && congLevel >= 2 &&
                                 (latestRttMs >= 500U ||
@@ -2244,9 +2262,7 @@ namespace
                                                 (!severeQueueBloat || ep.isKeyFrame);
                             if (useFec)
                             {
-                                const uint32_t lossPermille =
-                                    ctx->clientFeedbackLossPermille.load(std::memory_order_relaxed);
-                                int fecPercent = ComputeFecPercent(isLanRoute, lossPermille);
+                                int fecPercent = ComputeFecPercent(isLanRoute, isCleanTailscale, lossPermille);
                                 int minParity = (!isLanRoute && (ep.isKeyFrame || lossPermille >= 15U)) ? 2 : 1;
                                 int maxParityPerBlock = 255;
                                 if (severeQueueBloat)
@@ -2263,13 +2279,12 @@ namespace
                             const size_t parityTotal = useFec ? fecPlan.parityTotal : 0;
                             const size_t totalPackets = totalChunks + parityTotal;
 
-                            // [PATCH] LAN 直连不做逐包节流。
-                            // 原来的条件对局域网也生效，于是每包插 100~110us 的等待：30Mbps 下
-                            // 一帧 ~173 包 = 17ms，被 maxSpanUs 封在 11ms，实测把 send 拖到 6.5ms，
-                            // 帧率死死卡在 45。这套 pacing 是给公网 ISP 尾队列和 Windows
-                            // NetworkThrottlingIndex 让路的，局域网既没有 ISP 队列、带宽也够，
-                            // 留着它纯粹是把等待烧进帧时间。
-                            const bool paceUdpBurst = (!isRelayRoute && !isLanRoute && totalPackets >= 2);
+                            // [PATCH] LAN 直连不做逐包节流；低延迟零丢包 Tailscale 直连对普通小 P 帧（<24包）
+                            // 同样不做逐包忙等，仅对大帧/关键帧做轻量平滑（<=3~6ms），避免 HostVideoLoop 被
+                            // 16ms 同步节流拖垮帧率；拥塞/丢包/DERP（>=80ms RTT）时自动切回严格 WAN 节流。
+                            const bool paceUdpBurst = (!isRelayRoute && !isLanRoute &&
+                                                       (isCleanTailscale ? (ep.isKeyFrame || totalPackets >= 24)
+                                                                         : (totalPackets >= 2)));
                             // On recovery keyframes up to 36 chunks (~41 KB), send a second decorrelated
                             // paced pass on direct UDP so 2-5% random WAN loss rarely drops recovery IDRs.
                             // FEC parity already covers that loss without doubling the burst.
@@ -2290,7 +2305,11 @@ namespace
                             const uint64_t paceRateKbps =
                                 static_cast<uint64_t>(std::max<int32_t>(8000, effectiveBitrateKbps * 3));
                             uint64_t perChunkUs = (static_cast<uint64_t>(maxChunkPayload) * 8000ULL) / paceRateKbps;
-                            if (!isLanRoute && !isRelayRoute)
+                            if (isCleanTailscale)
+                            {
+                                perChunkUs = std::clamp<uint64_t>(perChunkUs, 35ULL, 60ULL);
+                            }
+                            else if (!isLanRoute && !isRelayRoute)
                             {
                                 // Pacing shares the capture/encode thread, so parity packets must not
                                 // stretch the per-frame send time; FEC absorbs the occasional tail drop
@@ -2318,10 +2337,16 @@ namespace
                                                          (frameIntervalUs * 85ULL) / 100ULL, 14000ULL)
                                                      : std::min<uint64_t>(
                                                          (frameIntervalUs * 72ULL) / 100ULL, 11000ULL);
+                            if (isCleanTailscale)
+                            {
+                                maxSpanUs = ep.isKeyFrame
+                                                ? std::min<uint64_t>(maxSpanUs, 6000ULL)
+                                                : std::min<uint64_t>((frameIntervalUs * 30ULL) / 100ULL, 3000ULL);
+                            }
                             // At high FPS (e.g. 144/180/240fps), frameIntervalUs is only 4-7ms; crushing a
                             // large WAN keyframe or scene-cut frame into 4ms creates a 200-900Mbps microburst
                             // that overflows cross-region WAN/router queues and causes permanent stalls.
-                            if (!isLanRoute && !isRelayRoute && (ep.isKeyFrame || totalPackets >= 24))
+                            else if (!isLanRoute && !isRelayRoute && (ep.isKeyFrame || totalPackets >= 24))
                             {
                                 // Keep inline UDP burst pacing bounded so HostVideoLoop never drops multiple frames
                                 const uint64_t wanLargeCapUs = ep.isKeyFrame
@@ -4751,6 +4776,7 @@ namespace
         uint64_t lastWaitKeyLogMs = 0;
         uint32_t diagPrevDecoded = 0;
         bool prevGateWaiting = true;
+        int consecutiveSkippedPresents = 0;
 
         auto requestIdrBackoff = [&](uint64_t curMs, uint64_t curRttMs)
         {
@@ -4898,6 +4924,8 @@ namespace
                     stats.droppedFrames = ctx->droppedFrames.load();
                     stats.rttMs = ctx->transport->GetLastRttMs();
 
+                    const bool skipPresent =
+                        (queuedAfterPop > 0) && hasRenderedFirstFrame && (consecutiveSkippedPresents < 4);
                     bool ok = ctx->decoder.DecodeAndRenderFrame(
                         nextFrame.codecId,
                         nextFrame.isKeyFrame,
@@ -4908,13 +4936,14 @@ namespace
                         nextFrame.payload.size(),
                         stats,
                         decMs,
-                        queuedAfterPop > 0);
+                        queuedAfterPop > 0,
+                        skipPresent);
 
                     if (ok)
                     {
                         ctx->decodeOkCount.fetch_add(1, std::memory_order_relaxed);
                         ctx->lastRenderOkMs.store(NowMillis(), std::memory_order_relaxed);
-                        if (nextFrame.captureTimeUs > 0)
+                        if (!skipPresent && nextFrame.captureTimeUs > 0)
                         {
                             ctx->audioPlayer.NotifyVideoFrameRendered(nextFrame.captureTimeUs, NowMicros());
                         }
@@ -4926,7 +4955,15 @@ namespace
                         ctx->enableHdr.store((nextFrame.colorFlags & proto::kVideoFlagHdr) != 0 ? 1 : 0);
                         ctx->enableYuv444.store((nextFrame.colorFlags & proto::kVideoFlagYuv444) != 0 ? 1 : 0);
                         decodedTotal++;
-                        renderedWindow++;
+                        if (skipPresent)
+                        {
+                            ++consecutiveSkippedPresents;
+                        }
+                        else
+                        {
+                            consecutiveSkippedPresents = 0;
+                            renderedWindow++;
+                        }
                         avgDecodeMs = avgDecodeMs * 0.85 + decMs * 0.15;
 
                         if (!firedStarted)

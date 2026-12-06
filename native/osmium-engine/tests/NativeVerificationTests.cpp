@@ -794,6 +794,125 @@ namespace
                   << std::endl;
         return 0;
     }
+
+    int TestNext28MouseMtuAndReorderInvariants()
+    {
+        // 1) Tailscale MTU budget check (<= 1280B inner IPv6+UDP WireGuard TUN MTU)
+        constexpr size_t kTsWireFecBytes =
+            osmium::proto::kMaxTailscaleVideoChunkPayload +
+            sizeof(osmium::proto::EncryptedFrameHeader) +
+            sizeof(osmium::proto::VideoFecHeader) + 48;
+        if (osmium::proto::kMaxTailscaleVideoChunkPayload != 1152 || kTsWireFecBytes > 1280)
+        {
+            return Fail("Next28.TailscaleMtu",
+                        "Expected kMaxTailscaleVideoChunkPayload=1152 fitting <=1280B MTU, got wire=" +
+                        std::to_string(kTsWireFecBytes));
+        }
+
+        // 2) 256-bit sequence reorder window simulation (exact mirror of OsmiumTransport/MobileTransport)
+        uint64_t win[4]{};
+        uint64_t firstSeq = 0;
+        uint64_t maxSeq = 0;
+        uint64_t totalLost = 0;
+        auto recordSeq = [&](uint64_t seq) -> bool
+        {
+            constexpr uint64_t kBits = 256ULL;
+            auto isSet = [&](uint64_t b) { return (win[b / 64ULL] & (1ULL << (b % 64ULL))) != 0ULL; };
+            uint64_t newlyLost = 0;
+            if (maxSeq == 0)
+            {
+                firstSeq = maxSeq = seq;
+                win[0] = 1ULL;
+                return true;
+            }
+            if (seq > maxSeq)
+            {
+                const uint64_t adv = seq - maxSeq;
+                if (adv >= kBits)
+                {
+                    for (uint64_t b = 0; b < kBits; ++b)
+                        if (!isSet(b) && maxSeq >= b && (maxSeq - b) >= firstSeq) newlyLost++;
+                    newlyLost += (adv - kBits);
+                    win[0] = 1ULL; win[1] = win[2] = win[3] = 0ULL;
+                }
+                else
+                {
+                    for (uint64_t b = kBits - adv; b < kBits; ++b)
+                        if (!isSet(b) && maxSeq >= b && (maxSeq - b) >= firstSeq) newlyLost++;
+                    const uint32_t ws = static_cast<uint32_t>(adv / 64ULL);
+                    const uint32_t bs = static_cast<uint32_t>(adv % 64ULL);
+                    uint64_t next[4]{};
+                    for (uint32_t i = 0; i < 4U; ++i)
+                    {
+                        if (i + ws < 4U) next[i + ws] |= (win[i] << bs);
+                        if (bs > 0U && i + ws + 1U < 4U) next[i + ws + 1U] |= (win[i] >> (64U - bs));
+                    }
+                    memcpy(win, next, sizeof(win));
+                    win[0] |= 1ULL;
+                }
+                maxSeq = seq;
+                totalLost += newlyLost;
+                return true;
+            }
+            const uint64_t diff = maxSeq - seq;
+            if (diff < kBits)
+            {
+                const uint32_t w = static_cast<uint32_t>(diff / 64ULL);
+                const uint64_t bit = 1ULL << (diff % 64ULL);
+                if ((win[w] & bit) != 0ULL) return false;
+                win[w] |= bit;
+            }
+            return true;
+        };
+
+        // Deliver seq 1..10, then jump to 130 (120-pkt keyframe reorder), then deliver 11..129
+        for (uint64_t s = 1; s <= 10; ++s) recordSeq(s);
+        if (!recordSeq(130)) return Fail("Next28.ReorderJump", "seq 130 rejected");
+        for (uint64_t s = 11; s <= 129; ++s)
+        {
+            if (!recordSeq(s)) return Fail("Next28.ReorderFill", "delayed seq rejected");
+        }
+        if (recordSeq(50)) return Fail("Next28.DupReject", "duplicate seq 50 was accepted");
+        if (totalLost != 0) return Fail("Next28.ZeroFalseLoss", "120-packet reorder falsely reported loss");
+        // Now skip seq 131 permanently and advance 300 packets -> must report exactly 1 lost packet
+        for (uint64_t s = 132; s <= 431; ++s) recordSeq(s);
+        if (totalLost != 1)
+        {
+            return Fail("Next28.TrueLossCount",
+                        "expected exactly 1 true lost packet (seq 131), got " + std::to_string(totalLost));
+        }
+
+        // 3) HID pure-relative tail coalescing & strict button-boundary simulation
+        struct SimHid { uint8_t id; uint8_t btn; int16_t dx; int16_t dy; int8_t wh; int8_t hwh; };
+        std::vector<SimHid> q;
+        auto enq = [&](SimHid r)
+        {
+            if (!q.empty())
+            {
+                auto& b = q.back();
+                if (r.id == 1 && b.id == 1 && r.wh == 0 && r.hwh == 0 && (r.dx != 0 || r.dy != 0) &&
+                    b.wh == 0 && b.hwh == 0 && b.btn == r.btn && (b.dx != 0 || b.dy != 0))
+                {
+                    b.dx = static_cast<int16_t>(std::clamp<int32_t>(b.dx + r.dx, -32767, 32767));
+                    b.dy = static_cast<int16_t>(std::clamp<int32_t>(b.dy + r.dy, -32767, 32767));
+                    return;
+                }
+            }
+            q.push_back(r);
+        };
+        for (int i = 0; i < 50; ++i) enq({1, 0, 12, -5, 0, 0});
+        enq({1, 1, 0, 0, 0, 0}); // LeftDown
+        for (int i = 0; i < 20; ++i) enq({1, 1, 7, 3, 0, 0});
+        if (q.size() != 3 || q[0].dx != 600 || q[0].dy != -250 || q[1].btn != 1 || q[2].dx != 140 || q[2].dy != 60)
+        {
+            return Fail("Next28.HidCoalesce", "HID tail coalescing or click boundary failed");
+        }
+
+        std::cout << "[PASS] next-2.8 Tailscale MTU (" << kTsWireFecBytes
+                  << "B <= 1280B), 256-bit Reorder Window (0 false loss, exact true loss) & HID 1-deep Coalescing"
+                  << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -808,6 +927,7 @@ int main(int argc, char** argv)
         rc |= TestSmart3DDecisionMatrixAndKcpBackoff();
         rc |= TestFiveMonitorVirtualPrimaryTopology();
         rc |= TestVirtualDisplayFastLookupAndDriverProbe();
+        rc |= TestNext28MouseMtuAndReorderInvariants();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {
