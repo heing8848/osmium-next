@@ -13,14 +13,14 @@
   <p>
     <strong>4K 240FPS Ultra-Low-Latency Remote Desktop · Native Tailscale Direct Connect · 3D Gaming HID · High-Speed File Transfer · Cross-Device Info &amp; Message Hub</strong><br />
     <strong>开源超低延迟远程桌面 · Tailscale 原生直连 · 3D 游戏硬件键鼠 · 高速文件传输 · 跨设备信息传递助手（通知镜像 / 剪贴板 / AI Agent 控制台）</strong><br />
-    <sub>An enhanced open-source evolution based on <a href="https://github.com/OsmiumRemote/Osmium"><strong>Osmium (OsmiumRemote/Osmium)</strong></a> · Free, MIT-Licensed, Self-Hostable Alternative to Parsec, RustDesk, Moonlight/Sunshine, ToDesk &amp; UU Remote</sub>
+    <sub>An enhanced open-source evolution based on <a href="https://github.com/OsmiumRemote/Osmium"><strong>Osmium (OsmiumRemote/Osmium)</strong></a> · Free, MIT-Licensed Alternative to <strong>UU Remote (UU远程) · ToDesk · Sunlogin (向日葵) · Parsec · Moonlight / Sunshine · RustDesk · AnyDesk · TeamViewer</strong></sub>
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.8-2563EB?style=for-the-badge" alt="Latest Version next-2.8" /></a>
+    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.12-2563EB?style=for-the-badge" alt="Latest Version next-2.12" /></a>
     <a href="https://github.com/heing8848/osmium-next/releases"><img src="https://img.shields.io/github/downloads/heing8848/osmium-next/total?style=for-the-badge&color=0891B2&label=Downloads" alt="GitHub Downloads" /></a>
     <img src="https://img.shields.io/badge/Protocol-1.3.0.0-0EA5E9?style=for-the-badge" alt="Protocol 1.3.0.0" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64%20%7C%20Android%208%2B-10B981?style=for-the-badge" alt="Windows and Android" />
+    <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20(ARM%2BIntel)%20%7C%20iOS%2FiPad%20%7C%20Android%20%7C%20HarmonyOS%20NEXT-10B981?style=for-the-badge" alt="Windows, macOS ARM64 & Intel, iOS/iPadOS, Android, HarmonyOS NEXT" />
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-6366F1?style=for-the-badge" alt="MIT License" /></a>
   </p>
 
@@ -38,7 +38,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases">Download Windows &amp; Android</a> ·
+    <a href="#multi-platform-downloads">Downloads (All Platforms)</a> ·
     <a href="#why-osmium-next">Why Osmium Next</a> ·
     <a href="#tailscale-direct-connect-guide">Tailscale Setup</a> ·
     <a href="#comparison">Comparison</a> ·
@@ -48,17 +48,32 @@
 
 ---
 
-## Why Osmium Next?
+## Multi-Platform Downloads
 
-Most remote desktop tools force an ugly trade-off: gaming streamers (Moonlight/Parsec) lack fast file transfer, mobile productivity, and cross-device messaging; office tools (RustDesk/ToDesk/AnyDesk) lag in 3D games, choke on Tailscale/VPN MTU, or lock high FPS and virtual displays behind paywalls.
+| Platform | Architecture / Form Factor | Package | Native Engine & Notes |
+|---|---|---|---|
+| **Windows 10 / 11** | `x64` (Host + Client) | `Osmium-next-*-Windows-Setup.exe` | Full Host + Client, 1000Hz USB/IP HID, Super Virtual Display, `OsmiumSvc`, Second-Display Mode |
+| **Android 8+ / HarmonyOS 4.x** | `arm64-v8a` (Client + Host) | `Osmium-next-*-Android.apk` | MediaCodec + AAudio + Android Host Mode + Notification Mirror |
+| **macOS (Apple Silicon)** | `arm64` (M1 / M2 / M3 / M4) | `Osmium-next-*-macOS-arm64.dmg` | Hardware **VideoToolbox** H.264/HEVC Metal Zero-Copy + CoreAudio Opus + Native Mouse/Trackpad/Keyboard |
+| **macOS (Intel)** | `x86_64` | `Osmium-next-*-macOS-x86_64.dmg` | Hardware **VideoToolbox** + CoreAudio Opus + Native Desktop Input |
+| **iPhone & iPad (iOS / iPadOS 15+)** | `arm64` (`UIDeviceFamily 1,2`) | `Osmium-next-*-iOS-iPadOS.ipa` | Hardware **VideoToolbox** Metal Zero-Copy + Touch / Magic Keyboard / Mouse (sideload via AltStore, SideStore, TrollStore, or Sideloadly) |
+| **HarmonyOS NEXT (鸿蒙 5 / 6)** | `arm64-v8a` + `x86_64` (`phone`, `tablet`, `2in1` PC) | `Osmium-next-*-HarmonyOS-NEXT-unsigned.hap` | Native ArkTS + C++20 NAPI + **OH_VideoDecoder** + **OHAudio** (sign with DevEco Studio / Huawei cert to install on HarmonyOS NEXT phones, tablets & HarmonyOS PC) |
 
-**Osmium Next** combines **gaming-grade 4K 240FPS streaming**, **native Tailscale/Mesh zero-config direct tunneling**, **BBR+RACK high-speed file transfer**, **1-second Super Virtual Display**, and an **Always-On Cross-Device Information & Message Relay Assistant (信息传递助手)** into one free, MIT-licensed suite for **Windows 10/11 (x64)** and **Android 8+ (arm64)**.
-
-> **中文一句话介绍**：如果你正在寻找一款**支持 Tailscale 原生直连、能流畅玩 3D 游戏（无鼠标漂移/拖尾）、支持满速文件传输、自带跨设备通知/剪贴板/AI 信息传递助手、秒开超级虚拟屏且完全免费开源**的远程连接工具（Windows + Android 双向互控），**Osmium Next** 就是为你打造的。
+> **macOS first-launch tip**: Because GitHub DMG builds are ad-hoc signed without a paid Apple notarization fee, if macOS Gatekeeper warns on first open, run `xattr -dr com.apple.quarantine /Applications/Osmium.app` or right-click → **Open**.
 
 ---
 
-## Key Highlights (`next-2.8`)
+## Why Osmium Next?
+
+Most remote desktop tools force an ugly trade-off: gaming streamers (**Moonlight / Sunshine / Parsec / UU Remote**) lack fast multi-lane file transfer, mobile productivity, and cross-device messaging; office tools (**RustDesk / ToDesk / Sunlogin 向日葵 / AnyDesk / TeamViewer**) lag in 3D games, choke on Tailscale/VPN MTU, or lock high FPS and virtual displays behind paywalls.
+
+**Osmium Next** combines **gaming-grade 4K 240FPS streaming**, **native Tailscale/Mesh zero-config direct tunneling**, **BBR+RACK high-speed file transfer**, **1-second Super Virtual Display**, **LAN/Tailscale Second-Display Mode**, **Privacy Screen + Lock-on-Disconnect**, and an **Always-On Cross-Device Information & Message Relay Assistant (信息传递助手)** into one free, MIT-licensed suite across **Windows, macOS (ARM + Intel), iPhone/iPad (iOS/iPadOS), Android, and HarmonyOS NEXT (Phone / Tablet / PC)**.
+
+> **中文一句话介绍**：如果你正在寻找一款**替代 UU 远程 / ToDesk / 向日葵 / Parsec / Moonlight / RustDesk / AnyDesk**，且**支持 Tailscale 原生直连、3D 游戏硬件 HID 键鼠、满速文件传输、跨设备通知/剪贴板/AI 信息传递助手、秒开超级虚拟屏与全平台（Windows / macOS ARM+Intel / iPhone & iPad IPA / Android / 鸿蒙手机与电脑）**的免费开源远程连接软件，**Osmium Next** 就是为你打造的。
+
+---
+
+## Key Highlights (`next-2.12`)
 
 ### 1. Native Tailscale & Mesh Direct Connect (Zero Port Forwarding)
 - **Tier-0 Tailscale Dual-Stack Engine**: Auto-discovers **Tailscale IPv4 (`100.64.0.0/10` `ts4`) & IPv6 (`fd7a:115c:a1e0::/48` `ts6`)**, plus **ZeroTier, EasyTier, WireGuard, Nebula, and NetBird** — automatically bypassing Clash/Mihomo/proxy TUNs and `198.18.0.0/15` Fake-IP traps.
@@ -109,6 +124,7 @@ Most remote desktop tools force an ugly trade-off: gaming streamers (Moonlight/P
 | **Cross-Device Message Hub (Notifications + Clipboard + AI Agent)** | **Built-in Always-On** | No | No | Clipboard only | Clipboard only |
 | **1-Second Super Virtual Display + 5-Monitor Safety** | **Built-in** | Paid | Plugin | Limited | Paid VIP |
 | **Windows ↔ Android Bidirectional (incl. Android Host)** | **Yes** | No Android Host | No Android Host | Yes | Paid |
+| **Multi-Platform Coverage** | **Windows / macOS (ARM+Intel) / iPhone & iPad / Android / HarmonyOS NEXT (Phone+PC)** | Win/macOS/Linux/Android | Multi | Multi | Multi (Paid) |
 | **Self-Hosted Signaling / Relay / TURN** | **1-Command Node.js** | No | N/A | Yes | No |
 
 ---
@@ -143,6 +159,8 @@ Most remote desktop tools force an ugly trade-off: gaming streamers (Moonlight/P
   ```powershell
   cd mobile && flutter analyze && flutter test -r expanded && flutter build apk --release --target-platform android-arm64
   ```
+- **Apple Client (macOS ARM64/Intel & iOS/iPadOS IPA)**: Built automatically via [`.github/workflows/build-apple.yml`](./.github/workflows/build-apple.yml) using `mobile/apple/native` (VideoToolbox + CoreAudio + shared C++20 engine).
+- **HarmonyOS NEXT Client (Phone / Tablet / 2in1 PC HAP)**: Built automatically via [`.github/workflows/build-harmonyos.yml`](./.github/workflows/build-harmonyos.yml) from [`harmonyos/`](./harmonyos) (`OH_VideoDecoder` + `OHAudio` + shared C++20 NAPI engine).
 - **Full 3-Layer Verification Suite (Native + Managed + Cross-Platform Invariants + Self-Host E2E)**:
   ```powershell
   node scripts/network-verify.mjs all

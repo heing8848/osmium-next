@@ -127,10 +127,12 @@ jobs:
           lipo -info "${BIN_PATH}"
 
           # Hard gate: confirm Dart FFI native C ABI symbols survived Release linking/stripping.
-          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_GenerateKeyPair"
-          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_CreateTransportEx"
-          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_StartSession"
-          nm -gU "${BIN_PATH}" | grep -q "OsmiumApple_RegisterSurface"
+          SYMS_FILE="${RUNNER_TEMP}/osmium_macos_${ARCH}_syms.txt"
+          nm -gU "${BIN_PATH}" > "${SYMS_FILE}"
+          grep -q "OsmiumMobile_GenerateKeyPair" "${SYMS_FILE}"
+          grep -q "OsmiumMobile_CreateTransportEx" "${SYMS_FILE}"
+          grep -q "OsmiumMobile_StartSession" "${SYMS_FILE}"
+          grep -q "OsmiumApple_RegisterSurface" "${SYMS_FILE}"
           echo "Verified all required OsmiumMobile_* and OsmiumApple_* symbols in ${BIN_PATH}"
 
           # Ad-hoc sign so Apple Silicon macOS executes the Mach-O without SIGKILL.
@@ -222,11 +224,15 @@ jobs:
           lipo -info "${BIN_PATH}"
 
           # Hard gate: verify exported Dart FFI C ABI symbols and iPhone+iPad device families.
-          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_GenerateKeyPair"
-          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_CreateTransportEx"
-          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_StartSession"
-          nm -gU "${BIN_PATH}" | grep -q "OsmiumApple_RegisterSurface"
-          plutil -p "${APP_PATH}/Info.plist" | grep -q "UIDeviceFamily"
+          SYMS_FILE="${RUNNER_TEMP}/osmium_ios_syms.txt"
+          PLIST_FILE="${RUNNER_TEMP}/osmium_ios_plist.txt"
+          nm -gU "${BIN_PATH}" > "${SYMS_FILE}"
+          grep -q "OsmiumMobile_GenerateKeyPair" "${SYMS_FILE}"
+          grep -q "OsmiumMobile_CreateTransportEx" "${SYMS_FILE}"
+          grep -q "OsmiumMobile_StartSession" "${SYMS_FILE}"
+          grep -q "OsmiumApple_RegisterSurface" "${SYMS_FILE}"
+          plutil -p "${APP_PATH}/Info.plist" > "${PLIST_FILE}"
+          grep -q "UIDeviceFamily" "${PLIST_FILE}"
 
           STAGE_DIR="apple-stage-ios"
           OUT_DIR="apple-dist-ios"

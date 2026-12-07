@@ -12,14 +12,14 @@
 
   <p>
     <strong>4K 240FPS 超低延迟远程桌面 · Tailscale 原生直连 · 3D 游戏硬件键鼠 · 高速文件传输 · 跨设备信息传递助手</strong><br />
-    <sub>基于开源项目 <a href="https://github.com/OsmiumRemote/Osmium"><strong>Osmium (OsmiumRemote/Osmium)</strong></a> 深度重构与增强 · Windows &amp; Android 免费开源替代 Parsec / Moonlight / RustDesk / ToDesk / UU 远程</sub>
+    <sub>基于开源项目 <a href="https://github.com/OsmiumRemote/Osmium"><strong>Osmium (OsmiumRemote/Osmium)</strong></a> 深度重构与增强 · 免费开源替代 <strong>UU 远程 (UU Remote) / ToDesk / 向日葵 (Sunlogin) / Parsec / Moonlight / Sunshine / RustDesk / AnyDesk / TeamViewer</strong></sub>
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.8-2563EB?style=for-the-badge" alt="最新版本 next-2.8" /></a>
+    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.12-2563EB?style=for-the-badge" alt="最新版本 next-2.12" /></a>
     <a href="https://github.com/heing8848/osmium-next/releases"><img src="https://img.shields.io/github/downloads/heing8848/osmium-next/total?style=for-the-badge&color=0891B2&label=Downloads" alt="下载总量" /></a>
     <img src="https://img.shields.io/badge/Protocol-1.3.0.0-0EA5E9?style=for-the-badge" alt="协议 1.3.0.0" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64%20%7C%20Android%208%2B-10B981?style=for-the-badge" alt="支持 Windows 与 Android" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS(ARM%2BIntel)%20%7C%20iOS%2FiPad%20%7C%20Android%20%7C%20HarmonyOS%20NEXT-10B981?style=for-the-badge" alt="全平台支持 Windows、macOS、iPhone/iPad、Android 与鸿蒙" />
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-6366F1?style=for-the-badge" alt="MIT 开源协议" /></a>
   </p>
 
@@ -37,8 +37,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases">下载 Windows / Android</a> ·
-    <a href="#六大核心特色功能next-28">核心特色</a> ·
+    <a href="#全平台下载矩阵">全平台下载</a> ·
+    <a href="#六大核心特色功能next-212">核心特色</a> ·
     <a href="#tailscale-零配置直连教程">Tailscale 教程</a> ·
     <a href="#主流远程桌面横向对比">横向对比</a> ·
     <a href="#常见问题-faq">常见问题</a>
@@ -47,15 +47,30 @@
 
 ---
 
-## 为什么选择 Osmium Next？
+## 全平台下载矩阵
 
-市面上的远程连接软件往往顾此失彼：主打游戏串流的工具（Moonlight / Parsec）缺少文件传输、手机办公交互与跨设备通知协作；主打办公的远控软件（ToDesk / 向日葵 / RustDesk）则在 3D 游戏中鼠标失灵拖尾、对 Tailscale 组网 MTU 适配差，甚至把高帧率、虚拟显示器与高速传文件锁在付费会员里。
+| 平台 | 架构 / 设备形态 | 安装包文件名 | 原生核心与说明 |
+|---|---|---|---|
+| **Windows 10 / 11** | `x64`（主控 + 被控） | `Osmium-next-*-Windows-Setup.exe` | 完整主控与被控、1000Hz USB/IP 硬件键鼠、超级虚拟屏、第二屏幕扩展、隐私控屏与结束锁屏 |
+| **Android 8+ / 鸿蒙 4.x** | `arm64-v8a`（主控 + 被控） | `Osmium-next-*-Android.apk` | MediaCodec 硬解 + AAudio + Android 被控 + NectarLink 级跨设备通知镜像 |
+| **macOS（Apple Silicon）** | `arm64`（M1 / M2 / M3 / M4） | `Osmium-next-*-macOS-arm64.dmg` | 原生 **VideoToolbox** H.264/HEVC 零拷贝 Metal 渲染 + CoreAudio Opus + 桌面键鼠触控板 |
+| **macOS（Intel）** | `x86_64` | `Osmium-next-*-macOS-x86_64.dmg` | 原生 **VideoToolbox** 硬解 + CoreAudio Opus + 桌面键鼠原生控制 |
+| **iPhone & iPad（iOS / iPadOS 15+）** | `arm64`（通用 iPhone + iPad） | `Osmium-next-*-iOS-iPadOS.ipa` | 原生 **VideoToolbox** 硬解 + 触控/妙控键盘/蓝牙鼠标（支持 AltStore / SideStore / TrollStore / Sideloadly 自签安装） |
+| **鸿蒙 NEXT（HarmonyOS 5 / 6）** | `arm64-v8a` + `x86_64`（手机 / 平板 / 鸿蒙电脑 `2in1`） | `Osmium-next-*-HarmonyOS-NEXT-unsigned.hap` | 纯原生 ArkTS + C++20 NAPI + **OH_VideoDecoder** 硬解 + **OHAudio**（使用 DevEco Studio 或个人鸿蒙调试证书签名即可安装至鸿蒙手机、平板与鸿蒙电脑；鸿蒙 4.x 设备直接安装上方 Android APK） |
 
-**Osmium Next** 将 **4K 240FPS 3D 游戏级远程连接**、**Tailscale 原生零配置直连**、**BBR+RACK 满速文件传输**、**秒级超级虚拟屏** 与 **全天候跨设备信息传递助手（通知镜像 / 双向剪贴板 / 密码 PIN 一键填充 / AI Agent 远程审批）** 融为一体，完全开源免费（MIT 协议），专注 **Windows 10/11 (x64)** 与 **Android 8+ (arm64)** 双向互控。
+> **macOS 首次打开提示**：由于开源免费版 DMG 采用本地 Ad-hoc 签名（无付费苹果公证），首次打开若提示「已损坏或无法验证开发者」，在终端执行 `xattr -dr com.apple.quarantine /Applications/Osmium.app` 即可正常启动。
 
 ---
 
-## 六大核心特色功能（`next-2.8`）
+## 为什么选择 Osmium Next？
+
+市面上的远程连接软件往往顾此失彼：主打游戏串流的工具（**UU 远程 / Moonlight / Sunshine / Parsec**）缺少满速文件传输、手机办公交互与跨设备通知协作；主打办公的远控软件（**ToDesk / 向日葵 Sunlogin / RustDesk / AnyDesk / TeamViewer**）则在 3D 游戏中鼠标失灵拖尾、对 Tailscale 组网 MTU 适配差，甚至把高帧率、虚拟显示器与高速传文件锁在付费会员里。
+
+**Osmium Next** 将 **4K 240FPS 3D 游戏级远程连接**、**Tailscale 原生零配置直连**、**BBR+RACK 满速文件传输**、**秒级超级虚拟屏与第二扩展屏**、**被控端隐私防窥与结束自动锁屏** 与 **全天候跨设备信息传递助手（通知镜像 / 双向剪贴板 / 密码 PIN 一键填充 / AI Agent 远程审批）** 融为一体，完全开源免费（MIT 协议），全面覆盖 **Windows 10/11 (x64)**、**macOS (Apple Silicon + Intel)**、**iPhone / iPad (IPA)**、**Android 8+** 与 **鸿蒙 NEXT（手机 / 平板 / 鸿蒙电脑 `2in1`）**。
+
+---
+
+## 六大核心特色功能（`next-2.12`）
 
 ### 一、Tailscale 原生直连与零配置内网穿透（免公网 IP）
 - **Tailscale IPv4 + IPv6 双栈零级直连**：自动识别 **Tailscale（`100.64.0.0/10` `ts4` 与 `fd7a:115c:a1e0::/48` `ts6`）** 以及 **ZeroTier / EasyTier / WireGuard / Nebula / NetBird** 组网网卡，自动过滤 Clash/Mihomo 代理 TUN 与 `198.18.0.0/15` Fake-IP，无需路由器端口映射。
@@ -109,6 +124,7 @@
 | **信息传递助手（跨设备通知 + 剪贴板 + AI 审批）** | **常驻免开屏内置** | 无 | 无 | 仅剪贴板 | 仅剪贴板 |
 | **秒级超级虚拟屏 + 4+1 多屏零重叠保护** | **免费内置** | 付费 | 需插件 | 受限 | 付费会员 |
 | **Windows ↔ Android 双向互控（含控手机）** | **全向支持** | 无手机被控 | 无手机被控 | 支持 | 付费 |
+| **全平台覆盖（含苹果与鸿蒙）** | **Windows / macOS(ARM+Intel) / iPhone&iPad / Android / 鸿蒙 NEXT(手机+电脑)** | 缺 iOS/鸿蒙 | 多端 | 多端 | 多端（付费） |
 | **私有化自建信令与中继** | **单文件 Node.js** | 不支持 | 仅局域网/自配 | 支持 | 企业付费 |
 
 ---
@@ -134,6 +150,8 @@
 - **原生 C++20 引擎**：`MSBuild.exe native\osmium-engine\OsmiumEngine.vcxproj /p:Configuration=Release /p:Platform=x64 /m`
 - **Windows 客户端（.NET 8 + WinUI 3）**：`dotnet build src\Osmium.App\Osmium.App.csproj -c Release -p:Platform=x64`
 - **Android 客户端（Flutter + NDK 28）**：`cd mobile && flutter analyze && flutter test -r expanded && flutter build apk --release --target-platform android-arm64`
+- **Apple 客户端（macOS ARM64/Intel & iOS/iPadOS IPA）**：通过 [`.github/workflows/build-apple.yml`](./.github/workflows/build-apple.yml) 自动编译（`VideoToolbox` 硬解 + `CoreAudio` + 共享 C++20 引擎）。
+- **鸿蒙 NEXT 客户端（手机 / 平板 / `2in1` 鸿蒙电脑 HAP）**：通过 [`.github/workflows/build-harmonyos.yml`](./.github/workflows/build-harmonyos.yml) 从 [`harmonyos/`](./harmonyos) 自动构建（`OH_VideoDecoder` + `OHAudio` + 共享 C++20 NAPI 引擎，双架构 `arm64-v8a` + `x86_64`）。
 - **全链路自动化验证**：
   ```powershell
   node scripts/network-verify.mjs all

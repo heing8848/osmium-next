@@ -2,7 +2,7 @@
   "version": "next-2.12",
   "buildNumber": 41,
   "releasedAt": "2026-12-07",
-  "notes": "Osmium Next next-2.12 专项升级手机端游戏触控与拖拽体验（推荐 Windows 与 Android 同步更新）：\n1. 根治手机触控模式在《崩坏：星穹铁道》等 Unity/Unreal PC 游戏中点击无响应、光标消失、无法拖拽角色与法球的问题：\n   - 手机端新增「游戏自动硬件直触拖拽」（默认开启）：检测到电脑前台运行 PC 游戏时，自动绕过会导致系统隐藏光标的 Windows 原生触屏（PT_TOUCH），全程走硬件 HID 鼠标直触，且单指滑动自动切换为即时左键拖拽/悬停拾取，双指滑动仍保持滚轮缩放；切回浏览器/代码/桌面软件时自动恢复单指自然滚轮滚动；\n   - 升级配置至 Schema v3：对旧版误开启过「Windows 原生触屏」的手机设备一次性安全迁移回硬件直触模式（v3 及以后手动开启仍会记忆）。\n2. 全面加固跨网络（Tailscale / 5G / Wi-Fi）游戏点选与拖放精度：\n   - Android 与 Windows 原生引擎补齐点击前可靠落点与拖放抬手前可靠终点（KCP 可靠控制通道），宿主端 `HostInputInjector` 将 Col02/Col01 跨集合光标同步等待覆盖到按钮按下与抬起双边，防止高延迟抖动下卡牌/棋子放偏；\n   - 触控轻点保证 ≥24ms 悬停帧与 56ms 按键保持时长，确保 30FPS/60FPS 游戏首点必触发；\n   - 宿主端前台游戏识别扩展支持 Unity（UnityWndClass）/ Unreal（UnrealWindow）游戏窗口自动检测及更多热门卡牌/自走棋/RPG 游戏。\n3. 手机端游戏操控细节打磨：\n   - 悬浮球「游戏」面板新增一键「单指拖拽 / 单指滚轮」切换按钮，且点选「游戏」场景标签不再强行弹出 FPS 虚拟摇杆；\n   - 精准鼠标模式在开启虚拟按键时自动隐藏右侧中键与滚轮条，消除与开火/开镜按钮的界面重叠。",
+  "notes": "Osmium Next next-2.12 专项升级手机端游戏触控与拖拽体验，并正式新增全平台客户端（macOS Apple Silicon + Intel DMG、iPhone/iPad IPA、鸿蒙 NEXT 手机/平板/电脑 HAP）：\n1. 根治手机触控模式在《崩坏：星穹铁道》等 Unity/Unreal PC 游戏中点击无响应、光标消失、无法拖拽角色与法球的问题；\n2. 全面加固跨网络（Tailscale / 5G / Wi-Fi）游戏点选与拖放精度；\n3. 全新支持 macOS（Apple Silicon arm64 + Intel x86_64）、iPhone / iPad（iOS/iPadOS IPA）以及鸿蒙 NEXT（手机 / 平板 / 鸿蒙电脑 2in1 HAP）。",
   "windows": {
     "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Windows-Setup.exe",
     "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Windows-Setup.exe"
@@ -11,5 +11,19 @@
     "versionCode": 41,
     "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Android.apk",
     "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Android.apk"
+  },
+  "macos": {
+    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-macOS-arm64.dmg",
+    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-macOS-arm64.dmg",
+    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-macOS-x86_64.dmg",
+    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-macOS-x86_64.dmg"
+  },
+  "ios": {
+    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-iOS-iPadOS.ipa",
+    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-iOS-iPadOS.ipa"
+  },
+  "harmonyos": {
+    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-HarmonyOS-NEXT-unsigned.hap",
+    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-HarmonyOS-NEXT-unsigned.hap"
   }
 }
