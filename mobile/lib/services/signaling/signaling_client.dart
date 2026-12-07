@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants/osmium_constants.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
+import '../../core/utils/platform_info.dart';
 import '../../main.dart' show OsmiumHttpOverrides;
 
 enum SignalingConnectionState { disconnected, connecting, connected }
@@ -696,7 +697,7 @@ class SignalingClient {
               'match': match,
               'deviceId': myId,
               'deviceName': _deviceName,
-              'osVersion': Platform.isAndroid ? 'Android' : Platform.operatingSystem,
+              'osVersion': PlatformInfo.osDisplayName,
               'allowRemote': _allowRemote,
               'platform': 'android',
               'version': OsmiumConstants.protocolVersion,
@@ -1205,7 +1206,7 @@ class SignalingClient {
           'targetDeviceId': '',
           'senderDeviceId': myId,
           'senderDeviceName': _deviceName,
-          'senderOsVersion': Platform.isAndroid ? 'Android' : Platform.operatingSystem,
+          'senderOsVersion': PlatformInfo.osDisplayName,
           'senderAllowRemote': _allowRemote,
           'probeUserId': acc.userId.trim(),
           'probeNonce': probeNonce,
@@ -1833,7 +1834,7 @@ class SignalingClient {
         'deviceName': _deviceName,
         'allowRemote': _allowRemote,
         'clientVersion': OsmiumConstants.protocolVersion,
-        'osVersion': Platform.isAndroid ? 'Android' : Platform.operatingSystem,
+        'osVersion': PlatformInfo.osDisplayName,
         'ltoken': _ltoken,
       });
     }
@@ -2074,7 +2075,7 @@ class SignalingClient {
         'deviceName': _deviceName,
         'allowRemote': _allowRemote,
         'clientVersion': OsmiumConstants.protocolVersion,
-        'osVersion': Platform.isAndroid ? 'Android' : Platform.operatingSystem,
+        'osVersion': PlatformInfo.osDisplayName,
         'ltoken': _ltoken,
       });
 
@@ -2246,9 +2247,7 @@ class SignalingClient {
             'deviceName': _deviceName,
             'allowRemote': _allowRemote,
             'clientVersion': OsmiumConstants.protocolVersion,
-            'osVersion': Platform.isAndroid
-                ? 'Android'
-                : Platform.operatingSystem,
+            'osVersion': PlatformInfo.osDisplayName,
             'ltoken': _ltoken,
           });
           _setState(SignalingConnectionState.connected);

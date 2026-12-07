@@ -1,10 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/constants/osmium_constants.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/osmium_settings.dart';
+import '../../core/utils/platform_info.dart';
 import '../../services/session/remote_session_controller.dart';
 import '../../state/app_controller.dart';
 import '../auth/captcha_webview_page.dart';
@@ -27,10 +30,12 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
   bool _panelOpen = false;
   bool _filePanelOpen = false;
   KeyboardOverlayMode _keyboardMode = KeyboardOverlayMode.none;
+  final Map<PhysicalKeyboardKey, WinKeySpec> _heldHardwareKeys = {};
 
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_handlePhysicalKeyboard);
     final app = ref.read(appControllerProvider);
     _session = RemoteSessionController(
       engine: ref.read(osmiumEngineProvider),
@@ -101,8 +106,47 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
     return result != null;
   }
 
+  bool _handlePhysicalKeyboard(KeyEvent event) {
+    if (!mounted) return false;
+    if (_panelOpen ||
+        _filePanelOpen ||
+        _keyboardMode != KeyboardOverlayMode.none) {
+      return false;
+    }
+    if (_session.phase != SessionPhase.streaming) return false;
+    // Do not hijack typing inside any Flutter dialog or inline text field.
+    final focusedWidget = FocusManager.instance.primaryFocus?.context?.widget;
+    if (focusedWidget is EditableText) return false;
+
+    final spec = PlatformInfo.mapHardwareKey(event);
+    if (spec == null) return false;
+
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      _heldHardwareKeys[event.physicalKey] = spec;
+      _session.sendKey(spec, true);
+      return true;
+    }
+    if (event is KeyUpEvent) {
+      final held = _heldHardwareKeys.remove(event.physicalKey) ?? spec;
+      _session.sendKey(held, false);
+      return true;
+    }
+    return false;
+  }
+
+  void _releaseHeldHardwareKeys() {
+    if (_heldHardwareKeys.isEmpty) return;
+    final entries = _heldHardwareKeys.values.toList(growable: false);
+    _heldHardwareKeys.clear();
+    for (final spec in entries) {
+      _session.sendKey(spec, false);
+    }
+  }
+
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handlePhysicalKeyboard);
+    _releaseHeldHardwareKeys();
     _signals.dispose();
     _session.dispose();
     super.dispose();

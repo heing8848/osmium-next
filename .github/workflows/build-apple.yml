@@ -1,0 +1,261 @@
+name: Build Apple (macOS & iOS/iPadOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag (e.g. next-2.12) to attach built DMG/IPA assets"
+        type: string
+        required: false
+        default: ""
+  push:
+    tags:
+      - "next-*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: osmium-apple-build-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: "3.47.9"
+
+jobs:
+  prepare:
+    name: Resolve Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      attach_tag: ${{ steps.meta.outputs.attach_tag }}
+    steps:
+      - name: Resolve version tag
+        id: meta
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            tag="${{ inputs.release_tag }}"
+            attach="${{ inputs.release_tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            attach="${tag}"
+          else
+            tag="dev-${GITHUB_SHA:0:7}"
+            attach=""
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "attach_tag=${attach}" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: prepare
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Build native Osmium Apple engine (${{ matrix.arch }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_DIR="mobile/apple/native/build-macos"
+          rm -rf "${BUILD_DIR}"
+          cmake -S mobile/apple/native -B "${BUILD_DIR}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="${{ matrix.arch }}" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build "${BUILD_DIR}" --target osmium_mobile_engine_bundle -j "$(sysctl -n hw.ncpu)"
+          lipo -info "${BUILD_DIR}/libosmium_mobile_engine_all.a"
+
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            cmake --build "${BUILD_DIR}" --target osmium_apple_abi_test -j "$(sysctl -n hw.ncpu)"
+            "${BUILD_DIR}/osmium_apple_abi_test"
+          fi
+
+      - name: Fetch Dart dependencies & configure macOS
+        working-directory: mobile
+        run: |
+          flutter config --enable-macos-desktop
+          flutter pub get
+          flutter build macos --release --config-only
+
+      - name: Build macOS .app (${{ matrix.arch }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd mobile/macos
+          pod install
+          xcodebuild \
+            -workspace Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            ARCHS="${{ matrix.arch }}" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            BUILD_DIR="$(pwd)/../build/macos/Build/Products" \
+            build
+
+      - name: Verify FFI symbols, ad-hoc sign, and package DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          ARCH="${{ matrix.arch }}"
+          APP_PATH="mobile/build/macos/Build/Products/Release/Osmium.app"
+          if [ ! -d "${APP_PATH}" ]; then
+            APP_PATH=$(find mobile/build/macos/Build/Products/Release -maxdepth 1 -name "*.app" | head -n 1)
+          fi
+          echo "Found app bundle: ${APP_PATH}"
+          BIN_PATH="${APP_PATH}/Contents/MacOS/$(defaults read "$(pwd)/${APP_PATH}/Contents/Info.plist" CFBundleExecutable)"
+          file "${BIN_PATH}"
+          lipo -info "${BIN_PATH}"
+
+          # Hard gate: confirm Dart FFI native C ABI symbols survived Release linking/stripping.
+          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_GenerateKeyPair"
+          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_CreateTransportEx"
+          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_StartSession"
+          nm -gU "${BIN_PATH}" | grep -q "OsmiumApple_RegisterSurface"
+          echo "Verified all required OsmiumMobile_* and OsmiumApple_* symbols in ${BIN_PATH}"
+
+          # Ad-hoc sign so Apple Silicon macOS executes the Mach-O without SIGKILL.
+          codesign --force --deep --sign - "${APP_PATH}"
+
+          STAGE_DIR="apple-stage-macos-${ARCH}"
+          OUT_DIR="apple-dist-macos-${ARCH}"
+          rm -rf "${STAGE_DIR}" "${OUT_DIR}"
+          mkdir -p "${STAGE_DIR}" "${OUT_DIR}"
+          cp -R "${APP_PATH}" "${STAGE_DIR}/Osmium.app"
+          ln -s /Applications "${STAGE_DIR}/Applications"
+
+          DMG_NAME="Osmium-${TAG}-macOS-${ARCH}.dmg"
+          hdiutil create -volname "Osmium Next" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${OUT_DIR}/${DMG_NAME}"
+          (cd "${OUT_DIR}" && shasum -a 256 "${DMG_NAME}" > "SHA256SUMS-macOS-${ARCH}.txt")
+          ls -lh "${OUT_DIR}"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Osmium-macOS-${{ matrix.arch }}-${{ needs.prepare.outputs.tag }}
+          path: apple-dist-macos-${{ matrix.arch }}/*
+          if-no-files-found: error
+
+      - name: Attach macOS DMG to GitHub Release
+        if: ${{ needs.prepare.outputs.attach_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.attach_tag }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "apple-dist-macos-${{ matrix.arch }}/Osmium-${TAG}-macOS-${{ matrix.arch }}.dmg" --clobber
+          else
+            echo "::notice::Release ${TAG} does not exist yet; artifact uploaded to workflow run only."
+          fi
+
+  build-ios:
+    name: Build iOS / iPadOS (arm64 IPA)
+    needs: prepare
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Build native Osmium Apple engine (iOS arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_DIR="mobile/apple/native/build-ios"
+          rm -rf "${BUILD_DIR}"
+          cmake -S mobile/apple/native -B "${BUILD_DIR}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_OSX_SYSROOT=iphoneos
+          cmake --build "${BUILD_DIR}" --target osmium_mobile_engine_bundle -j "$(sysctl -n hw.ncpu)"
+          lipo -info "${BUILD_DIR}/libosmium_mobile_engine_all.a"
+
+      - name: Build iOS / iPadOS Runner.app (unsigned)
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign
+
+      - name: Verify FFI symbols, iPhone+iPad support, and package IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          APP_PATH="mobile/build/ios/iphoneos/Runner.app"
+          if [ ! -d "${APP_PATH}" ]; then
+            echo "::error::Expected iOS app not found at ${APP_PATH}"
+            exit 1
+          fi
+          BIN_PATH="${APP_PATH}/Runner"
+          file "${BIN_PATH}"
+          lipo -info "${BIN_PATH}"
+
+          # Hard gate: verify exported Dart FFI C ABI symbols and iPhone+iPad device families.
+          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_GenerateKeyPair"
+          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_CreateTransportEx"
+          nm -gU "${BIN_PATH}" | grep -q "OsmiumMobile_StartSession"
+          nm -gU "${BIN_PATH}" | grep -q "OsmiumApple_RegisterSurface"
+          plutil -p "${APP_PATH}/Info.plist" | grep -q "UIDeviceFamily"
+
+          STAGE_DIR="apple-stage-ios"
+          OUT_DIR="apple-dist-ios"
+          rm -rf "${STAGE_DIR}" "${OUT_DIR}"
+          mkdir -p "${STAGE_DIR}/Payload" "${OUT_DIR}"
+          cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/Runner.app"
+
+          IPA_NAME="Osmium-${TAG}-iOS-iPadOS.ipa"
+          (cd "${STAGE_DIR}" && zip -r -9 "../${OUT_DIR}/${IPA_NAME}" Payload >/dev/null)
+          (cd "${OUT_DIR}" && shasum -a 256 "${IPA_NAME}" > "SHA256SUMS-iOS-iPadOS.txt")
+          ls -lh "${OUT_DIR}"
+
+      - name: Upload iOS/iPadOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Osmium-iOS-iPadOS-${{ needs.prepare.outputs.tag }}
+          path: apple-dist-ios/*
+          if-no-files-found: error
+
+      - name: Attach iOS/iPadOS IPA to GitHub Release
+        if: ${{ needs.prepare.outputs.attach_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.attach_tag }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "apple-dist-ios/Osmium-${TAG}-iOS-iPadOS.ipa" --clobber
+          else
+            echo "::notice::Release ${TAG} does not exist yet; artifact uploaded to workflow run only."
+          fi

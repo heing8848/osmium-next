@@ -1,17 +1,26 @@
 #include "OsmiumMobileApi.h"
-#include "AndroidAudioEngine.h"
-#include "AndroidVideoDecoder.h"
 #include "MobileCrypto.h"
 #include "MobileTransport.h"
 #include "OsmiumProtocol.h"
+#include "PlatformLog.h"
 #include "VideoDecodeGate.h"
 #include "VideoReassembler.h"
 
-#include <android/log.h>
+#if defined(OSMIUM_MOBILE_ANDROID)
+#include "AndroidAudioEngine.h"
+#include "AndroidVideoDecoder.h"
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <jni.h>
-#include <sys/resource.h>
+#elif defined(OSMIUM_MOBILE_APPLE)
+#include "AppleAudioEngine.h"
+#include "AppleVideoDecoder.h"
+#elif defined(OSMIUM_MOBILE_OHOS)
+#include "OhosAudioEngine.h"
+#include "OhosVideoDecoder.h"
+#else
+#error "Define one of OSMIUM_MOBILE_ANDROID, OSMIUM_MOBILE_APPLE, or OSMIUM_MOBILE_OHOS"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -25,13 +34,17 @@
 #include <thread>
 #include <vector>
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "OsmiumMobileApi", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "OsmiumMobileApi", __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "OsmiumMobileApi", __VA_ARGS__)
+#define LOGI(...) OSMIUM_LOGI("OsmiumMobileApi", __VA_ARGS__)
+#define LOGW(...) OSMIUM_LOGW("OsmiumMobileApi", __VA_ARGS__)
+#define LOGE(...) OSMIUM_LOGE("OsmiumMobileApi", __VA_ARGS__)
 
 namespace
 {
     using namespace osmium::mobile;
+
+#if defined(OSMIUM_MOBILE_ANDROID)
+    using PlatformVideoDecoder = AndroidVideoDecoder;
+    using PlatformAudioEngine = AndroidAudioEngine;
 
     // Surface handle registry managed via JNI from Kotlin VideoSurfaceBridge
     std::mutex g_SurfaceMutex;
@@ -47,6 +60,13 @@ namespace
         ANativeWindow_acquire(it->second);
         return it->second;
     }
+#elif defined(OSMIUM_MOBILE_APPLE)
+    using PlatformVideoDecoder = AppleVideoDecoder;
+    using PlatformAudioEngine = AppleAudioEngine;
+#elif defined(OSMIUM_MOBILE_OHOS)
+    using PlatformVideoDecoder = OhosVideoDecoder;
+    using PlatformAudioEngine = OhosAudioEngine;
+#endif
 
     struct QueuedEvent
     {
@@ -72,8 +92,8 @@ namespace
         std::mutex audioAttachMutex;
         std::atomic<bool> audioMuted{false};
         OsmiumMobileClientConfig config{};
-        AndroidVideoDecoder decoder;
-        AndroidAudioEngine audio;
+        PlatformVideoDecoder decoder;
+        PlatformAudioEngine audio;
         VideoReassembler reassembler;
 
         std::atomic<bool> stopFlag{false};
@@ -366,7 +386,7 @@ namespace
 
     void RecvLoop(MobileSessionContext* ctx)
     {
-        setpriority(PRIO_PROCESS, 0, -10);
+        SetCurrentThreadRealtimePriority(-10);
         uint64_t lastPingMs = 0;
         uint64_t lastReportedRttSeq = 0;
         uint64_t lastStatsMs = MobileTransport::NowMillis();
@@ -653,7 +673,7 @@ namespace
     {
         if (!ctx || !audioTransport) return;
         // Strictly below video RecvLoop (-10) and DecodeLoop (-6) so audio can NEVER starve video.
-        setpriority(PRIO_PROCESS, 0, -4);
+        SetCurrentThreadRealtimePriority(-4);
         std::vector<uint8_t> plain;
         uint64_t lastAudioPingMs = 0;
 
@@ -756,7 +776,7 @@ namespace
 
     void DecodeLoop(MobileSessionContext* ctx)
     {
-        setpriority(PRIO_PROCESS, 0, -6);
+        SetCurrentThreadRealtimePriority(-6);
         uint64_t lastWatchdogRecoverMs = 0;
         uint32_t watchdogRecoverCount = 0;
         uint64_t lastSurfaceRebindReqMs = 0;
@@ -961,6 +981,7 @@ namespace
     }
 }
 
+#if defined(OSMIUM_MOBILE_ANDROID)
 // ---------------------------------------------------------------------------
 // JNI Surface Bridge (called from Kotlin VideoSurfaceBridge.kt)
 // ---------------------------------------------------------------------------
@@ -1005,6 +1026,7 @@ Java_com_osmium_osmium_1mobile_VideoSurfaceBridge_nativeUnregisterSurface(
         LOGI("Unregistered ANativeWindow id=%lld", static_cast<long long>(handleId));
     }
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // Pure C ABI for Dart FFI
@@ -1249,12 +1271,19 @@ extern "C"
         ctx->transport = static_cast<MobileTransport*>(transport);
         ctx->config = *cfg;
 
+#if defined(OSMIUM_MOBILE_ANDROID)
         ANativeWindow* win = AcquireSurfaceById(surfaceHandleId);
         if (win)
         {
             ctx->decoder.SetSurface(win);
             ANativeWindow_release(win);
         }
+#else
+        if (surfaceHandleId > 0)
+        {
+            ctx->decoder.SetSurfaceHandle(surfaceHandleId);
+        }
+#endif
 
         const bool isAuxOnly = (surfaceHandleId == 0 && cfg->desiredWidth == 320 && cfg->desiredHeight == 180 &&
                                 cfg->desiredFps > 0 && cfg->desiredFps <= 2);
@@ -1344,11 +1373,21 @@ extern "C"
     {
         if (!session) return;
         auto* ctx = static_cast<MobileSessionContext*>(session);
+        bool bound = false;
+#if defined(OSMIUM_MOBILE_ANDROID)
         ANativeWindow* win = AcquireSurfaceById(surfaceHandleId);
         ctx->decoder.SetSurface(win);
         if (win)
         {
             ANativeWindow_release(win);
+            bound = true;
+        }
+#else
+        ctx->decoder.SetSurfaceHandle(surfaceHandleId);
+        bound = (surfaceHandleId > 0);
+#endif
+        if (bound)
+        {
             {
                 std::lock_guard<std::mutex> lock(ctx->frameQueueMutex);
                 ctx->frameQueue.clear();
@@ -1358,9 +1397,9 @@ extern "C"
             ctx->idrRetryCount.store(0, std::memory_order_relaxed);
             ctx->lastIdrRequestMs.store(0, std::memory_order_relaxed);
             if (!ctx->auxOnlyMode.load(std::memory_order_acquire))
-        {
-            ctx->RequestIdr(0, false);
-        }
+            {
+                ctx->RequestIdr(0, false);
+            }
         }
     }
 
@@ -2363,6 +2402,7 @@ extern "C"
         return ctx->SendH264Frame(data, static_cast<size_t>(len), width, height, flags, captureTimeUs) ? 1 : 0;
     }
 
+#if defined(OSMIUM_MOBILE_ANDROID)
     JNIEXPORT jboolean JNICALL
     Java_com_osmium_osmium_1mobile_ScreenCaptureService_nativePushH264(
         JNIEnv* env,
@@ -2390,4 +2430,5 @@ extern "C"
         env->ReleaseByteArrayElements(dataArr, elems, JNI_ABORT);
         return ok ? JNI_TRUE : JNI_FALSE;
     }
+#endif
 }

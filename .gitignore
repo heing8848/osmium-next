@@ -544,3 +544,13 @@ mobile/.flutter-plugins-dependencies
 *.keystore
 Osmium-next-*.exe
 Osmium-next-*.apk
+Osmium-next-*.dmg
+Osmium-next-*.ipa
+Osmium-next-*.hap
+mobile/apple/native/build-*/
+harmonyos/.hvigor/
+harmonyos/build/
+harmonyos/entry/build/
+harmonyos/entry/.cxx/
+harmonyos/oh_modules/
+harmonyos/entry/oh_modules/

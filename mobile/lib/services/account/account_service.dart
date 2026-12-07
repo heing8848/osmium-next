@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:dio/dio.dart';
 
 import '../../core/constants/osmium_constants.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
+import '../../core/utils/platform_info.dart';
 import '../storage/secure_storage_service.dart';
 
 class AccountService {
@@ -296,9 +296,7 @@ class AccountService {
           'password': password,
           'device_id': identity.deviceId,
           'device_name': identity.deviceName,
-          'os_version': Platform.isAndroid
-              ? 'Android'
-              : Platform.operatingSystem,
+          'os_version': PlatformInfo.osDisplayName,
           'device_secret': identity.deviceSecret,
         },
       );
@@ -426,9 +424,7 @@ class AccountService {
           'code': code.trim(),
           'device_id': identity.deviceId,
           'device_name': identity.deviceName,
-          'os_version': Platform.isAndroid
-              ? 'Android'
-              : Platform.operatingSystem,
+          'os_version': PlatformInfo.osDisplayName,
           'device_secret': identity.deviceSecret,
         },
       );
@@ -486,9 +482,7 @@ class AccountService {
           'platform': 'android',
           'device_id': identity.deviceId,
           'device_name': identity.deviceName,
-          'os_version': Platform.isAndroid
-              ? 'Android'
-              : Platform.operatingSystem,
+          'os_version': PlatformInfo.osDisplayName,
           'device_secret': identity.deviceSecret,
         },
       );
@@ -1435,9 +1429,7 @@ class AccountService {
           'code': code.trim(),
           'device_id': identity.deviceId,
           'device_name': identity.deviceName,
-          'os_version': Platform.isAndroid
-              ? 'Android'
-              : Platform.operatingSystem,
+          'os_version': PlatformInfo.osDisplayName,
           'device_secret': identity.deviceSecret,
         },
       );
@@ -2263,9 +2255,7 @@ class AccountService {
           'login_key': loginKey.trim(),
           'device_id': identity.deviceId,
           'device_name': identity.deviceName,
-          'os_version': Platform.isAndroid
-              ? 'Android'
-              : Platform.operatingSystem,
+          'os_version': PlatformInfo.osDisplayName,
           'device_secret': identity.deviceSecret,
         },
       );

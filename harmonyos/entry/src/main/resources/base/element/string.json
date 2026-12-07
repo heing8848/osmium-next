@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Osmium Next HarmonyOS NEXT Remote Desktop Client"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Osmium Next Ultra-Low-Latency Remote Desktop"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Osmium Next"
+    }
+  ]
+}

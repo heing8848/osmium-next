@@ -1,0 +1,6 @@
+#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"
+#include "Generated.xcconfig"
+
+DEAD_CODE_STRIPPING = NO
+STRIP_STYLE = non-global
+OTHER_LDFLAGS = $(inherited) -force_load "$(SRCROOT)/../apple/native/build-ios/libosmium_mobile_engine_all.a" -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework AudioToolbox -framework AVFoundation -framework CoreFoundation -framework UserNotifications -lc++

@@ -1,0 +1,4 @@
+// Application-level settings for the Runner target.
+PRODUCT_NAME = Osmium
+PRODUCT_BUNDLE_IDENTIFIER = com.osmium.osmiumMobile
+PRODUCT_COPYRIGHT = Copyright © 2026 Osmium Next Contributors. All rights reserved.

@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import '../../core/utils/platform_info.dart';
+
 class NativeSurfaceInfo {
   const NativeSurfaceInfo({
     required this.textureId,
@@ -83,7 +85,7 @@ class PlatformBridge {
   Stream<Map<String, dynamic>>? _postedNotifications;
 
   Stream<String> get deepLinks {
-    if (!Platform.isAndroid) {
+    if (!PlatformInfo.supportsNativeVideoBridge) {
       return const Stream.empty();
     }
     _deepLinks ??= _deepLinkChannel
@@ -94,7 +96,7 @@ class PlatformBridge {
   }
 
   Stream<List<String>> get sharedFiles {
-    if (!Platform.isAndroid) {
+    if (!PlatformInfo.supportsNativeVideoBridge) {
       return const Stream.empty();
     }
     _sharedFiles ??= _sharedFilesChannel
@@ -113,7 +115,7 @@ class PlatformBridge {
   }
 
   Future<List<String>> getInitialSharedFiles() async {
-    if (!Platform.isAndroid) return const [];
+    if (!PlatformInfo.supportsNativeVideoBridge) return const [];
     try {
       final res = await _methodChannel.invokeListMethod<String>(
         'getInitialSharedFiles',
@@ -126,7 +128,7 @@ class PlatformBridge {
   }
 
   Stream<String> get clipboardEvents {
-    if (!Platform.isAndroid) {
+    if (!PlatformInfo.supportsNativeVideoBridge) {
       return const Stream.empty();
     }
     _clipboardEvents ??= _clipboardChannel
@@ -137,14 +139,14 @@ class PlatformBridge {
   }
 
   Future<void> markSelfClipboardWrite() async {
-    if (!Platform.isAndroid) return;
+    if (!PlatformInfo.supportsNativeVideoBridge) return;
     try {
       await _methodChannel.invokeMethod<bool>('markSelfClipboardWrite');
     } catch (_) {}
   }
 
   Future<String?> getInitialDeepLink() async {
-    if (!Platform.isAndroid) return null;
+    if (!PlatformInfo.supportsNativeVideoBridge) return null;
     try {
       final res = await _methodChannel.invokeMethod<String>(
         'getInitialDeepLink',
@@ -157,7 +159,9 @@ class PlatformBridge {
   }
 
   Future<bool> openExternalUrl(String url) async {
-    if (!Platform.isAndroid || url.trim().isEmpty) return false;
+    if (!PlatformInfo.supportsNativeVideoBridge || url.trim().isEmpty) {
+      return false;
+    }
     try {
       return await _methodChannel.invokeMethod<bool>('openExternalUrl', {
             'url': url.trim(),
@@ -169,7 +173,9 @@ class PlatformBridge {
   }
 
   Future<bool> openLocalFile(String path) async {
-    if (!Platform.isAndroid || path.trim().isEmpty) return false;
+    if (!PlatformInfo.supportsNativeVideoBridge || path.trim().isEmpty) {
+      return false;
+    }
     try {
       return await _methodChannel.invokeMethod<bool>('openLocalFile', {
             'path': path.trim(),
@@ -181,12 +187,16 @@ class PlatformBridge {
   }
 
   Future<int?> getAppVersionCode() async {
-    if (!Platform.isAndroid) return null;
-    return _methodChannel.invokeMethod<int>('getAppVersionCode');
+    if (!PlatformInfo.supportsNativeVideoBridge) return null;
+    try {
+      return await _methodChannel.invokeMethod<int>('getAppVersionCode');
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<Uint8List?> readClipboardImage() async {
-    if (!Platform.isAndroid) return null;
+    if (!PlatformInfo.supportsNativeVideoBridge) return null;
     try {
       return await _methodChannel.invokeMethod<Uint8List>('readClipboardImage');
     } catch (_) {
@@ -195,7 +205,9 @@ class PlatformBridge {
   }
 
   Future<bool> writeClipboardImage(Uint8List imageBytes) async {
-    if (!Platform.isAndroid || imageBytes.isEmpty) return false;
+    if (!PlatformInfo.supportsNativeVideoBridge || imageBytes.isEmpty) {
+      return false;
+    }
     try {
       return await _methodChannel.invokeMethod<bool>(
             'writeClipboardImage',
@@ -208,7 +220,7 @@ class PlatformBridge {
   }
 
   Stream<NativeInputEvent> get events {
-    if (!Platform.isAndroid) {
+    if (!PlatformInfo.supportsNativeVideoBridge) {
       return const Stream.empty();
     }
     _events ??= _eventChannel
@@ -263,7 +275,7 @@ class PlatformBridge {
     int width = 1920,
     int height = 1080,
   }) async {
-    if (!Platform.isAndroid) return null;
+    if (!PlatformInfo.supportsNativeVideoBridge) return null;
     try {
       final res = await _methodChannel.invokeMapMethod<String, dynamic>(
         'createSurface',
@@ -280,7 +292,7 @@ class PlatformBridge {
   }
 
   Future<void> resizeSurface({required int width, required int height}) async {
-    if (!Platform.isAndroid) return;
+    if (!PlatformInfo.supportsNativeVideoBridge) return;
     try {
       await _methodChannel.invokeMethod('resizeSurface', {
         'width': width,
@@ -290,7 +302,7 @@ class PlatformBridge {
   }
 
   Future<int> rebindSurface() async {
-    if (!Platform.isAndroid) return 0;
+    if (!PlatformInfo.supportsNativeVideoBridge) return 0;
     try {
       return await _methodChannel.invokeMethod<int>('rebindSurface') ?? 0;
     } catch (_) {
@@ -299,14 +311,14 @@ class PlatformBridge {
   }
 
   Future<void> destroySurface() async {
-    if (!Platform.isAndroid) return;
+    if (!PlatformInfo.supportsNativeVideoBridge) return;
     try {
       await _methodChannel.invokeMethod('destroySurface');
     } catch (_) {}
   }
 
   Future<bool> setPointerCapture(bool enabled) async {
-    if (!Platform.isAndroid) return false;
+    if (!PlatformInfo.supportsNativeVideoBridge) return false;
     try {
       return await _methodChannel.invokeMethod<bool>('setPointerCapture', {
             'enabled': enabled,
@@ -318,7 +330,7 @@ class PlatformBridge {
   }
 
   Future<void> setImmersiveMode(bool enabled) async {
-    if (!Platform.isAndroid) return;
+    if (!PlatformInfo.supportsNativeVideoBridge) return;
     try {
       await _methodChannel.invokeMethod('setImmersiveMode', {
         'enabled': enabled,
@@ -328,7 +340,7 @@ class PlatformBridge {
 
   /// 0 = follow the system rotation setting, 1 = portrait, 2 = landscape.
   Future<void> setOrientationLock(int mode) async {
-    if (!Platform.isAndroid) return;
+    if (!PlatformInfo.supportsNativeVideoBridge) return;
     try {
       await _methodChannel.invokeMethod('setOrientationLock', {'mode': mode});
     } catch (_) {}
@@ -337,7 +349,7 @@ class PlatformBridge {
   /// Center-crops and compresses raw image bytes into a 128x128 JPEG data URI
   /// within the server's avatar size limit (<= 48 KiB target, <= 64 KiB max).
   Future<String?> compressAvatar(Uint8List bytes) async {
-    if (!Platform.isAndroid || bytes.isEmpty) return null;
+    if (!PlatformInfo.supportsNativeVideoBridge || bytes.isEmpty) return null;
     try {
       final res = await _methodChannel.invokeMethod<String>('compressAvatar', {
         'bytes': bytes,
@@ -366,7 +378,7 @@ class PlatformBridge {
     String appName = '',
     String fromDevice = '',
   }) async {
-    if (!Platform.isAndroid) return false;
+    if (!PlatformInfo.supportsNativeVideoBridge) return false;
     try {
       return await _methodChannel.invokeMethod<bool>('showMirroredNotification', {
             'title': title,
@@ -381,7 +393,7 @@ class PlatformBridge {
   }
 
   Future<bool> requestPostNotificationsPermission() async {
-    if (!Platform.isAndroid) return false;
+    if (!PlatformInfo.supportsNativeVideoBridge) return false;
     try {
       return await _methodChannel.invokeMethod<bool>(
             'requestPostNotificationsPermission',
@@ -393,7 +405,7 @@ class PlatformBridge {
   }
 
   Future<bool> isPostNotificationsGranted() async {
-    if (!Platform.isAndroid) return false;
+    if (!PlatformInfo.supportsNativeVideoBridge) return false;
     try {
       return await _methodChannel.invokeMethod<bool>(
             'isPostNotificationsGranted',

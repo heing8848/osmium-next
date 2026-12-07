@@ -1001,6 +1001,17 @@ class AuxTransferChannel {
         }
       } catch (_) {}
     }
+    if (Platform.isMacOS) {
+      try {
+        final dl = await getDownloadsDirectory();
+        if (dl != null) {
+          final dir = Directory('${dl.path}/Osmium');
+          if (!dir.existsSync()) dir.createSync(recursive: true);
+          _downloadDirPath = dir.path;
+          return _downloadDirPath;
+        }
+      } catch (_) {}
+    }
     final appDoc = await getApplicationDocumentsDirectory();
     final fallback = Directory('${appDoc.path}/OsmiumReceived');
     if (!fallback.existsSync()) fallback.createSync(recursive: true);

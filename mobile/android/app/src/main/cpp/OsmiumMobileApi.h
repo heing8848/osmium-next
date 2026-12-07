@@ -7,7 +7,7 @@ extern "C" {
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
-#define OSMIUM_MOBILE_API __attribute__((visibility("default")))
+#define OSMIUM_MOBILE_API __attribute__((visibility("default"), used))
 #else
 #define OSMIUM_MOBILE_API
 #endif

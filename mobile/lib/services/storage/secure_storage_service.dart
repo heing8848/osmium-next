@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
@@ -43,14 +45,57 @@ class SecureStorageService {
   static const _kAccountSessionKey = 'osmium_account_session_v1';
   static const _kTurnPasswordKey = 'osmium_turn_password_v1';
   static const _kPeerWinCredPrefix = 'osmium_peer_win_cred_v1_';
+  static const _kFallbackPrefix = 'osmium_sec_fb_';
 
   final FlutterSecureStorage _storage = const FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
 
+  // Unsigned/ad-hoc macOS builds lack a paid Apple Developer keychain-access-groups
+  // entitlement (-34018), so fall back cleanly to SharedPreferences when Keychain fails.
+  Future<String?> _readSafe(String key) async {
+    try {
+      final v = await _storage.read(key: key);
+      if (v != null && v.isNotEmpty) return v;
+    } catch (_) {}
+    if (Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        return prefs.getString('$_kFallbackPrefix$key');
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  Future<void> _writeSafe(String key, String value) async {
+    try {
+      await _storage.write(key: key, value: value);
+      return;
+    } catch (_) {
+      if (Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('$_kFallbackPrefix$key', value);
+        return;
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _deleteSafe(String key) async {
+    try {
+      await _storage.delete(key: key);
+    } catch (_) {}
+    if (Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('$_kFallbackPrefix$key');
+      } catch (_) {}
+    }
+  }
+
   Future<AccountSessionData?> loadAccountSession() async {
     try {
-      final raw = await _storage.read(key: _kAccountSessionKey);
+      final raw = await _readSafe(_kAccountSessionKey);
       if (raw == null || raw.isEmpty) return null;
       final map = jsonDecode(raw) as Map<String, dynamic>;
       return AccountSessionData.fromStoredJson(map);
@@ -60,19 +105,16 @@ class SecureStorageService {
   }
 
   Future<void> saveAccountSession(AccountSessionData session) async {
-    await _storage.write(
-      key: _kAccountSessionKey,
-      value: jsonEncode(session.toJson()),
-    );
+    await _writeSafe(_kAccountSessionKey, jsonEncode(session.toJson()));
   }
 
   Future<void> clearAccountSession() async {
-    await _storage.delete(key: _kAccountSessionKey);
+    await _deleteSafe(_kAccountSessionKey);
   }
 
   Future<String> loadTurnPassword() async {
     try {
-      return await _storage.read(key: _kTurnPasswordKey) ?? '';
+      return await _readSafe(_kTurnPasswordKey) ?? '';
     } catch (_) {
       return '';
     }
@@ -81,9 +123,9 @@ class SecureStorageService {
   Future<void> saveTurnPassword(String password) async {
     try {
       if (password.isEmpty) {
-        await _storage.delete(key: _kTurnPasswordKey);
+        await _deleteSafe(_kTurnPasswordKey);
       } else {
-        await _storage.write(key: _kTurnPasswordKey, value: password);
+        await _writeSafe(_kTurnPasswordKey, password);
       }
     } catch (_) {}
   }
@@ -94,7 +136,7 @@ class SecureStorageService {
     final norm = DeviceIdentity.normalizeDeviceId(deviceId);
     if (norm.isEmpty) return const PeerWindowsCredential();
     try {
-      final raw = await _storage.read(key: '$_kPeerWinCredPrefix$norm');
+      final raw = await _readSafe('$_kPeerWinCredPrefix$norm');
       if (raw == null || raw.isEmpty) return const PeerWindowsCredential();
       final map = jsonDecode(raw);
       if (map is Map<String, dynamic>) {
@@ -115,11 +157,11 @@ class SecureStorageService {
     if (norm.isEmpty) return;
     try {
       if (!cred.hasAny) {
-        await _storage.delete(key: '$_kPeerWinCredPrefix$norm');
+        await _deleteSafe('$_kPeerWinCredPrefix$norm');
       } else {
-        await _storage.write(
-          key: '$_kPeerWinCredPrefix$norm',
-          value: jsonEncode(cred.toJson()),
+        await _writeSafe(
+          '$_kPeerWinCredPrefix$norm',
+          jsonEncode(cred.toJson()),
         );
       }
     } catch (_) {}
@@ -129,7 +171,7 @@ class SecureStorageService {
     final norm = DeviceIdentity.normalizeDeviceId(deviceId);
     if (norm.isEmpty) return;
     try {
-      await _storage.delete(key: '$_kPeerWinCredPrefix$norm');
+      await _deleteSafe('$_kPeerWinCredPrefix$norm');
     } catch (_) {}
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
@@ -1148,7 +1149,77 @@ class TouchControlLayerState extends State<TouchControlLayer>
     }
   }
 
+  // Desktop mouse button bitmask for macOS / iPadOS pointer / OTG mouse input.
+  int _desktopMouseButtonsMask = 0;
+
+  static int _flutterButtonBitToOsmium(int bit) {
+    if (bit == kPrimaryMouseButton) return 1;
+    if (bit == kSecondaryMouseButton) return 2;
+    if (bit == kMiddleMouseButton) return 3;
+    if (bit == kBackMouseButton) return 4;
+    if (bit == kForwardMouseButton) return 5;
+    return 0;
+  }
+
+  static const List<int> _desktopButtonBits = [
+    kPrimaryMouseButton,
+    kSecondaryMouseButton,
+    kMiddleMouseButton,
+    kBackMouseButton,
+    kForwardMouseButton,
+  ];
+
+  void _syncDesktopMouseButtons(int nextMask) {
+    if (nextMask == _desktopMouseButtonsMask) return;
+    for (final bit in _desktopButtonBits) {
+      final wasDown = (_desktopMouseButtonsMask & bit) != 0;
+      final isDown = (nextMask & bit) != 0;
+      if (wasDown != isDown) {
+        final btn = _flutterButtonBitToOsmium(bit);
+        if (btn > 0) {
+          widget.controller.sendMouseButton(btn, isDown);
+        }
+      }
+    }
+    _desktopMouseButtonsMask = nextMask;
+  }
+
+  void _onDesktopPointerHover(PointerHoverEvent e, Size viewport) {
+    if (e.kind != PointerDeviceKind.mouse) return;
+    final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
+    _cursorNorm.value = norm;
+    _lastInteractionNorm = norm;
+    widget.controller.sendAbsoluteMouse(norm.dx, norm.dy);
+  }
+
+  void _onDesktopPointerSignal(PointerSignalEvent e, Size viewport) {
+    if (e is! PointerScrollEvent) return;
+    widget.onUserInteraction();
+    final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
+    _cursorNorm.value = norm;
+    widget.controller.sendAbsoluteMouse(norm.dx, norm.dy);
+    final sign = widget.reverseScrollDirection ? -1 : 1;
+    final scale = 3.0 * widget.scrollSensitivity.clamp(0.4, 2.5);
+    final dy = (-e.scrollDelta.dy * scale).round().clamp(-1200, 1200) * sign;
+    final dx = (e.scrollDelta.dx * scale).round().clamp(-1200, 1200) * sign;
+    if (dx != 0 || dy != 0) {
+      widget.controller.sendMouseWheel(dx: dx, dy: dy);
+    }
+  }
+
   void _onPointerDown(PointerDownEvent e, Size viewport) {
+    if (e.kind == PointerDeviceKind.mouse) {
+      widget.onUserInteraction();
+      final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
+      _cursorNorm.value = norm;
+      _lastInteractionNorm = norm;
+      if (!_isGameRelativeActive) {
+        widget.controller.sendAbsoluteMouseReliable(norm.dx, norm.dy);
+      }
+      final mask = e.buttons != 0 ? e.buttons : kPrimaryMouseButton;
+      _syncDesktopMouseButtons(mask);
+      return;
+    }
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     _pruneStalePointers(nowMs);
     _pointerLastSeenMs[e.pointer] = nowMs;
@@ -1386,6 +1457,21 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _onPointerMove(PointerMoveEvent e, Size viewport) {
+    if (e.kind == PointerDeviceKind.mouse) {
+      final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
+      _cursorNorm.value = norm;
+      _lastInteractionNorm = norm;
+      if (_isGameRelativeActive) {
+        widget.controller.sendRelativeMouse(
+          e.delta.dx * widget.sensitivity,
+          e.delta.dy * widget.sensitivity,
+        );
+      } else {
+        widget.controller.sendAbsoluteMouse(norm.dx, norm.dy);
+      }
+      _syncDesktopMouseButtons(e.buttons);
+      return;
+    }
     _pointerLastSeenMs[e.pointer] = DateTime.now().millisecondsSinceEpoch;
     if (_isGameRelativeActive ||
         e.pointer == _gameLookPointer ||
@@ -1606,6 +1692,15 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _onPointerUp(PointerUpEvent e, Size viewport) {
+    if (e.kind == PointerDeviceKind.mouse) {
+      final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
+      _cursorNorm.value = norm;
+      if (!_isGameRelativeActive) {
+        widget.controller.sendAbsoluteMouseReliable(norm.dx, norm.dy);
+      }
+      _syncDesktopMouseButtons(e.buttons);
+      return;
+    }
     _pointerLastSeenMs.remove(e.pointer);
     if (e.pointer == _gameLookPointer ||
         _gameAuxPointers.containsKey(e.pointer)) {
@@ -1746,6 +1841,10 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _onPointerCancel(PointerCancelEvent e, Size viewport) {
+    if (e.kind == PointerDeviceKind.mouse) {
+      _syncDesktopMouseButtons(0);
+      return;
+    }
     _pointerLastSeenMs.remove(e.pointer);
     if (e.pointer == _gameLookPointer ||
         _gameAuxPointers.containsKey(e.pointer)) {
@@ -2281,9 +2380,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
               },
             ),
 
-            // Gesture surface
+            // Gesture & desktop pointer surface
             Listener(
               behavior: HitTestBehavior.opaque,
+              onPointerHover: (e) => _onDesktopPointerHover(e, viewport),
+              onPointerSignal: (e) => _onDesktopPointerSignal(e, viewport),
               onPointerDown: (e) => _onPointerDown(e, viewport),
               onPointerMove: (e) => _onPointerMove(e, viewport),
               onPointerUp: (e) => _onPointerUp(e, viewport),

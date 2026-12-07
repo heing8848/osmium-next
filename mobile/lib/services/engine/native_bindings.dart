@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 
+import '../../core/utils/platform_info.dart';
+
 final class OsmiumMobileClientConfigStruct extends Struct {
   @Int32()
   external int desiredWidth;
@@ -575,9 +577,20 @@ class NativeBindings {
 
   static NativeBindings? tryLoad() {
     if (_instance != null) return _instance;
-    if (!Platform.isAndroid) return null;
     try {
-      final lib = DynamicLibrary.open('libosmium_mobile_engine.so');
+      DynamicLibrary? lib;
+      if (Platform.isAndroid || PlatformInfo.isOhos) {
+        lib = DynamicLibrary.open('libosmium_mobile_engine.so');
+      } else if (Platform.isIOS) {
+        lib = DynamicLibrary.process();
+      } else if (Platform.isMacOS) {
+        try {
+          lib = DynamicLibrary.open('libosmium_mobile_engine.dylib');
+        } catch (_) {
+          lib = DynamicLibrary.process();
+        }
+      }
+      if (lib == null) return null;
       _instance = NativeBindings._(lib);
       return _instance;
     } catch (_) {

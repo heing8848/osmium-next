@@ -1,10 +1,10 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/models/device_identity.dart';
 import '../../core/models/osmium_settings.dart';
+import '../../core/utils/platform_info.dart';
 import 'secure_storage_service.dart';
 
 class SettingsRepository {
@@ -51,7 +51,7 @@ class SettingsRepository {
     }
     var name = prefs.getString(_kDeviceName) ?? '';
     if (name.trim().isEmpty) {
-      name = Platform.isAndroid ? 'Android Phone' : 'Osmium Mobile';
+      name = PlatformInfo.defaultDeviceName;
       await prefs.setString(_kDeviceName, name);
     }
     return DeviceIdentity(deviceId: id, deviceName: name, deviceSecret: secret);

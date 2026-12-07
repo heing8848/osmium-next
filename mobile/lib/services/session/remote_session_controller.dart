@@ -17,6 +17,7 @@ import '../../core/models/device_identity.dart';
 import '../../core/models/host_status.dart';
 import '../../core/models/osmium_settings.dart';
 import '../../core/models/session_scenarios.dart';
+import '../../core/utils/platform_info.dart';
 import '../../main.dart' show OsmiumHttpOverrides;
 import '../engine/osmium_engine.dart';
 import '../engine/platform_bridge.dart';
@@ -1452,7 +1453,9 @@ class RemoteSessionController extends ChangeNotifier {
         if (_virtualSpeaker || _micEnabled) {
           var micReady = false;
           if (_micEnabled) {
-            final granted = await Permission.microphone.isGranted;
+            final granted = PlatformInfo.supportsPermissionHandler
+                ? await Permission.microphone.isGranted
+                : true;
             if (granted) {
               micReady =
                   _localImeMicPaused ||
@@ -3184,7 +3187,7 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   Future<void> toggleMicPassthrough() async {
-    if (!_micEnabled) {
+    if (!_micEnabled && PlatformInfo.supportsPermissionHandler) {
       final status = await Permission.microphone.request();
       if (!status.isGranted) {
         _emitToast('请授予麦克风权限');

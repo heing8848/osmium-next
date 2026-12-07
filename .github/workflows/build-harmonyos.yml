@@ -1,0 +1,112 @@
+name: Build HarmonyOS NEXT (Phone / Tablet / 2in1 PC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag (e.g. next-2.12) to attach built HAP asset"
+        type: string
+        required: false
+        default: ""
+  push:
+    tags:
+      - "next-*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: osmium-harmonyos-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-harmonyos:
+    name: Build HarmonyOS NEXT HAP (arm64-v8a + x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve version tag
+        id: meta
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            tag="${{ inputs.release_tag }}"
+            attach="${{ inputs.release_tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            attach="${tag}"
+          else
+            tag="dev-${GITHUB_SHA:0:7}"
+            attach=""
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "attach_tag=${attach}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup HarmonyOS NEXT CLI tools & SDK
+        uses: ErBWs/setup-ohos@v2
+        with:
+          version: "6.1.1.280"
+          cache: true
+
+      - name: Install OHPM dependencies & build HAP
+        working-directory: harmonyos
+        shell: bash
+        env:
+          DEVECO_SDK_HOME: ${{ env.HOS_SDK_HOME }}
+        run: |
+          set -euo pipefail
+          echo "HOS_SDK_HOME=${HOS_SDK_HOME}"
+          echo "OHOS_NDK_HOME=${OHOS_NDK_HOME}"
+          ohpm --version
+          hvigorw --version --accept-license || true
+          ohpm install --all
+          hvigorw assembleHap --mode module -p product=default -p buildMode=release --no-daemon
+
+      - name: Verify native .so binaries & stage HAP
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          HAP_SRC=$(find harmonyos/entry/build/default/outputs -name "*.hap" | head -n 1)
+          if [ -z "${HAP_SRC}" ] || [ ! -f "${HAP_SRC}" ]; then
+            echo "::error::No HAP output generated under harmonyos/entry/build/default/outputs"
+            find harmonyos -maxdepth 5
+            exit 1
+          fi
+          echo "Found HAP: ${HAP_SRC}"
+          unzip -l "${HAP_SRC}" | grep "libosmium_mobile_engine.so"
+          unzip -l "${HAP_SRC}" | grep -q "libs/arm64-v8a/libosmium_mobile_engine.so"
+          unzip -l "${HAP_SRC}" | grep -q "libs/x86_64/libosmium_mobile_engine.so"
+
+          OUT_DIR="harmonyos-dist"
+          rm -rf "${OUT_DIR}"
+          mkdir -p "${OUT_DIR}"
+          HAP_NAME="Osmium-${TAG}-HarmonyOS-NEXT-unsigned.hap"
+          cp "${HAP_SRC}" "${OUT_DIR}/${HAP_NAME}"
+          (cd "${OUT_DIR}" && sha256sum "${HAP_NAME}" > "SHA256SUMS-HarmonyOS.txt")
+          ls -lh "${OUT_DIR}"
+
+      - name: Upload HarmonyOS NEXT HAP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Osmium-HarmonyOS-NEXT-${{ steps.meta.outputs.tag }}
+          path: harmonyos-dist/*
+          if-no-files-found: error
+
+      - name: Attach HarmonyOS NEXT HAP to GitHub Release
+        if: ${{ steps.meta.outputs.attach_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.attach_tag }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "harmonyos-dist/Osmium-${TAG}-HarmonyOS-NEXT-unsigned.hap" --clobber
+          else
+            echo "::notice::Release ${TAG} does not exist yet; artifact uploaded to workflow run only."
+          fi
