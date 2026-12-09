@@ -11,13 +11,13 @@
   <h1>Osmium Next</h1>
 
   <p>
-    <strong>4K 240FPS Ultra-Low-Latency Remote Desktop · Native Tailscale Direct Connect · 3D Gaming HID · High-Speed File Transfer · Cross-Device Info &amp; Message Hub</strong><br />
-    <strong>开源超低延迟远程桌面 · Tailscale 原生直连 · 3D 游戏硬件键鼠 · 高速文件传输 · 跨设备信息传递助手（通知镜像 / 剪贴板 / AI Agent 控制台）</strong><br />
+    <strong>4K 240FPS Ultra-Low-Latency Remote Desktop · Native Tailscale Direct Connect · Dedicated Phone / Tablet(iPad) / Dual &amp; Tri-Foldable UX · 3D Gaming HID · High-Speed File Transfer</strong><br />
+    <strong>开源超低延迟远程桌面 · Tailscale 原生直连 · 移动三形态独立专属优化（手机 / 平板·iPad / 双折与三折叠）· 3D 游戏硬件键鼠 · 跨设备信息传递助手</strong><br />
     <sub>An enhanced open-source evolution based on <a href="https://github.com/OsmiumRemote/Osmium"><strong>Osmium (OsmiumRemote/Osmium)</strong></a> · Free, MIT-Licensed Alternative to <strong>UU Remote (UU远程) · ToDesk · Sunlogin (向日葵) · Parsec · Moonlight / Sunshine · RustDesk · AnyDesk · TeamViewer</strong></sub>
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.14-2563EB?style=for-the-badge" alt="Latest Version next-2.14" /></a>
+    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.15-2563EB?style=for-the-badge" alt="Latest Version next-2.15" /></a>
     <a href="https://github.com/heing8848/osmium-next/releases"><img src="https://img.shields.io/github/downloads/heing8848/osmium-next/total?style=for-the-badge&color=0891B2&label=Downloads" alt="GitHub Downloads" /></a>
     <img src="https://img.shields.io/badge/Protocol-1.3.0.0-0EA5E9?style=for-the-badge" alt="Protocol 1.3.0.0" />
     <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20(ARM%2BIntel)%20%7C%20iOS%2FiPad%20%7C%20Android%20%7C%20HarmonyOS%20NEXT-10B981?style=for-the-badge" alt="Windows, macOS ARM64 & Intel, iOS/iPadOS, Android, HarmonyOS NEXT" />
@@ -39,6 +39,7 @@
 
   <p>
     <a href="#multi-platform-downloads">Downloads (All Platforms)</a> ·
+    <a href="#dedicated-3-form-factor-mobile-ux-phone--tablet--ipad--dual-fold--tri-fold">Phone / Tablet / Foldable UX</a> ·
     <a href="#why-osmium-next">Why Osmium Next</a> ·
     <a href="#tailscale-direct-connect-guide">Tailscale Setup</a> ·
     <a href="#comparison">Comparison</a> ·
@@ -53,11 +54,11 @@
 | Platform | Architecture / Form Factor | Package | Native Engine & Notes |
 |---|---|---|---|
 | **Windows 10 / 11** | `x64` (Host + Client) | `Osmium-next-*-Windows-Setup.exe` | Full Host + Client, 1000Hz USB/IP HID, Super Virtual Display, `OsmiumSvc`, Second-Display Mode |
-| **Android 8+ / HarmonyOS 4.x** | `arm64-v8a` (Client + Host) | `Osmium-next-*-Android.apk` | MediaCodec + AAudio + Android Host Mode + Notification Mirror |
-| **macOS (Apple Silicon)** | `arm64` (M1 / M2 / M3 / M4) | `Osmium-next-*-macOS-arm64.dmg` | Hardware **VideoToolbox** H.264/HEVC Metal Zero-Copy + CoreAudio Opus + Native Mouse/Trackpad/Keyboard |
+| **Android 8+ / HarmonyOS 4.x** | `arm64-v8a` (**Phone / Tablet / Dual & Tri-Fold**) | `Osmium-next-*-Android.apk` | MediaCodec + AAudio + **Dedicated 3-Form-Factor UX (incl. Foldable Tabletop & 2+1 Dock)** + Android Host + Notification Mirror |
+| **macOS (Apple Silicon)** | `arm64` (M1 / M2 / M3 / M4) | `Osmium-next-*-macOS-arm64.dmg` | Hardware **VideoToolbox** H.264/HEVC Metal Zero-Copy + CoreAudio Opus + Native Mouse/Trackpad/Keyboard (`Cmd→Ctrl`) |
 | **macOS (Intel)** | `x86_64` | `Osmium-next-*-macOS-x86_64.dmg` | Hardware **VideoToolbox** + CoreAudio Opus + Native Desktop Input |
-| **iPhone & iPad (iOS / iPadOS 15+)** | `arm64` (`UIDeviceFamily 1,2`) | `Osmium-next-*-iOS-iPadOS.ipa` | Hardware **VideoToolbox** Metal Zero-Copy + Touch / Magic Keyboard / Mouse (sideload via AltStore, SideStore, TrollStore, or Sideloadly) |
-| **HarmonyOS NEXT (鸿蒙 5 / 6)** | `arm64-v8a` + `x86_64` (`phone`, `tablet`, `2in1` PC) | `Osmium-next-*-HarmonyOS-NEXT-unsigned.hap` | Native ArkTS + C++20 NAPI + **OH_VideoDecoder** + **OHAudio** (sign with DevEco Studio / Huawei cert to install on HarmonyOS NEXT phones, tablets & HarmonyOS PC) |
+| **iPhone & iPad (iOS / iPadOS 15+)** | `arm64` (**iPhone + Dedicated iPadOS Layout**) | `Osmium-next-*-iOS-iPadOS.ipa` | Hardware **VideoToolbox** Metal Zero-Copy + **iPad Side Rail, Top PC Shortcut Dock, Magic Keyboard Trackpad Scroll, Apple Pencil & Native L/M/R Mouse** (AltStore / SideStore / TrollStore / Sideloadly) |
+| **HarmonyOS NEXT (鸿蒙 5 / 6)** | `arm64-v8a` + `x86_64` (**Phone / Tablet / Mate X Dual-Fold / Mate XT Tri-Fold / `2in1` PC**) | `Osmium-next-*-HarmonyOS-NEXT-unsigned.hap` | Native ArkTS + C++20 NAPI + **OH_VideoDecoder** + **`@ohos.display` Multi-Fold Tabletop & 2+1 Side-Wing Dock** + **OHAudio** |
 
 > **macOS first-launch tip**: Because GitHub DMG builds are ad-hoc signed without a paid Apple notarization fee, if macOS Gatekeeper warns on first open, run `xattr -dr com.apple.quarantine /Applications/Osmium.app` or right-click → **Open**.
 
@@ -73,7 +74,21 @@ Most remote desktop tools force an ugly trade-off: gaming streamers (**Moonlight
 
 ---
 
-## Key Highlights (`next-2.14`)
+## Dedicated 3-Form-Factor Mobile UX: Phone · Tablet / iPad · Dual-Fold & Tri-Fold
+
+Unlike remote desktop apps that merely stretch a phone UI onto large screens, **Osmium Next treats mobile devices as three distinct first-class form factors — Phone, Tablet / iPad, and Foldable (Dual-Fold & Tri-Fold) — each with purpose-built navigation, input ergonomics, and hardware-sensor integration:**
+
+| Mobile Form Factor | Target Hardware | Purpose-Built Osmium Next Optimizations |
+|---|---|---|
+| **📱 Phone** | iPhone / Android / HarmonyOS Phones | Compact one-handed floating glass dock, natural 1-finger scroll & tap (`directTouch`), floating mouse pad (`precisionMouse`), `1.2px` 3D free-look (`gameRelative`), **coordinate-verified tap-inside-input-only IME**, plus optional manual half-screen dock |
+| **📲 Tablet & iPad** | iPad / iPad Pro / Android Tablets / MatePad | Adaptive **left-side glass `NavigationRail` + 2–3 column live device wall + 6–8 column Quick Launch**; collapsible **top PC Shortcut Dock** (`Esc / Tab / Ctrl / Alt / Win / Shift / Arrows / F1–F12` + 1-tap session actions); full **Magic Keyboard 2-finger trackpad scroll, Apple Pencil pointer, accurate L/M/R mouse button protocol, hidden local cursor (no double pointer), and `Cmd → Ctrl` mapping** |
+| **📖 Dual-Fold & Tri-Fold** | Galaxy Z Fold / Huawei Mate X / Huawei Mate XT | Native Android Jetpack `DisplayFeature` hinge awareness & HarmonyOS `@ohos.display` multi-fold status with **350ms fold-transition debounce (zero stream drops)** and **zero-overlap crease avoidance**:<br>• **Dual-Fold Tabletop Mini-Laptop Mode**: unobstructed remote desktop on top half + automatic bottom **3-mode workspace dock** — (1) **Full PC Virtual Keyboard** (`Esc/Tab/Ctrl/Alt/Win/Arrows/F1–F12`), (2) **Precision Large Trackpad + physical L/M/R buttons & scroll rail**, (3) **Shortcut Macro Deck** (Copy/Paste/Undo/Alt+Tab/Win+D/Screenshot/TaskMgr + custom combos);<br>• **Dual-Fold Square Smart Dock**: turns the lower letterbox area of square (~1:1 / 4:3) foldables into a collapsible dock;<br>• **Tri-Fold `2+1` Side-Wing & 10" Expanded Mode**: full 3-panel unfold enters tablet UX; folding one outer wing enters **2/3 primary screen + 1/3 dedicated side-wing dock** (left, right, or portrait bottom) |
+
+> **Preview & use on any device**: Under **Settings → Form Factor & Foldable Adaptation** (or live inside the Session Control Panel), switch freely between `Auto`, `Phone`, `Tablet / iPad`, `Dual-Fold Tabletop`, and `Tri-Fold 2+1` — letting any phone or tablet user test or use the split keyboard/trackpad dock anytime.
+
+---
+
+## Key Highlights (`next-2.15`)
 
 ### 1. Native Tailscale & Mesh Direct Connect (Zero Port Forwarding)
 - **Tier-0 Tailscale Dual-Stack Engine**: Auto-discovers **Tailscale IPv4 (`100.64.0.0/10` `ts4`) & IPv6 (`fd7a:115c:a1e0::/48` `ts6`)**, plus **ZeroTier, EasyTier, WireGuard, Nebula, and NetBird** — automatically bypassing Clash/Mihomo/proxy TUNs and `198.18.0.0/15` Fake-IP traps.
@@ -124,7 +139,8 @@ Most remote desktop tools force an ugly trade-off: gaming streamers (**Moonlight
 | **Cross-Device Message Hub (Notifications + Clipboard + AI Agent)** | **Built-in Always-On** | No | No | Clipboard only | Clipboard only |
 | **1-Second Super Virtual Display + 5-Monitor Safety** | **Built-in** | Paid | Plugin | Limited | Paid VIP |
 | **Windows ↔ Android Bidirectional (incl. Android Host)** | **Yes** | No Android Host | No Android Host | Yes | Paid |
-| **Multi-Platform Coverage** | **Windows / macOS (ARM+Intel) / iPhone & iPad / Android / HarmonyOS NEXT (Phone+PC)** | Win/macOS/Linux/Android | Multi | Multi | Multi (Paid) |
+| **Dedicated 3-Form-Factor Mobile UX (Phone / iPad·Tablet / Dual & Tri-Fold Dock)** | **Built-in (3 Distinct Layouts + Hinge Dock)** | Stretched Phone | Basic | Stretched Phone | Tablet Only (No Fold Dock) |
+| **Multi-Platform Coverage** | **Windows / macOS (ARM+Intel) / iPhone & iPad / Android / HarmonyOS NEXT (Phone+Tablet+Fold+PC)** | Win/macOS/Linux/Android | Multi | Multi | Multi (Paid) |
 | **Self-Hosted Signaling / Relay / TURN** | **1-Command Node.js** | No | N/A | Yes | No |
 
 ---

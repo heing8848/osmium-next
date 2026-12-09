@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
 
 import '../../../core/constants/osmium_constants.dart';
+import '../../../core/layout/device_form_factor.dart';
 import '../../../core/models/host_status.dart';
 import '../../../core/models/osmium_settings.dart';
 import '../../../core/models/session_scenarios.dart';
@@ -17,10 +18,12 @@ import 'connect_transition_overlay.dart';
 import 'control_panel_sheet.dart';
 import 'file_transfer_sheet.dart';
 import 'floating_session_bubble.dart';
+import 'foldable_workspace_dock.dart';
 import 'game_overlay_layer.dart';
 import 'osd_capsule.dart';
 import 'session_rail.dart';
 import 'session_signals.dart';
+import 'tablet_session_dock.dart';
 import 'touch_control_layer.dart';
 import 'virtual_keyboard_overlay.dart';
 
@@ -85,6 +88,13 @@ class _SessionViewState extends State<SessionView>
   bool _editingGameOverlay = false;
   int _activeTransferCount = 0;
 
+  // 3-form-factor & foldable workspace state (dual-fold tabletop / square /
+  // tri-fold 2+1 side wing / manual split dock toggle + 350ms fold debounce).
+  bool _foldDockCollapsed = false;
+  bool _manualSplitDock = false;
+  late FoldDockTab _activeFoldDockTab;
+  Timer? _metricsDebounceTimer;
+
   // Per-device encrypted Windows password / Hello PIN for Lock Screen,
   // Windows Security (CredentialUIBroker.exe), and UAC one-tap autofill.
   PeerWindowsCredential _savedPeerCred = const PeerWindowsCredential();
@@ -107,6 +117,7 @@ class _SessionViewState extends State<SessionView>
   void initState() {
     super.initState();
     _railFolded = widget.settings.edgeRailFolded;
+    _activeFoldDockTab = widget.settings.foldableDefaultDockTab;
     WidgetsBinding.instance.addObserver(this);
     _videoReveal = AnimationController(
       vsync: this,
@@ -422,9 +433,16 @@ class _SessionViewState extends State<SessionView>
     final views = WidgetsBinding.instance.platformDispatcher.views;
     if (views.isEmpty) return;
     final sz = views.first.physicalSize;
-    if (sz.width > 0 && sz.height > 0) {
-      widget.controller.onDeviceOrientationChanged(sz.height > sz.width);
-    }
+    if (sz.width <= 0 || sz.height <= 0) return;
+    final isPortrait = sz.height > sz.width;
+    // Debounce orientation/fold transitions (350ms) so dual-fold and tri-fold
+    // 1->2->3 screen transitions or iPad Stage Manager window drags never spam
+    // virtual display reconfigurations or flicker the video surface.
+    _metricsDebounceTimer?.cancel();
+    _metricsDebounceTimer = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted) return;
+      widget.controller.onDeviceOrientationChanged(isPortrait);
+    });
   }
 
   @override
@@ -458,10 +476,19 @@ class _SessionViewState extends State<SessionView>
     if (widget.settings.edgeRailFolded != oldWidget.settings.edgeRailFolded) {
       _railFolded = widget.settings.edgeRailFolded;
     }
+    if (widget.settings.foldableDefaultDockTab !=
+        oldWidget.settings.foldableDefaultDockTab) {
+      _activeFoldDockTab = widget.settings.foldableDefaultDockTab;
+    }
+    if (widget.settings.formFactorOverride !=
+        oldWidget.settings.formFactorOverride) {
+      _foldDockCollapsed = false;
+    }
   }
 
   @override
   void dispose() {
+    _metricsDebounceTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     widget.signals.phase.removeListener(_onPhaseChanged);
     widget.signals.firstFrame.removeListener(_onFirstFrame);
@@ -669,8 +696,21 @@ class _SessionViewState extends State<SessionView>
     final pad = MediaQuery.paddingOf(context);
     final isLandscape = size.width > size.height;
     final phase = widget.signals.phase.value;
+    final layout = DeviceLayoutResolver.of(
+      context,
+      override: settings.formFactorOverride,
+      autoTabletopDock: settings.foldableAutoTabletopDock,
+      squareBottomDock: settings.foldableSquareBottomDock,
+      dockCollapsedByUser: _foldDockCollapsed,
+      manualDockExpanded: _manualSplitDock,
+    );
+    final splitDockVisible =
+        layout.isSplitDockActive &&
+        phase == SessionPhase.streaming &&
+        widget.keyboardMode == KeyboardOverlayMode.none;
     final useEdgeRail =
-        settings.toolbarLayoutStyle == ToolbarLayoutStyle.edgeRail;
+        settings.toolbarLayoutStyle == ToolbarLayoutStyle.edgeRail &&
+        !splitDockVisible;
     final controlsVisible =
         phase == SessionPhase.streaming &&
         widget.keyboardMode == KeyboardOverlayMode.none;
@@ -687,6 +727,20 @@ class _SessionViewState extends State<SessionView>
               ? SessionRail.landscapeWidth + pad.right
               : SessionRail.portraitHeight + pad.bottom)
         : 0.0;
+    final primaryRect = splitDockVisible
+        ? layout.primaryViewportRect
+        : Rect.fromLTRB(
+            0,
+            0,
+            math.max(1.0, size.width - (isLandscape ? railExtent : 0)),
+            math.max(1.0, size.height - (isLandscape ? 0 : railExtent)),
+          );
+    final tabletDockVisible =
+        layout.supportsTabletSessionDock &&
+        settings.tabletShortcutBarEnabled &&
+        controlsVisible &&
+        !splitDockVisible &&
+        !_editingGameOverlay;
 
     // The session glass is always dark; Miuix switches, sliders and glass
     // rows must draw for it whatever the app theme is.
@@ -697,14 +751,20 @@ class _SessionViewState extends State<SessionView>
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // The video and its gesture surface share the area beside the dock.
-          Positioned.fill(
-            right: isLandscape ? railExtent : 0,
-            bottom: isLandscape ? 0 : railExtent,
+          // The video and its gesture surface occupy the primary pane (strictly
+          // clear of fold creases and any active foldable auxiliary dock).
+          Positioned.fromRect(
+            rect: primaryRect,
             child: MediaQuery.removePadding(
               context: context,
-              removeRight: railRightInset > 0,
-              removeBottom: railBottomInset > 0,
+              removeRight: railRightInset > 0 ||
+                  (splitDockVisible &&
+                      layout.dockPlacement == FoldDockPlacement.right),
+              removeLeft: splitDockVisible &&
+                  layout.dockPlacement == FoldDockPlacement.left,
+              removeBottom: railBottomInset > 0 ||
+                  (splitDockVisible &&
+                      layout.dockPlacement == FoldDockPlacement.bottom),
               child: ClipRect(
                 child: TouchControlLayer(
                   controller: widget.controller,
@@ -733,7 +793,8 @@ class _SessionViewState extends State<SessionView>
                   keyboardBar: _keyboardBar,
                   keyboardOpen: widget.keyboardMode != KeyboardOverlayMode.none,
                   showBottomDock: useEdgeRail,
-                  showPrecisionMousePad: settings.showPrecisionMousePad,
+                  showPrecisionMousePad:
+                      settings.showPrecisionMousePad && !splitDockVisible,
                   mousePadCollapsed: settings.mousePadCollapsed,
                   onMousePadCollapsedChanged: (collapsed) =>
                       widget.onSettingsChanged(
@@ -755,10 +816,147 @@ class _SessionViewState extends State<SessionView>
             ),
           ),
 
+          // Fold hinge / crease visual divider (guarantees zero overlap)
+          if (splitDockVisible && layout.activeHingeRect != null)
+            Positioned.fromRect(
+              rect: layout.activeHingeRect!,
+              child: Container(
+                key: const ValueKey<String>('foldableHingeDivider'),
+                color: const Color(0xFF05070B),
+                alignment: Alignment.center,
+                child: Container(
+                  width: layout.dockPlacement == FoldDockPlacement.bottom
+                      ? 44
+                      : 2,
+                  height: layout.dockPlacement == FoldDockPlacement.bottom
+                      ? 2
+                      : 44,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.22),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+            ),
+
+          // Dedicated Dual-Fold / Tri-Fold Auxiliary Workspace Dock
+          if (splitDockVisible)
+            Positioned.fromRect(
+              rect: layout.dockViewportRect,
+              child: FoldableWorkspaceDock(
+                controller: widget.controller,
+                signals: widget.signals,
+                settings: settings,
+                layout: layout,
+                activeTab: _activeFoldDockTab,
+                onTabChanged: (tab) {
+                  setState(() => _activeFoldDockTab = tab);
+                  widget.onSettingsChanged(
+                    settings.copyWith(foldableDefaultDockTab: tab),
+                  );
+                },
+                onCollapse: () {
+                  setState(() {
+                    _foldDockCollapsed = true;
+                    _manualSplitDock = false;
+                  });
+                },
+                onOpenSystemIme: () =>
+                    _setKeyboardMode(KeyboardOverlayMode.systemIme),
+              ),
+            ),
+
+          // Restore pill when user manually collapsed a foldable dock
+          if (controlsVisible &&
+              !splitDockVisible &&
+              _foldDockCollapsed &&
+              (layout.isFoldable ||
+                  settings.formFactorOverride ==
+                      FormFactorOverride.foldableDualTabletop ||
+                  settings.formFactorOverride ==
+                      FormFactorOverride.foldableTriSplit))
+            Positioned(
+              bottom: pad.bottom + 14,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: GestureDetector(
+                  key: const ValueKey<String>('foldableDockRestorePill'),
+                  onTap: () => setState(() => _foldDockCollapsed = false),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xD9121620),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: const Color(0xFF2B6DF8).withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.keyboard_arrow_up_rounded,
+                          size: 16,
+                          color: Color(0xFF93B8FF),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '展开${layout.dockHeaderLabel}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+          // Dedicated iPad / Tablet / Tri-Fold Expanded Top Shortcut Dock
+          if (tabletDockVisible)
+            TabletSessionDock(
+              controller: widget.controller,
+              signals: widget.signals,
+              settings: settings,
+              layout: layout,
+              keyboardMode: widget.keyboardMode,
+              splitDockExpanded: splitDockVisible,
+              onToggleControlMode: widget.onToggleControlMode,
+              onToggleKeyboard: () => _setKeyboardMode(
+                widget.keyboardMode == KeyboardOverlayMode.none
+                    ? KeyboardOverlayMode.pcFull
+                    : KeyboardOverlayMode.none,
+              ),
+              onToggleSplitDock: () {
+                setState(() {
+                  _foldDockCollapsed = false;
+                  _manualSplitDock = !_manualSplitDock;
+                });
+              },
+              onOpenFiles: () => widget.onOpenFileTransfer?.call(),
+              onToggleMic: () => widget.onSettingsChanged(
+                settings.copyWith(enableVirtualMic: !settings.enableVirtualMic),
+              ),
+              onTogglePrivacyScreen: () {
+                final next = !settings.autoPrivacyScreen;
+                widget.onSettingsChanged(
+                  settings.copyWith(autoPrivacyScreen: next),
+                );
+                widget.controller.sendSystemAction(next ? 6 : 7);
+              },
+              onOpenControlPanel: widget.onOpenPanel,
+            ),
+
           // UU-style floating virtual gaming controls (WASD joystick + action buttons)
-          Positioned.fill(
-            right: isLandscape ? railExtent : 0,
-            bottom: isLandscape ? 0 : railExtent,
+          Positioned.fromRect(
+            rect: primaryRect,
             child: GameOverlayLayer(
               visible:
                   controlsVisible &&

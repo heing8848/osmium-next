@@ -118,7 +118,11 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
     final focusedWidget = FocusManager.instance.primaryFocus?.context?.widget;
     if (focusedWidget is EditableText) return false;
 
-    final spec = PlatformInfo.mapHardwareKey(event);
+    final settings = ref.read(appControllerProvider).settings;
+    final spec = PlatformInfo.mapHardwareKey(
+      event,
+      mapCmdToCtrl: settings.mapCmdToCtrlOnRemote && PlatformInfo.isApple,
+    );
     if (spec == null) return false;
 
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
@@ -178,6 +182,7 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
   }
 
   void _openPanel() {
+    _releaseHeldHardwareKeys();
     setState(() {
       _keyboardMode = KeyboardOverlayMode.none;
       _filePanelOpen = false;
@@ -190,6 +195,7 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
   }
 
   void _openFileTransfer() {
+    _releaseHeldHardwareKeys();
     setState(() {
       _keyboardMode = KeyboardOverlayMode.none;
       _panelOpen = false;
@@ -202,6 +208,9 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
   }
 
   void _setKeyboardMode(KeyboardOverlayMode mode) {
+    if (mode != KeyboardOverlayMode.none) {
+      _releaseHeldHardwareKeys();
+    }
     setState(() {
       if (mode != KeyboardOverlayMode.none) {
         _panelOpen = false;

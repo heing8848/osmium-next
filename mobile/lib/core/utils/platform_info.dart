@@ -41,7 +41,24 @@ class PlatformInfo {
   /// Maps Flutter [PhysicalKeyboardKey] (preferred for layout-independent games
   /// and shortcuts) or [LogicalKeyboardKey] to a Windows Virtual-Key + AT Set-1
   /// hardware scan code understood by the Osmium Windows Host HID injector.
-  static WinKeySpec? mapHardwareKey(KeyEvent event) {
+  ///
+  /// When [mapCmdToCtrl] is true on Apple platforms (iPadOS Magic Keyboard /
+  /// macOS), physical Command keys map to Windows Ctrl so Cmd+C/V/Z/A work
+  /// natively against Windows hosts.
+  static WinKeySpec? mapHardwareKey(
+    KeyEvent event, {
+    bool mapCmdToCtrl = false,
+  }) {
+    if (mapCmdToCtrl) {
+      if (event.physicalKey == PhysicalKeyboardKey.metaLeft ||
+          event.logicalKey == LogicalKeyboardKey.metaLeft) {
+        return WinKeys.lCtrl;
+      }
+      if (event.physicalKey == PhysicalKeyboardKey.metaRight ||
+          event.logicalKey == LogicalKeyboardKey.metaRight) {
+        return WinKeys.rCtrl;
+      }
+    }
     final phys = _byPhysicalKey[event.physicalKey];
     if (phys != null) return phys;
     return _byLogicalKey[event.logicalKey];

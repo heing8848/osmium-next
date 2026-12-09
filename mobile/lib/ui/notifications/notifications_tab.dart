@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/layout/device_form_factor.dart';
 import '../../core/models/device_identity.dart';
 import '../../core/models/mirrored_notification.dart';
 import '../../core/theme/osmium_motion.dart';
@@ -199,7 +200,12 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
             },
             child: Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 720),
+                constraints: BoxConstraints(
+                  maxWidth: DeviceLayoutResolver.of(
+                    context,
+                    override: app.settings.formFactorOverride,
+                  ).contentMaxWidth,
+                ),
                 child: CustomScrollView(
                   physics: const AlwaysScrollableScrollPhysics(
                     parent: BouncingScrollPhysics(),

@@ -11,12 +11,12 @@
   <h1>Osmium Next</h1>
 
   <p>
-    <strong>4K 240FPS 超低延迟远程桌面 · Tailscale 原生直连 · 3D 游戏硬件键鼠 · 高速文件传输 · 跨设备信息传递助手</strong><br />
+    <strong>4K 240FPS 超低延迟远程桌面 · Tailscale 原生直连 · 移动三形态专属优化（手机 / 平板·iPad / 双折·三折叠）· 3D 游戏硬件键鼠 · 满速文件传输</strong><br />
     <sub>基于开源项目 <a href="https://github.com/OsmiumRemote/Osmium"><strong>Osmium (OsmiumRemote/Osmium)</strong></a> 深度重构与增强 · 免费开源替代 <strong>UU 远程 (UU Remote) / ToDesk / 向日葵 (Sunlogin) / Parsec / Moonlight / Sunshine / RustDesk / AnyDesk / TeamViewer</strong></sub>
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.14-2563EB?style=for-the-badge" alt="最新版本 next-2.14" /></a>
+    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.15-2563EB?style=for-the-badge" alt="最新版本 next-2.15" /></a>
     <a href="https://github.com/heing8848/osmium-next/releases"><img src="https://img.shields.io/github/downloads/heing8848/osmium-next/total?style=for-the-badge&color=0891B2&label=Downloads" alt="下载总量" /></a>
     <img src="https://img.shields.io/badge/Protocol-1.3.0.0-0EA5E9?style=for-the-badge" alt="协议 1.3.0.0" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS(ARM%2BIntel)%20%7C%20iOS%2FiPad%20%7C%20Android%20%7C%20HarmonyOS%20NEXT-10B981?style=for-the-badge" alt="全平台支持 Windows、macOS、iPhone/iPad、Android 与鸿蒙" />
@@ -38,7 +38,8 @@
 
   <p>
     <a href="#全平台下载矩阵">全平台下载</a> ·
-    <a href="#六大核心特色功能next-212">核心特色</a> ·
+    <a href="#移动三形态独立专属优化手机--平板ipad--双折与三折叠">移动三形态专属优化</a> ·
+    <a href="#七大核心特色功能next-215">核心特色</a> ·
     <a href="#tailscale-零配置直连教程">Tailscale 教程</a> ·
     <a href="#主流远程桌面横向对比">横向对比</a> ·
     <a href="#常见问题-faq">常见问题</a>
@@ -52,11 +53,11 @@
 | 平台 | 架构 / 设备形态 | 安装包文件名 | 原生核心与说明 |
 |---|---|---|---|
 | **Windows 10 / 11** | `x64`（主控 + 被控） | `Osmium-next-*-Windows-Setup.exe` | 完整主控与被控、1000Hz USB/IP 硬件键鼠、超级虚拟屏、第二屏幕扩展、隐私控屏与结束锁屏 |
-| **Android 8+ / 鸿蒙 4.x** | `arm64-v8a`（主控 + 被控） | `Osmium-next-*-Android.apk` | MediaCodec 硬解 + AAudio + Android 被控 + NectarLink 级跨设备通知镜像 |
-| **macOS（Apple Silicon）** | `arm64`（M1 / M2 / M3 / M4） | `Osmium-next-*-macOS-arm64.dmg` | 原生 **VideoToolbox** H.264/HEVC 零拷贝 Metal 渲染 + CoreAudio Opus + 桌面键鼠触控板 |
+| **Android 8+ / 鸿蒙 4.x** | `arm64-v8a`（**手机 / 安卓平板 / 双折·三折叠**） | `Osmium-next-*-Android.apk` | MediaCodec 硬解 + AAudio + **三形态独立优化（含折叠悬停/2+1 键鼠底座）** + Android 被控 + 跨设备通知镜像 |
+| **macOS（Apple Silicon）** | `arm64`（M1 / M2 / M3 / M4） | `Osmium-next-*-macOS-arm64.dmg` | 原生 **VideoToolbox** H.264/HEVC 零拷贝 Metal 渲染 + CoreAudio Opus + 桌面键鼠触控板（含 Cmd→Ctrl） |
 | **macOS（Intel）** | `x86_64` | `Osmium-next-*-macOS-x86_64.dmg` | 原生 **VideoToolbox** 硬解 + CoreAudio Opus + 桌面键鼠原生控制 |
-| **iPhone & iPad（iOS / iPadOS 15+）** | `arm64`（通用 iPhone + iPad） | `Osmium-next-*-iOS-iPadOS.ipa` | 原生 **VideoToolbox** 硬解 + 触控/妙控键盘/蓝牙鼠标（支持 AltStore / SideStore / TrollStore / Sideloadly 自签安装） |
-| **鸿蒙 NEXT（HarmonyOS 5 / 6）** | `arm64-v8a` + `x86_64`（手机 / 平板 / 鸿蒙电脑 `2in1`） | `Osmium-next-*-HarmonyOS-NEXT-unsigned.hap` | 纯原生 ArkTS + C++20 NAPI + **OH_VideoDecoder** 硬解 + **OHAudio**（使用 DevEco Studio 或个人鸿蒙调试证书签名即可安装至鸿蒙手机、平板与鸿蒙电脑；鸿蒙 4.x 设备直接安装上方 Android APK） |
+| **iPhone & iPad（iOS / iPadOS 15+）** | `arm64`（**iPhone + iPad 独立大屏形态**） | `Osmium-next-*-iOS-iPadOS.ipa` | 原生 **VideoToolbox** 硬解 + **iPad 专属侧边栏/顶部 PC 快捷键 Dock** + 妙控键盘双指滚轮/Apple Pencil/外接鼠标直通（支持 AltStore / SideStore / TrollStore / Sideloadly 自签安装） |
+| **鸿蒙 NEXT（HarmonyOS 5 / 6）** | `arm64-v8a` + `x86_64`（**手机 / 平板 / 双折 Mate X / 三折 Mate XT / `2in1` 电脑**） | `Osmium-next-*-HarmonyOS-NEXT-unsigned.hap` | 纯原生 ArkTS + C++20 NAPI + **OH_VideoDecoder** + **`@ohos.display` 多折态悬停与 2+1 侧翼底座** + **OHAudio**（使用 DevEco Studio 或个人调试证书签名即可安装；鸿蒙 4.x 安装上方 APK） |
 
 > **macOS 首次打开提示**：由于开源免费版 DMG 采用本地 Ad-hoc 签名（无付费苹果公证），首次打开若提示「已损坏或无法验证开发者」，在终端执行 `xattr -dr com.apple.quarantine /Applications/Osmium.app` 即可正常启动。
 
@@ -70,7 +71,21 @@
 
 ---
 
-## 六大核心特色功能（`next-2.14`）
+## 移动三形态独立专属优化：手机 · 平板(iPad) · 双折与三折叠
+
+大多数远控软件只是把一套手机界面粗暴等比拉伸到 iPad、安卓平板或折叠屏上，导致大屏空间浪费、折叠屏 16:9 画面上下巨大黑边、按钮压在折痕上或外接键鼠按键错乱。**Osmium Next 的核心优势在于：将移动设备明确划分为「手机 / 平板·iPad / 折叠屏（双折 & 三折）」三大独立形态，每一种形态都有专门设计的布局、操控与硬件外设调优：**
+
+| 移动设备形态 | 典型设备 | Osmium Next 独立专属优化 |
+|---|---|---|
+| **📱 手机形态（Phone）** | iPhone / 安卓直板机 / 鸿蒙手机 | 单手紧凑悬浮导航与直触滚轮、精细鼠标浮板（左/中/右键 + 滚轮条）、360° 3D 游戏低死区自由视角、**坐标级“仅主动点击输入框才弹出”智能输入法**，且支持手动一键开启半屏键鼠底座 |
+| **📲 平板 / iPad 形态（Tablet）** | iPad / iPad Pro / 安卓平板 / 鸿蒙 MatePad | 主页自动切换**左侧玻璃常驻导航栏（NavigationRail）+ 2~3 列多列实时设备墙 + 宽屏 6~8 列快速启动**；远控顶部配备**可收起 PC 快捷键 Dock（`Esc / Tab / Ctrl / Alt / Win / Shift / 方向键 / F1–F12` 与常用开关一键触达）**；深度适配**妙控键盘双指触控板平滑滚轮、Apple Pencil、外接鼠标左/中/右键精准协议映射、隐藏本地双光标与 `Cmd → Ctrl` 自动映射** |
+| **📖 双折叠 & 三折叠形态（Foldable）** | Galaxy Z Fold / 华为 Mate X 双折 / 华为 Mate XT 三折 | 原生接入 Android Jetpack `DisplayFeature` 铰链传感器与鸿蒙 `@ohos.display` 多折态监听，支持 **350ms 折叠切换防抖不断流** 与 **折痕区域零重叠避让**：<br>• **双折半折悬停「迷你笔记本模式」**：上半屏 100% 纯净无遮挡远控画面，下半屏自动展开**三大可一键切换的物理底座**——① **PC 全功能虚拟键盘**（粘滞修饰键 + 方向键 + `F1–F12`）② **高精度大触控板 + 实体左/中/右键与滚轮拖条** ③ **常用快捷键宏面板**（复制粘贴/切窗/桌面/截屏/任务管理器 + 自定义组合键）；<br>• **双折全展方屏智能底座**：近 1:1 / 4:3 屏幕下将 16:9 画面下方黑边区自动变成可收起键鼠底座；<br>• **三折叠「2+1 独立侧翼控制台」**：三屏全展自动切入 10 寸平板大屏模式；单侧微折进入 **2/3 主屏 + 1/3 侧翼独立底座**（支持左/右翼与竖屏底翼） |
+
+> **普通直板机也能体验**：在 **「设置 → 设备形态与折叠屏适配 → 工作区形态」** 或远控会话控制面板内，可直接切换 `自动识别` / `手机模式` / `平板·iPad 大屏` / `双折悬停·迷你本` / `三折 2+1 侧翼控制台`，无需折叠真机也能立即体验与日常使用半屏/侧翼键鼠底座。
+
+---
+
+## 七大核心特色功能（`next-2.15`）
 
 ### 一、Tailscale 原生直连与零配置内网穿透（免公网 IP）
 - **Tailscale IPv4 + IPv6 双栈零级直连**：自动识别 **Tailscale（`100.64.0.0/10` `ts4` 与 `fd7a:115c:a1e0::/48` `ts6`）** 以及 **ZeroTier / EasyTier / WireGuard / Nebula / NetBird** 组网网卡，自动过滤 Clash/Mihomo 代理 TUN 与 `198.18.0.0/15` Fake-IP，无需路由器端口映射。
@@ -124,7 +139,8 @@
 | **信息传递助手（跨设备通知 + 剪贴板 + AI 审批）** | **常驻免开屏内置** | 无 | 无 | 仅剪贴板 | 仅剪贴板 |
 | **秒级超级虚拟屏 + 4+1 多屏零重叠保护** | **免费内置** | 付费 | 需插件 | 受限 | 付费会员 |
 | **Windows ↔ Android 双向互控（含控手机）** | **全向支持** | 无手机被控 | 无手机被控 | 支持 | 付费 |
-| **全平台覆盖（含苹果与鸿蒙）** | **Windows / macOS(ARM+Intel) / iPhone&iPad / Android / 鸿蒙 NEXT(手机+电脑)** | 缺 iOS/鸿蒙 | 多端 | 多端 | 多端（付费） |
+| **移动三形态独立专属优化（手机 / 平板·iPad / 双折·三折叠悬停底座）** | **三形态独立定制 + 2+1 侧翼底座** | 仅手机拉伸 | 仅基础适配 | 仅手机拉伸 | 仅平板拉伸（无折叠底座） |
+| **全平台覆盖（含苹果与鸿蒙）** | **Windows / macOS(ARM+Intel) / iPhone&iPad / Android / 鸿蒙 NEXT(手机+平板+折叠+电脑)** | 缺 iOS/鸿蒙 | 多端 | 多端 | 多端（付费） |
 | **私有化自建信令与中继** | **单文件 Node.js** | 不支持 | 仅局域网/自配 | 支持 | 企业付费 |
 
 ---

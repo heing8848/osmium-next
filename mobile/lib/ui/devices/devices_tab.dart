@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/layout/device_form_factor.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
 import '../../core/theme/osmium_motion.dart';
@@ -515,9 +516,25 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                   contentPadding: EdgeInsets.only(top: headerHeight + 14),
                   refreshTexts: const ['下拉刷新', '松开刷新', '刷新中…', '已刷新'],
                   child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 720),
-                      child: ListView(
+                    child: LayoutBuilder(
+                      builder: (context, box) {
+                        final layout = DeviceLayoutResolver.of(
+                          context,
+                          override: app.settings.formFactorOverride,
+                        );
+                        final maxW = layout.contentMaxWidth;
+                        final effectiveW =
+                            box.maxWidth < maxW ? box.maxWidth : maxW;
+                        final autoGridCols =
+                            layout.deviceGridColumns(effectiveW - 32);
+                        final useMultiCol =
+                            _gridMode || (!layout.isPhone && autoGridCols >= 2);
+                        final gridCols = useMultiCol
+                            ? (autoGridCols >= 2 ? autoGridCols : 2)
+                            : 1;
+                        return ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: maxW),
+                          child: ListView(
                         keyboardDismissBehavior:
                             ScrollViewKeyboardDismissBehavior.onDrag,
                         physics: const AlwaysScrollableScrollPhysics(
@@ -544,7 +561,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                             )
                           else ...[
                             _DeviceToolbar(
-                              gridMode: _gridMode,
+                              gridMode: useMultiCol,
                               sortMode: _sortMode,
                               onlineOnly: _onlineOnly,
                               livePreviewMode:
@@ -600,13 +617,19 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                                         });
                                       },
                                     )
-                                  : _gridMode
-                                  ? _buildGridDevices(app, visibleDevices)
+                                  : useMultiCol
+                                  ? _buildGridDevices(
+                                      app,
+                                      visibleDevices,
+                                      columns: gridCols,
+                                    )
                                   : _buildListDevices(app, visibleDevices),
                             ),
                           ],
                         ],
                       ),
+                        );
+                      },
                     ),
                   ),
                 ),
@@ -769,78 +792,57 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
     );
   }
 
-  Widget _buildGridDevices(AppController app, List<AccountDeviceDto> devices) {
+  Widget _buildGridDevices(
+    AppController app,
+    List<AccountDeviceDto> devices, {
+    int columns = 2,
+  }) {
     final liveMode = app.settings.peerPreviewLiveScreen;
+    final colCount = columns < 2 ? 2 : columns;
     final rows = <Widget>[];
-    for (var i = 0; i < devices.length; i += 2) {
-      final left = devices[i];
-      final right = i + 1 < devices.length ? devices[i + 1] : null;
-      final leftNorm = DeviceIdentity.normalizeDeviceId(left.deviceId);
-      final rightNorm = right != null
-          ? DeviceIdentity.normalizeDeviceId(right.deviceId)
-          : '';
+    for (var i = 0; i < devices.length; i += colCount) {
+      final rowChildren = <Widget>[];
+      for (var c = 0; c < colCount; c++) {
+        if (c > 0) rowChildren.add(const SizedBox(width: 12));
+        final idx = i + c;
+        if (idx < devices.length) {
+          final dev = devices[idx];
+          final norm = DeviceIdentity.normalizeDeviceId(dev.deviceId);
+          rowChildren.add(
+            Expanded(
+              child: _DeviceWallpaperCard(
+                key: _cardKey(dev.deviceId),
+                device: dev,
+                wallpaperPath: app.wallpaperPathFor(dev.deviceId),
+                liveFrameBytes: liveMode ? _livePreviewFrames[norm] : null,
+                liveScreenLocked:
+                    liveMode && (_livePreviewLocked[norm] ?? false),
+                previewLiveMode: liveMode,
+                routeBadge: app.routeBadgeFor(dev.deviceId),
+                selfAccountControlling: _isSelfControlling(app, dev),
+                allowDirectWhenOffline:
+                    app.signalingState != SignalingConnectionState.connected,
+                compact: true,
+                powerBusy: _powerBusy,
+                onConnect: () => _connectDevice(dev),
+                onFileTransfer: () => _openStandaloneFileTransfer(dev),
+                onAgentMonitor: () => _openAgentMonitor(dev),
+                onViewOnly: () => _connectDevice(dev, viewOnly: true),
+                onMore: () => _showDeviceActions(dev),
+                onPowerAction: (action) => _handlePowerMenuTap(dev, action),
+              ),
+            ),
+          );
+        } else {
+          rowChildren.add(const Expanded(child: SizedBox.shrink()));
+        }
+      }
       rows.add(
         Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: Row(
-            children: [
-              Expanded(
-                child: _DeviceWallpaperCard(
-                  key: _cardKey(left.deviceId),
-                  device: left,
-                  wallpaperPath: app.wallpaperPathFor(left.deviceId),
-                  liveFrameBytes:
-                      liveMode ? _livePreviewFrames[leftNorm] : null,
-                  liveScreenLocked:
-                      liveMode && (_livePreviewLocked[leftNorm] ?? false),
-                  previewLiveMode: liveMode,
-                  routeBadge: app.routeBadgeFor(left.deviceId),
-                  selfAccountControlling: _isSelfControlling(app, left),
-                  allowDirectWhenOffline:
-                      app.signalingState != SignalingConnectionState.connected,
-                  compact: true,
-                  powerBusy: _powerBusy,
-                  onConnect: () => _connectDevice(left),
-                  onFileTransfer: () => _openStandaloneFileTransfer(left),
-                  onAgentMonitor: () => _openAgentMonitor(left),
-                  onViewOnly: () => _connectDevice(left, viewOnly: true),
-                  onMore: () => _showDeviceActions(left),
-                  onPowerAction: (action) => _handlePowerMenuTap(left, action),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: right != null
-                    ? _DeviceWallpaperCard(
-                        key: _cardKey(right.deviceId),
-                        device: right,
-                        wallpaperPath: app.wallpaperPathFor(right.deviceId),
-                        liveFrameBytes:
-                            liveMode ? _livePreviewFrames[rightNorm] : null,
-                        liveScreenLocked:
-                            liveMode &&
-                            (_livePreviewLocked[rightNorm] ?? false),
-                        previewLiveMode: liveMode,
-                        routeBadge: app.routeBadgeFor(right.deviceId),
-                        selfAccountControlling: _isSelfControlling(app, right),
-                        allowDirectWhenOffline:
-                            app.signalingState !=
-                            SignalingConnectionState.connected,
-                        compact: true,
-                        powerBusy: _powerBusy,
-                        onConnect: () => _connectDevice(right),
-                        onFileTransfer: () =>
-                            _openStandaloneFileTransfer(right),
-                        onAgentMonitor: () => _openAgentMonitor(right),
-                        onViewOnly: () =>
-                            _connectDevice(right, viewOnly: true),
-                        onMore: () => _showDeviceActions(right),
-                        onPowerAction: (action) =>
-                            _handlePowerMenuTap(right, action),
-                      )
-                    : const SizedBox.shrink(),
-              ),
-            ],
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: rowChildren,
           ),
         ),
       );

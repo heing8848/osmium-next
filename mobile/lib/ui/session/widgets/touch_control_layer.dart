@@ -1151,11 +1151,23 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   // Desktop mouse button bitmask for macOS / iPadOS pointer / OTG mouse input.
   int _desktopMouseButtonsMask = 0;
+  bool _desktopPointerHovering = false;
+  double _panZoomWheelAccumX = 0;
+  double _panZoomWheelAccumY = 0;
+  double _panZoomStartScale = 1.0;
+
+  static bool _isDesktopPointerKind(PointerDeviceKind kind) {
+    return kind == PointerDeviceKind.mouse ||
+        kind == PointerDeviceKind.trackpad ||
+        kind == PointerDeviceKind.stylus ||
+        kind == PointerDeviceKind.invertedStylus;
+  }
 
   static int _flutterButtonBitToOsmium(int bit) {
     if (bit == kPrimaryMouseButton) return 1;
-    if (bit == kSecondaryMouseButton) return 2;
-    if (bit == kMiddleMouseButton) return 3;
+    // Osmium protocol button IDs: 1 = Left, 2 = Middle, 3 = Right, 4 = Back, 5 = Forward.
+    if (bit == kMiddleMouseButton) return 2;
+    if (bit == kSecondaryMouseButton) return 3;
     if (bit == kBackMouseButton) return 4;
     if (bit == kForwardMouseButton) return 5;
     return 0;
@@ -1185,11 +1197,80 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _onDesktopPointerHover(PointerHoverEvent e, Size viewport) {
-    if (e.kind != PointerDeviceKind.mouse) return;
+    if (!_isDesktopPointerKind(e.kind)) return;
+    if (!_desktopPointerHovering && mounted) {
+      setState(() => _desktopPointerHovering = true);
+    }
+    if (_isGameRelativeActive) {
+      if (e.delta.distanceSquared > 0) {
+        widget.controller.sendRelativeMouse(
+          e.delta.dx * widget.sensitivity,
+          e.delta.dy * widget.sensitivity,
+        );
+      }
+      return;
+    }
     final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
     _cursorNorm.value = norm;
     _lastInteractionNorm = norm;
     widget.controller.sendAbsoluteMouse(norm.dx, norm.dy);
+  }
+
+  void _onDesktopPointerPanZoomStart(PointerPanZoomStartEvent e) {
+    widget.onUserInteraction();
+    _panZoomWheelAccumX = 0;
+    _panZoomWheelAccumY = 0;
+    _panZoomStartScale = _zoom;
+  }
+
+  void _onDesktopPointerPanZoomUpdate(
+    PointerPanZoomUpdateEvent e,
+    Size viewport,
+  ) {
+    if (widget.pinchZoomEnabled && (e.scale - 1.0).abs() > 0.04) {
+      final nextZoom = (_panZoomStartScale * e.scale).clamp(1.0, 4.0);
+      if ((nextZoom - _zoom).abs() > 0.01) {
+        setState(() {
+          _zoom = nextZoom;
+          if (_zoom <= 1.02) {
+            _zoom = 1.0;
+            _pan = Offset.zero;
+          }
+        });
+      }
+      return;
+    }
+    final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
+    _cursorNorm.value = norm;
+    if (!_isGameRelativeActive) {
+      widget.controller.sendAbsoluteMouse(norm.dx, norm.dy);
+    }
+    final sens = widget.scrollSensitivity.clamp(0.4, 2.5);
+    final sign = widget.reverseScrollDirection ? -1 : 1;
+    _panZoomWheelAccumY += e.panDelta.dy * sens;
+    _panZoomWheelAccumX += e.panDelta.dx * sens;
+    const stepPx = 12.0;
+    var stepsY = 0;
+    while (_panZoomWheelAccumY.abs() >= stepPx) {
+      stepsY += _panZoomWheelAccumY > 0 ? 1 : -1;
+      _panZoomWheelAccumY -= (_panZoomWheelAccumY > 0 ? stepPx : -stepPx);
+    }
+    var stepsX = 0;
+    while (_panZoomWheelAccumX.abs() >= stepPx) {
+      stepsX += _panZoomWheelAccumX > 0 ? 1 : -1;
+      _panZoomWheelAccumX -= (_panZoomWheelAccumX > 0 ? stepPx : -stepPx);
+    }
+    if (stepsX != 0 || stepsY != 0) {
+      widget.controller.sendMouseWheel(
+        dx: stepsX * 120 * sign,
+        dy: stepsY * 120 * sign,
+      );
+    }
+  }
+
+  void _onDesktopPointerPanZoomEnd(PointerPanZoomEndEvent e) {
+    _panZoomWheelAccumX = 0;
+    _panZoomWheelAccumY = 0;
   }
 
   void _onDesktopPointerSignal(PointerSignalEvent e, Size viewport) {
@@ -1208,7 +1289,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _onPointerDown(PointerDownEvent e, Size viewport) {
-    if (e.kind == PointerDeviceKind.mouse) {
+    if (_isDesktopPointerKind(e.kind)) {
       widget.onUserInteraction();
       final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
       _cursorNorm.value = norm;
@@ -1457,7 +1538,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _onPointerMove(PointerMoveEvent e, Size viewport) {
-    if (e.kind == PointerDeviceKind.mouse) {
+    if (_isDesktopPointerKind(e.kind)) {
       final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
       _cursorNorm.value = norm;
       _lastInteractionNorm = norm;
@@ -1692,7 +1773,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _onPointerUp(PointerUpEvent e, Size viewport) {
-    if (e.kind == PointerDeviceKind.mouse) {
+    if (_isDesktopPointerKind(e.kind)) {
       final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
       _cursorNorm.value = norm;
       if (!_isGameRelativeActive) {
@@ -1841,7 +1922,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _onPointerCancel(PointerCancelEvent e, Size viewport) {
-    if (e.kind == PointerDeviceKind.mouse) {
+    if (_isDesktopPointerKind(e.kind)) {
       _syncDesktopMouseButtons(0);
       return;
     }
@@ -2380,16 +2461,30 @@ class TouchControlLayerState extends State<TouchControlLayer>
               },
             ),
 
-            // Gesture & desktop pointer surface
-            Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerHover: (e) => _onDesktopPointerHover(e, viewport),
-              onPointerSignal: (e) => _onDesktopPointerSignal(e, viewport),
-              onPointerDown: (e) => _onPointerDown(e, viewport),
-              onPointerMove: (e) => _onPointerMove(e, viewport),
-              onPointerUp: (e) => _onPointerUp(e, viewport),
-              onPointerCancel: (e) => _onPointerCancel(e, viewport),
-              child: const SizedBox.expand(),
+            // Gesture & desktop pointer surface (mouse / iPadOS trackpad / Apple Pencil)
+            MouseRegion(
+              cursor: _desktopPointerHovering
+                  ? SystemMouseCursors.none
+                  : MouseCursor.defer,
+              onExit: (_) {
+                if (_desktopPointerHovering && mounted) {
+                  setState(() => _desktopPointerHovering = false);
+                }
+              },
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerHover: (e) => _onDesktopPointerHover(e, viewport),
+                onPointerSignal: (e) => _onDesktopPointerSignal(e, viewport),
+                onPointerPanZoomStart: _onDesktopPointerPanZoomStart,
+                onPointerPanZoomUpdate: (e) =>
+                    _onDesktopPointerPanZoomUpdate(e, viewport),
+                onPointerPanZoomEnd: _onDesktopPointerPanZoomEnd,
+                onPointerDown: (e) => _onPointerDown(e, viewport),
+                onPointerMove: (e) => _onPointerMove(e, viewport),
+                onPointerUp: (e) => _onPointerUp(e, viewport),
+                onPointerCancel: (e) => _onPointerCancel(e, viewport),
+                child: const SizedBox.expand(),
+              ),
             ),
 
             // Precision virtual cursor & optional fine-control crosshair loupe

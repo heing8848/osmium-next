@@ -6,6 +6,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter_miuix/miuix.dart';
 
 import '../../../core/constants/osmium_constants.dart';
+import '../../../core/layout/device_form_factor.dart';
 import '../../../core/models/host_status.dart';
 import '../../../core/models/osmium_settings.dart';
 import '../../../core/models/session_scenarios.dart';
@@ -270,6 +271,8 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
               children: [
                 const _SectionTitle('操作', first: true),
                 _buildControlGroup(),
+                const _SectionTitle('设备形态与折叠底座'),
+                _buildFormFactorGroup(),
                 const _SectionTitle('显示'),
                 _buildDisplayGroup(),
                 const _SectionTitle('声音与传输'),
@@ -647,6 +650,106 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
                 ),
               ),
             ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFormFactorGroup() {
+    final s = widget.settings;
+    final layout = DeviceLayoutResolver.of(
+      context,
+      override: s.formFactorOverride,
+      autoTabletopDock: s.foldableAutoTabletopDock,
+      squareBottomDock: s.foldableSquareBottomDock,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.devices_fold_rounded,
+                size: 14,
+                color: OsmiumColors.accentOnGlass,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '当前形态：${layout.badgeLabel}',
+                  style: TextStyle(
+                    fontFamily: OsmiumTheme.fontFamily,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white.withValues(alpha: 0.85),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final mode in FormFactorOverride.values)
+              GestureDetector(
+                onTap: () {
+                  OsmiumHaptics.selection();
+                  widget.onSettingsChanged(
+                    s.copyWith(formFactorOverride: mode),
+                  );
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: s.formFactorOverride == mode
+                        ? OsmiumColors.accentOnGlass.withValues(alpha: 0.28)
+                        : Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
+                      color: s.formFactorOverride == mode
+                          ? OsmiumColors.accentOnGlass
+                          : Colors.white.withValues(alpha: 0.10),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Text(
+                    mode.shortLabel,
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: 11.5,
+                      fontWeight: s.formFactorOverride == mode
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: s.formFactorOverride == mode
+                          ? Colors.white
+                          : Colors.white.withValues(alpha: 0.78),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _ToggleRow(
+          label: '半折悬停自动展开底座',
+          value: s.foldableAutoTabletopDock,
+          onChanged: (v) => widget.onSettingsChanged(
+            s.copyWith(foldableAutoTabletopDock: v),
+          ),
+        ),
+        _ToggleRow(
+          label: '平板顶部 PC 快捷按键栏',
+          value: s.tabletShortcutBarEnabled,
+          onChanged: (v) => widget.onSettingsChanged(
+            s.copyWith(tabletShortcutBarEnabled: v),
           ),
         ),
       ],

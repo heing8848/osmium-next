@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/layout/device_form_factor.dart';
 import '../../core/models/account_models.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
@@ -361,6 +362,30 @@ class _HomeShellState extends ConsumerState<HomeShell>
     final unreadNotifs = ref.watch(
       appControllerProvider.select((c) => c.unreadNotificationCount),
     );
+    final formOverride = ref.watch(
+      appControllerProvider.select((c) => c.settings.formFactorOverride),
+    );
+    final layout = DeviceLayoutResolver.of(context, override: formOverride);
+    final useSideRail = layout.useSideRailNavigation;
+    final tabBottomInset = useSideRail ? bottomPad + 20 : navBarReserve;
+
+    final tabSwitcher = OsmiumTabSwitcher(
+      index: _tabIndex,
+      children: [
+        DevicesTab(
+          onConnect: _openSession,
+          onOpenConnect: _openConnectTab,
+          onOpenMe: _openMeTab,
+          bottomInset: tabBottomInset,
+        ),
+        NotificationsTab(bottomInset: tabBottomInset),
+        QuickLaunchTab(
+          onConnect: _openSession,
+          bottomInset: tabBottomInset,
+        ),
+        MeTab(bottomInset: tabBottomInset),
+      ],
+    );
 
     // Root scaffold: paints the solid page colour under the tab fade-through
     // (so a switch only fades page content, never dips to the black window)
@@ -370,23 +395,21 @@ class _HomeShellState extends ConsumerState<HomeShell>
         hidden: _dockHidden,
         child: Stack(
           children: [
-            OsmiumTabSwitcher(
-              index: _tabIndex,
-              children: [
-                DevicesTab(
-                  onConnect: _openSession,
-                  onOpenConnect: _openConnectTab,
-                  onOpenMe: _openMeTab,
-                  bottomInset: navBarReserve,
-                ),
-                NotificationsTab(bottomInset: navBarReserve),
-                QuickLaunchTab(
-                  onConnect: _openSession,
-                  bottomInset: navBarReserve,
-                ),
-                MeTab(bottomInset: navBarReserve),
-              ],
-            ),
+            if (useSideRail)
+              Row(
+                children: [
+                  _buildSideNavigationRail(
+                    context: context,
+                    layout: layout,
+                    unreadNotifs: unreadNotifs,
+                    colors: colors,
+                  ),
+                  Expanded(child: tabSwitcher),
+                ],
+              )
+            else
+              tabSwitcher,
+            if (!useSideRail)
             Positioned(
               left: 20,
               right: 20,
@@ -524,6 +547,242 @@ class _HomeShellState extends ConsumerState<HomeShell>
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildSideNavigationRail({
+    required BuildContext context,
+    required DeviceLayoutMetrics layout,
+    required int unreadNotifs,
+    required MiuixColors colors,
+  }) {
+    final isDark = MiuixTheme.of(context).brightness == Brightness.dark;
+    final pad = MediaQuery.of(context).padding;
+    final expanded = layout.useExpandedSideRail;
+    final railW = expanded ? 216.0 : 86.0;
+    final items = <(IconData, String, bool)>[
+      (Icons.devices_rounded, '设备连接', false),
+      (Icons.notifications_active_rounded, '跨设备通知', unreadNotifs > 0),
+      (Icons.rocket_launch_rounded, '快速启动', false),
+      (Icons.settings_rounded, '设置', false),
+    ];
+
+    return Container(
+      key: const ValueKey<String>('homeSideNavigationRail'),
+      width: railW + pad.left,
+      padding: EdgeInsets.fromLTRB(
+        pad.left + 10,
+        pad.top + 16,
+        10,
+        pad.bottom + 16,
+      ),
+      decoration: BoxDecoration(
+        color: isDark
+            ? const Color(0xFF12151C)
+            : colors.surfaceContainer.withValues(alpha: 0.92),
+        border: Border(
+          right: BorderSide(
+            color: OsmiumColors.cardBorder(isDark),
+            width: 0.8,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment:
+            expanded ? CrossAxisAlignment.stretch : CrossAxisAlignment.center,
+        children: [
+          Row(
+            mainAxisAlignment:
+                expanded ? MainAxisAlignment.start : MainAxisAlignment.center,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.asset(
+                  'assets/images/osmium_logo.png',
+                  width: 34,
+                  height: 34,
+                  fit: BoxFit.cover,
+                ),
+              ),
+              if (expanded) ...[
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Osmium Next',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                      Text(
+                        layout.badgeLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 18),
+          for (var i = 0; i < items.length; i++) ...[
+            GestureDetector(
+              key: ValueKey<String>('homeRailItem_$i'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _selectTab(i),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: EdgeInsets.symmetric(
+                  horizontal: expanded ? 12 : 0,
+                  vertical: expanded ? 11 : 10,
+                ),
+                decoration: BoxDecoration(
+                  color: _tabIndex == i
+                      ? colors.primary.withValues(alpha: 0.14)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: expanded
+                    ? Row(
+                        children: [
+                          _railIcon(
+                            items[i].$1,
+                            selected: _tabIndex == i,
+                            hasDot: items[i].$3,
+                            colors: colors,
+                          ),
+                          const SizedBox(width: 11),
+                          Expanded(
+                            child: Text(
+                              items[i].$2,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: OsmiumTheme.fontFamily,
+                                fontSize: 14,
+                                fontWeight: _tabIndex == i
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: _tabIndex == i
+                                    ? colors.primary
+                                    : colors.onSurface.withValues(alpha: 0.78),
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _railIcon(
+                            items[i].$1,
+                            selected: _tabIndex == i,
+                            hasDot: items[i].$3,
+                            colors: colors,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            items[i].$2.length > 4
+                                ? items[i].$2.substring(0, 2)
+                                : items[i].$2,
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontFamily: OsmiumTheme.fontFamily,
+                              fontSize: 10.5,
+                              fontWeight: _tabIndex == i
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: _tabIndex == i
+                                  ? colors.primary
+                                  : colors.onSurface.withValues(alpha: 0.65),
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ),
+          ],
+          const Spacer(),
+          GestureDetector(
+            key: const ValueKey<String>('homeRailQuickConnect'),
+            onTap: _openConnectTab,
+            child: Container(
+              height: 42,
+              padding: EdgeInsets.symmetric(horizontal: expanded ? 14 : 0),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: colors.primary,
+                borderRadius: BorderRadius.circular(13),
+              ),
+              child: expanded
+                  ? const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.bolt_rounded, size: 17, color: Colors.white),
+                        SizedBox(width: 6),
+                        Text(
+                          '设备码连接',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    )
+                  : const Icon(Icons.bolt_rounded, size: 20, color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _railIcon(
+    IconData icon, {
+    required bool selected,
+    required bool hasDot,
+    required MiuixColors colors,
+  }) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Icon(
+          icon,
+          size: 22,
+          color: selected
+              ? colors.primary
+              : colors.onSurface.withValues(alpha: 0.64),
+        ),
+        if (hasDot)
+          Positioned(
+            right: -4,
+            top: -3,
+            child: Container(
+              width: 8,
+              height: 8,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                color: Color(0xFFEF4444),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

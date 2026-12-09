@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/layout/device_form_factor.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
 import '../../core/theme/osmium_motion.dart';
@@ -267,7 +268,12 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                 refreshTexts: const ['下拉刷新', '松开刷新', '刷新中…', '已刷新'],
                 child: Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 720),
+                    constraints: BoxConstraints(
+                      maxWidth: DeviceLayoutResolver.of(
+                        context,
+                        override: app.settings.formFactorOverride,
+                      ).contentMaxWidth,
+                    ),
                     child: CustomScrollView(
                       physics: const AlwaysScrollableScrollPhysics(
                         parent: BouncingScrollPhysics(),
@@ -435,9 +441,10 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                               : SliverLayoutBuilder(
                                   builder: (context, constraints) {
                                     final w = constraints.crossAxisExtent;
-                                    final cols = w >= 580
-                                        ? 6
-                                        : (w >= 430 ? 5 : 4);
+                                    final cols = DeviceLayoutResolver.of(
+                                      context,
+                                      override: app.settings.formFactorOverride,
+                                    ).quickLaunchColumns(w);
                                     return SliverGrid(
                                       gridDelegate:
                                           SliverGridDelegateWithFixedCrossAxisCount(

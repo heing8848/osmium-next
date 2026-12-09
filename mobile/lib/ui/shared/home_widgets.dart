@@ -78,7 +78,9 @@ class OsmiumTopHeader extends StatelessWidget {
       ),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width >= 760 ? 1240 : 720,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [

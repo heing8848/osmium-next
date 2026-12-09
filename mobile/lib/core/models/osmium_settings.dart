@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import '../constants/osmium_constants.dart';
+import '../layout/device_form_factor.dart';
 import 'session_scenarios.dart';
 
 enum ControlMode {
@@ -134,6 +135,12 @@ class OsmiumSettings {
     this.notificationHistoryLimit = 200,
     this.autoExtractOtp = true,
     this.allowRemoteControl = false,
+    this.formFactorOverride = FormFactorOverride.auto,
+    this.foldableDefaultDockTab = FoldDockTab.keyboard,
+    this.foldableAutoTabletopDock = true,
+    this.foldableSquareBottomDock = true,
+    this.tabletShortcutBarEnabled = true,
+    this.mapCmdToCtrlOnRemote = true,
     this.settingsSchemaVersion = 4,
   });
 
@@ -287,6 +294,12 @@ class OsmiumSettings {
   final int notificationHistoryLimit;
   final bool autoExtractOtp;
   final bool allowRemoteControl;
+  final FormFactorOverride formFactorOverride;
+  final FoldDockTab foldableDefaultDockTab;
+  final bool foldableAutoTabletopDock;
+  final bool foldableSquareBottomDock;
+  final bool tabletShortcutBarEnabled;
+  final bool mapCmdToCtrlOnRemote;
   final int settingsSchemaVersion;
 
   List<CustomKeyCombo> get effectiveKeyCombos =>
@@ -504,6 +517,12 @@ class OsmiumSettings {
     int? notificationHistoryLimit,
     bool? autoExtractOtp,
     bool? allowRemoteControl,
+    FormFactorOverride? formFactorOverride,
+    FoldDockTab? foldableDefaultDockTab,
+    bool? foldableAutoTabletopDock,
+    bool? foldableSquareBottomDock,
+    bool? tabletShortcutBarEnabled,
+    bool? mapCmdToCtrlOnRemote,
     int? settingsSchemaVersion,
   }) {
     return OsmiumSettings(
@@ -613,6 +632,16 @@ class OsmiumSettings {
           notificationHistoryLimit ?? this.notificationHistoryLimit,
       autoExtractOtp: autoExtractOtp ?? this.autoExtractOtp,
       allowRemoteControl: allowRemoteControl ?? this.allowRemoteControl,
+      formFactorOverride: formFactorOverride ?? this.formFactorOverride,
+      foldableDefaultDockTab:
+          foldableDefaultDockTab ?? this.foldableDefaultDockTab,
+      foldableAutoTabletopDock:
+          foldableAutoTabletopDock ?? this.foldableAutoTabletopDock,
+      foldableSquareBottomDock:
+          foldableSquareBottomDock ?? this.foldableSquareBottomDock,
+      tabletShortcutBarEnabled:
+          tabletShortcutBarEnabled ?? this.tabletShortcutBarEnabled,
+      mapCmdToCtrlOnRemote: mapCmdToCtrlOnRemote ?? this.mapCmdToCtrlOnRemote,
       settingsSchemaVersion:
           settingsSchemaVersion ?? this.settingsSchemaVersion,
     );
@@ -698,6 +727,12 @@ class OsmiumSettings {
     'notificationHistoryLimit': notificationHistoryLimit,
     'autoExtractOtp': autoExtractOtp,
     'allowRemoteControl': allowRemoteControl,
+    'formFactorOverride': formFactorOverride.index,
+    'foldableDefaultDockTab': foldableDefaultDockTab.index,
+    'foldableAutoTabletopDock': foldableAutoTabletopDock,
+    'foldableSquareBottomDock': foldableSquareBottomDock,
+    'tabletShortcutBarEnabled': tabletShortcutBarEnabled,
+    'mapCmdToCtrlOnRemote': mapCmdToCtrlOnRemote,
     'settingsSchemaVersion': settingsSchemaVersion,
   };
 
@@ -904,6 +939,20 @@ class OsmiumSettings {
           ),
       autoExtractOtp: json['autoExtractOtp'] != false,
       allowRemoteControl: json['allowRemoteControl'] == true,
+      formFactorOverride: enumAt(
+        FormFactorOverride.values,
+        json['formFactorOverride'],
+        FormFactorOverride.auto,
+      ),
+      foldableDefaultDockTab: enumAt(
+        FoldDockTab.values,
+        json['foldableDefaultDockTab'],
+        FoldDockTab.keyboard,
+      ),
+      foldableAutoTabletopDock: json['foldableAutoTabletopDock'] != false,
+      foldableSquareBottomDock: json['foldableSquareBottomDock'] != false,
+      tabletShortcutBarEnabled: json['tabletShortcutBarEnabled'] != false,
+      mapCmdToCtrlOnRemote: json['mapCmdToCtrlOnRemote'] != false,
       settingsSchemaVersion: 4,
     );
   }

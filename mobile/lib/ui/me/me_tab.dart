@@ -8,6 +8,7 @@ import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/osmium_constants.dart';
+import '../../core/layout/device_form_factor.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
 import '../../core/models/osmium_settings.dart';
@@ -1566,7 +1567,12 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                   refreshTexts: const ['下拉刷新', '松开刷新', '刷新中…', '已刷新'],
                   child: Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 720),
+                      constraints: BoxConstraints(
+                        maxWidth: DeviceLayoutResolver.of(
+                          context,
+                          override: s.formFactorOverride,
+                        ).contentMaxWidth,
+                      ),
                       child: ListView(
                         keyboardDismissBehavior:
                             ScrollViewKeyboardDismissBehavior.onDrag,
@@ -1655,6 +1661,127 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                       _editSelfName(app.identity.deviceName),
                                 ),
                               ],
+                            ),
+                          ),
+                          const OsmiumSectionHeader('设备形态与折叠屏适配'),
+                          OsmiumSurfaceCard(
+                            child: Builder(
+                              builder: (context) {
+                                final detectedLayout = DeviceLayoutResolver.of(
+                                  context,
+                                  override: s.formFactorOverride,
+                                  autoTabletopDock: s.foldableAutoTabletopDock,
+                                  squareBottomDock: s.foldableSquareBottomDock,
+                                );
+                                return Column(
+                                  children: [
+                                    MiuixOverlayDropdownPreference(
+                                      title: '工作区形态（手机 / 平板 / 折叠屏）',
+                                      summary:
+                                          '当前生效：${detectedLayout.badgeLabel} · ${s.formFactorOverride.description}',
+                                      startAction: const OsmiumPrefIcon(
+                                        Icons.devices_fold_rounded,
+                                      ),
+                                      items: FormFactorOverride.values
+                                          .map((e) => e.label)
+                                          .toList(growable: false),
+                                      selectedIndex: s.formFactorOverride.index,
+                                      onSelectedIndexChange: (i) {
+                                        _update(
+                                          s.copyWith(
+                                            formFactorOverride:
+                                                FormFactorOverride.values[i
+                                                    .clamp(
+                                                      0,
+                                                      FormFactorOverride
+                                                              .values
+                                                              .length -
+                                                          1,
+                                                    )],
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                    const OsmiumCardDivider(),
+                                    MiuixOverlayDropdownPreference(
+                                      title: '折叠底座默认面板',
+                                      summary:
+                                          '双折下半屏 / 三折 2+1 侧翼默认打开的操控面板（支持一键切换）',
+                                      startAction: const OsmiumPrefIcon(
+                                        Icons.keyboard_alt_outlined,
+                                      ),
+                                      items: FoldDockTab.values
+                                          .map((e) => e.label)
+                                          .toList(growable: false),
+                                      selectedIndex:
+                                          s.foldableDefaultDockTab.index,
+                                      onSelectedIndexChange: (i) {
+                                        _update(
+                                          s.copyWith(
+                                            foldableDefaultDockTab:
+                                                FoldDockTab.values[i.clamp(
+                                                  0,
+                                                  FoldDockTab.values.length - 1,
+                                                )],
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                    const OsmiumCardDivider(),
+                                    MiuixSwitchPreference(
+                                      title: '半折悬停自动弹出底座',
+                                      summary:
+                                          '检测到双折 90° 悬停或三折局部折叠时，自动将折痕下方/侧翼转为键盘触控底座',
+                                      startAction: const OsmiumPrefIcon(
+                                        Icons.laptop_mac_rounded,
+                                      ),
+                                      value: s.foldableAutoTabletopDock,
+                                      onChanged: (v) => _update(
+                                        s.copyWith(foldableAutoTabletopDock: v),
+                                      ),
+                                    ),
+                                    const OsmiumCardDivider(),
+                                    MiuixSwitchPreference(
+                                      title: '双折方屏底部智能底座',
+                                      summary:
+                                          '大折叠全展开（近 1:1/4:3 方屏）时，将 16:9 画面下方留白转为可收起键鼠底座',
+                                      startAction: const OsmiumPrefIcon(
+                                        Icons.splitscreen_rounded,
+                                      ),
+                                      value: s.foldableSquareBottomDock,
+                                      onChanged: (v) => _update(
+                                        s.copyWith(foldableSquareBottomDock: v),
+                                      ),
+                                    ),
+                                    const OsmiumCardDivider(),
+                                    MiuixSwitchPreference(
+                                      title: '平板 / iPad 顶部 PC 快捷按键栏',
+                                      summary:
+                                          '大屏远控顶部提供可收起的 Esc/Tab/Ctrl/Alt/Win/F1-F12 与常用开关栏',
+                                      startAction: const OsmiumPrefIcon(
+                                        Icons.tablet_mac_rounded,
+                                      ),
+                                      value: s.tabletShortcutBarEnabled,
+                                      onChanged: (v) => _update(
+                                        s.copyWith(tabletShortcutBarEnabled: v),
+                                      ),
+                                    ),
+                                    const OsmiumCardDivider(),
+                                    MiuixSwitchPreference(
+                                      title: 'iPad / Mac 外接键盘 Cmd 映射为 Ctrl',
+                                      summary:
+                                          '连接 Windows 时让妙控键盘 Cmd+C/V/Z/A 直接等同 Ctrl 快捷键',
+                                      startAction: const OsmiumPrefIcon(
+                                        Icons.keyboard_command_key_rounded,
+                                      ),
+                                      value: s.mapCmdToCtrlOnRemote,
+                                      onChanged: (v) => _update(
+                                        s.copyWith(mapCmdToCtrlOnRemote: v),
+                                      ),
+                                    ),
+                                  ],
+                                );
+                              },
                             ),
                           ),
                           const OsmiumSectionHeader('操控'),

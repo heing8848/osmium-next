@@ -260,10 +260,11 @@ private final class OsmiumIosPlatformBridge: NSObject {
   }
 
   private func applyOrientationLock(_ mode: Int) {
+    let isPad = UIDevice.current.userInterfaceIdiom == .pad
     AppDelegate.orientationMask = switch mode {
-    case 1: .portrait
-    case 2: .landscape
-    default: .allButUpsideDown
+    case 1: isPad ? .all : .portrait
+    case 2: isPad ? .landscape : .landscape
+    default: isPad ? .all : .allButUpsideDown
     }
     if #available(iOS 16.0, *) {
       DispatchQueue.main.async {

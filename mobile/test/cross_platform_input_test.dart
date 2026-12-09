@@ -128,7 +128,7 @@ void main() {
       expect(controller.absMoves.last.$1, closeTo(0.5, 0.02));
       expect(controller.absMoves.last.$2, closeTo(0.5, 0.02));
 
-      // Right-click down & up should map directly to button 2 without long-press delay.
+      // Right-click down & up maps to Osmium protocol button 3 (HostInputInjector: 1=L, 2=M, 3=R).
       final rightMouse = await tester.createGesture(
         kind: PointerDeviceKind.mouse,
         buttons: kSecondaryMouseButton,
@@ -136,6 +136,19 @@ void main() {
       await rightMouse.down(const Offset(400, 225));
       await tester.pump();
       await rightMouse.up();
+      await tester.pump();
+
+      expect(controller.buttons, contains((3, true)));
+      expect(controller.buttons, contains((3, false)));
+
+      // Middle-click down & up maps to Osmium protocol button 2.
+      final middleMouse = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+        buttons: kMiddleMouseButton,
+      );
+      await middleMouse.down(const Offset(400, 225));
+      await tester.pump();
+      await middleMouse.up();
       await tester.pump();
 
       expect(controller.buttons, contains((2, true)));
