@@ -626,7 +626,7 @@ public sealed class OsmiumSettings
     {
         get;
         set;
-    } = false;
+    } = true;
 
     public bool HostAllowFileTransfer
     {

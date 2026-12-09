@@ -312,7 +312,7 @@ void main() {
         'settingsSchemaVersion': 2,
         'nativeWindowsTouch': true,
       });
-      expect(legacyV2.settingsSchemaVersion, 3);
+      expect(legacyV2.settingsSchemaVersion, greaterThanOrEqualTo(3));
       expect(legacyV2.nativeWindowsTouch, isFalse);
       expect(legacyV2.autoGameDirectTouch, isTrue);
 
@@ -321,7 +321,7 @@ void main() {
         'nativeWindowsTouch': true,
         'autoGameDirectTouch': false,
       });
-      expect(explicitV3On.settingsSchemaVersion, 3);
+      expect(explicitV3On.settingsSchemaVersion, greaterThanOrEqualTo(3));
       expect(explicitV3On.nativeWindowsTouch, isTrue);
       expect(explicitV3On.autoGameDirectTouch, isFalse);
     });

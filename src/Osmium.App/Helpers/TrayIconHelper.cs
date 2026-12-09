@@ -170,13 +170,14 @@ internal sealed class TrayIconHelper : IDisposable
         ShellNotifyIcon(NimModify, ref nid);
     }
 
-    public void ShowNotification(string title, string message)
+    public bool ShowNotification(string title, string message)
     {
-        if (_disposed || _hwnd == IntPtr.Zero) return;
+        if (_disposed || _hwnd == IntPtr.Zero) return false;
         if (!_iconAdded)
         {
+            _visible = true;
             AddOrModifyIcon(_getSnapshot().Tooltip);
-            if (!_iconAdded) return;
+            if (!_iconAdded) return false;
         }
 
         var nid = CreateBaseNotifyIconData();
@@ -185,7 +186,7 @@ internal sealed class TrayIconHelper : IDisposable
         nid.szInfo = TruncateString(message, 255, string.Empty);
         nid.dwInfoFlags = _hBalloonIcon != IntPtr.Zero ? (NiifUser | NiifLargeIcon) : NiifInfo;
         nid.hBalloonIcon = _hBalloonIcon;
-        ShellNotifyIcon(NimModify, ref nid);
+        return ShellNotifyIcon(NimModify, ref nid);
     }
 
     private static string TruncateString(string? text, int maxLen, string fallback)

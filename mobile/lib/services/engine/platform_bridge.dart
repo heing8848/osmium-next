@@ -68,6 +68,9 @@ class NativeGamepadEvent extends NativeInputEvent {
 
 class PlatformBridge {
   static const _methodChannel = MethodChannel('com.osmium.mobile/native');
+  static const _bgNotifyChannel = MethodChannel(
+    'com.osmium.mobile/background_notifications',
+  );
   static const _eventChannel = EventChannel('com.osmium.mobile/input_events');
   static const _deepLinkChannel = EventChannel('com.osmium.mobile/deep_links');
   static const _sharedFilesChannel = EventChannel(
@@ -77,12 +80,16 @@ class PlatformBridge {
   static const _notificationsChannel = EventChannel(
     'com.osmium.mobile/notifications',
   );
+  static const _networkEventsChannel = EventChannel(
+    'com.osmium.mobile/network_events',
+  );
 
   Stream<NativeInputEvent>? _events;
   Stream<String>? _deepLinks;
   Stream<List<String>>? _sharedFiles;
   Stream<String>? _clipboardEvents;
   Stream<Map<String, dynamic>>? _postedNotifications;
+  Stream<String>? _networkEvents;
 
   Stream<String> get deepLinks {
     if (!PlatformInfo.supportsNativeVideoBridge) {
@@ -372,6 +379,17 @@ class PlatformBridge {
     return _postedNotifications!;
   }
 
+  Stream<String> get networkEvents {
+    if (!Platform.isAndroid) {
+      return const Stream.empty();
+    }
+    _networkEvents ??= _networkEventsChannel
+        .receiveBroadcastStream()
+        .where((e) => e is String && e.isNotEmpty)
+        .cast<String>();
+    return _networkEvents!;
+  }
+
   Future<bool> showMirroredNotification({
     required String title,
     required String body,
@@ -379,13 +397,26 @@ class PlatformBridge {
     String fromDevice = '',
   }) async {
     if (!PlatformInfo.supportsNativeVideoBridge) return false;
+    final args = {
+      'title': title,
+      'body': body,
+      'appName': appName,
+      'fromDevice': fromDevice,
+    };
+    if (Platform.isAndroid) {
+      try {
+        return await _bgNotifyChannel.invokeMethod<bool>(
+              'showMirroredNotification',
+              args,
+            ) ??
+            false;
+      } catch (_) {}
+    }
     try {
-      return await _methodChannel.invokeMethod<bool>('showMirroredNotification', {
-            'title': title,
-            'body': body,
-            'appName': appName,
-            'fromDevice': fromDevice,
-          }) ??
+      return await _methodChannel.invokeMethod<bool>(
+            'showMirroredNotification',
+            args,
+          ) ??
           false;
     } catch (_) {
       return false;
@@ -406,6 +437,14 @@ class PlatformBridge {
 
   Future<bool> isPostNotificationsGranted() async {
     if (!PlatformInfo.supportsNativeVideoBridge) return false;
+    if (Platform.isAndroid) {
+      try {
+        return await _bgNotifyChannel.invokeMethod<bool>(
+              'isPostNotificationsGranted',
+            ) ??
+            false;
+      } catch (_) {}
+    }
     try {
       return await _methodChannel.invokeMethod<bool>(
             'isPostNotificationsGranted',
@@ -416,8 +455,27 @@ class PlatformBridge {
     }
   }
 
+  Future<bool> openAppNotificationSettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _bgNotifyChannel.invokeMethod<bool>(
+            'openAppNotificationSettings',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> setNotificationSyncKeepAlive(bool enabled) async {
     if (!Platform.isAndroid) return false;
+    try {
+      return await _bgNotifyChannel.invokeMethod<bool>(
+            'setNotificationSyncKeepAlive',
+            {'enabled': enabled},
+          ) ??
+          false;
+    } catch (_) {}
     try {
       return await _methodChannel.invokeMethod<bool>(
             'setNotificationSyncKeepAlive',
@@ -432,8 +490,26 @@ class PlatformBridge {
   Future<bool> isNotificationListenerEnabled() async {
     if (!Platform.isAndroid) return false;
     try {
+      return await _bgNotifyChannel.invokeMethod<bool>(
+            'isNotificationListenerEnabled',
+          ) ??
+          false;
+    } catch (_) {}
+    try {
       return await _methodChannel.invokeMethod<bool>(
             'isNotificationListenerEnabled',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isNotificationListenerConnected() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _bgNotifyChannel.invokeMethod<bool>(
+            'isNotificationListenerConnected',
           ) ??
           false;
     } catch (_) {
@@ -444,8 +520,38 @@ class PlatformBridge {
   Future<bool> openNotificationListenerSettings() async {
     if (!Platform.isAndroid) return false;
     try {
+      return await _bgNotifyChannel.invokeMethod<bool>(
+            'openNotificationListenerSettings',
+          ) ??
+          false;
+    } catch (_) {}
+    try {
       return await _methodChannel.invokeMethod<bool>(
             'openNotificationListenerSettings',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isIgnoringBatteryOptimizations() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return await _bgNotifyChannel.invokeMethod<bool>(
+            'isIgnoringBatteryOptimizations',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> requestIgnoreBatteryOptimizations() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return await _bgNotifyChannel.invokeMethod<bool>(
+            'requestIgnoreBatteryOptimizations',
           ) ??
           false;
     } catch (_) {

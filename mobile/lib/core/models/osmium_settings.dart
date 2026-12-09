@@ -130,11 +130,11 @@ class OsmiumSettings {
     this.gameOverlayOpacity = 0.62,
     this.gameOverlayPresetId = GameKeyPresets.fps,
     this.gameKeyItems,
-    this.enableNotificationMirroring = false,
+    this.enableNotificationMirroring = true,
     this.notificationHistoryLimit = 200,
     this.autoExtractOtp = true,
     this.allowRemoteControl = false,
-    this.settingsSchemaVersion = 3,
+    this.settingsSchemaVersion = 4,
   });
 
   final ControlMode controlMode;
@@ -737,6 +737,11 @@ class OsmiumSettings {
     final resolvedAutoGameDirectTouch = schemaVer < 3
         ? true
         : (json['autoGameDirectTouch'] != false);
+    // Schema v1-v3 defaulted enableNotificationMirroring=false; migrate once to true on v4
+    // so bidirectional PC <-> Phone notifications (Codex, Antigravity, IM, OTP) work out of the box.
+    final resolvedEnableNotificationMirroring = schemaVer < 4
+        ? true
+        : (json['enableNotificationMirroring'] != false);
 
     return OsmiumSettings(
       controlMode: enumAt(
@@ -891,7 +896,7 @@ class OsmiumSettings {
       gameOverlayPresetId: (json['gameOverlayPresetId'] ?? GameKeyPresets.fps)
           .toString(),
       gameKeyItems: _parseGameKeyItems(json['gameKeyItems']),
-      enableNotificationMirroring: json['enableNotificationMirroring'] == true,
+      enableNotificationMirroring: resolvedEnableNotificationMirroring,
       notificationHistoryLimit:
           ((json['notificationHistoryLimit'] as num?)?.toInt() ?? 200).clamp(
             20,
@@ -899,7 +904,7 @@ class OsmiumSettings {
           ),
       autoExtractOtp: json['autoExtractOtp'] != false,
       allowRemoteControl: json['allowRemoteControl'] == true,
-      settingsSchemaVersion: 3,
+      settingsSchemaVersion: 4,
     );
   }
 

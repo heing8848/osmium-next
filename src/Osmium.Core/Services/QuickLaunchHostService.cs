@@ -745,14 +745,18 @@ public sealed class QuickLaunchHostService : IDisposable
             }
             else if (req.Path.StartsWith(NotifyMirrorPrefix, StringComparison.Ordinal))
             {
-                string payloadB64 = req.Path[NotifyMirrorPrefix.Length..];
-                bool handled = NotificationMirror?.HandleIncomingPayload(req.RequesterDeviceId, payloadB64) ?? false;
+                string payloadRaw = req.Path[NotifyMirrorPrefix.Length..];
+                var (handled, reason) = NotificationMirror != null
+                    ? NotificationMirror.HandleIncomingPayloadDetailed(req.RequesterDeviceId, payloadRaw)
+                    : (false, "NO_MIRROR_SERVICE");
                 res = new QuickLaunchValidateResult
                 {
                     RequestId = req.RequestId,
                     Ok = handled,
                     Code = 0,
-                    Reason = handled ? "NOTIFY_OK" : "NOTIFY_DISABLED"
+                    Reason = string.IsNullOrWhiteSpace(reason)
+                        ? (handled ? "NOTIFY_OK" : "NOTIFY_FAILED")
+                        : reason
                 };
             }
             else if (req.Path.StartsWith(AgentRpcPrefix, StringComparison.Ordinal))
@@ -1286,9 +1290,25 @@ public sealed class QuickLaunchHostService : IDisposable
 
     private bool IsRequesterAuthorizedSameAccount(string requesterUserId)
     {
-        return _account.IsLoggedIn &&
-               !string.IsNullOrWhiteSpace(requesterUserId) &&
-               string.Equals(requesterUserId.Trim(), _account.CurrentUserId, StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(requesterUserId)) return false;
+        string trimmed = requesterUserId.Trim();
+        if (_account.IsLoggedIn &&
+            string.Equals(trimmed, _account.CurrentUserId, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // Allow self-hosted signaling server peers (no cloud account required)
+        if (string.Equals(trimmed, "selfhost", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(
+                NetworkSettings.MigrateLegacySignalingUrl(_settings.Settings.Network.SignalingServerUrl),
+                NetworkSettings.DefaultSignalingServerUrl,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     public static QuickLaunchBrowseResult BrowseLocalDirectory(string? rawPath)

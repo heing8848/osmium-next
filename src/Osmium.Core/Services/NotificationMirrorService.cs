@@ -39,11 +39,82 @@ public sealed record NotificationBroadcastResult(
 /// Primary transport: direct LAN / Tailscale TCP 47991 (`direct_notify` + real `direct_notify_ack`),
 /// working even without cloud login or when upstream signaling rejects quick-launch RPCs.
 /// Secondary transport: dedicated `notify_push`/`notify_ack` (self-hosted signaling) and
-/// legacy `quick_launch_validate_req` fallback with real ACK verification (never lies on failure).
+/// Base64Url-safe `quick_launch_validate_req` fallback with independent ACK tracking + bounded offline retry queue.
 /// </summary>
 public sealed partial class NotificationMirrorService : IDisposable
 {
     public const string NotifySentinelPrefix = "__OSMIUM_NOTIFY__:";
+
+    private const int MaxPendingRetries = 20;
+    private const long RetryItemTtlMs = 10 * 60 * 1000L; // 10 minutes
+    private const int MaxLegacyValidatePathLength = 240;
+
+    private sealed class DualAckTracker
+    {
+        private readonly object _lock = new();
+        private readonly TaskCompletionSource<(bool Delivered, string Reason)> _tcs =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _remaining;
+        private string _lastFailureReason = string.Empty;
+
+        public DualAckTracker(int transportCount)
+        {
+            _remaining = Math.Max(1, transportCount);
+        }
+
+        public Task<(bool Delivered, string Reason)> Task => _tcs.Task;
+
+        public void Report(bool delivered, string reason)
+        {
+            if (delivered)
+            {
+                _tcs.TrySetResult((true, string.IsNullOrWhiteSpace(reason) ? "DELIVERED" : reason));
+                return;
+            }
+
+            bool allDone;
+            string finalReason;
+            lock (_lock)
+            {
+                if (!string.IsNullOrWhiteSpace(reason))
+                {
+                    _lastFailureReason = reason;
+                }
+                _remaining--;
+                allDone = _remaining <= 0;
+                finalReason = _lastFailureReason;
+            }
+
+            if (allDone)
+            {
+                _tcs.TrySetResult((false, string.IsNullOrWhiteSpace(finalReason) ? "FAILED" : finalReason));
+            }
+        }
+
+        public void Timeout()
+        {
+            string reason;
+            lock (_lock)
+            {
+                reason = string.IsNullOrWhiteSpace(_lastFailureReason) ? "NO_ACK" : _lastFailureReason;
+            }
+            _tcs.TrySetResult((false, reason));
+        }
+    }
+
+    private sealed class PendingRetryNotification
+    {
+        public required string DedupKey { get; init; }
+        public required string AppName { get; init; }
+        public required string Title { get; init; }
+        public required string Body { get; init; }
+        public required string Kind { get; init; }
+        public required string ExtraJson { get; init; }
+        public required bool ForceEvenIfMirrorDisabled { get; init; }
+        public string? TargetDeviceId { get; init; }
+        public required long EnqueuedAtMs { get; init; }
+        public int Attempts { get; set; }
+    }
 
     private static readonly string[] OtpKeywords =
     [
@@ -63,15 +134,22 @@ public sealed partial class NotificationMirrorService : IDisposable
     private readonly AccountService _account;
     private readonly SignalingClient _signaling;
     private readonly LoggingService _log;
+    private readonly Func<DirectIncomingNotification, DirectNotifyAckResult> _directNotifyHandler;
     private readonly ConcurrentDictionary<string, long> _recentHashes = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<(bool Delivered, string Reason)>> _pendingAcks =
-        new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, long> _recentLocalDisplayEchoes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DualAckTracker> _pendingAcks = new(StringComparer.Ordinal);
     private readonly object _historyLock = new();
     private readonly List<MirroredNotificationDto> _recentReceived = new();
+    private readonly object _retryLock = new();
+    private readonly List<PendingRetryNotification> _retryQueue = new();
     private readonly string _historyPath;
     private readonly Timer _wpnPollTimer;
+    private readonly Timer _retryFlushTimer;
     private long _lastWpnId = -1;
     private int _wpnPolling;
+    private int _retryFlushing;
+    private long _lastWpnWarnTickMs;
+    private int _disposed;
 
     public event Action<MirroredNotificationDto>? RemoteNotificationReceived;
     public event Action? HistoryChanged;
@@ -89,13 +167,16 @@ public sealed partial class NotificationMirrorService : IDisposable
         _historyPath = Path.Combine(_settings.DataDirectory, "notification_history.json");
         LoadPersistedHistory();
 
-        _signaling.DirectNotificationHandler = HandleDirectNotification;
+        _directNotifyHandler = HandleDirectNotification;
+        _signaling.DirectNotificationHandler = _directNotifyHandler;
         _signaling.NotifyPushReceived += OnSignalingNotifyPushReceived;
         _signaling.NotifyAckReceived += OnSignalingNotifyAckReceived;
         _signaling.QuickLaunchValidateResponseReceived += OnSignalingValidateResponseReceived;
 
-        _wpnPollTimer = new Timer(_ => _ = PollWindowsNotificationsAsync(), null,
-            TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(2));
+        _wpnPollTimer = new Timer(_ => PollWindowsNotifications(), null,
+            TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+        _retryFlushTimer = new Timer(_ => _ = FlushPendingRetryQueueAsync(), null,
+            TimeSpan.FromSeconds(18), TimeSpan.FromSeconds(20));
     }
 
     public int UnreadCount
@@ -105,6 +186,17 @@ public sealed partial class NotificationMirrorService : IDisposable
             lock (_historyLock)
             {
                 return _recentReceived.Count(n => n.Direction == "incoming" && !n.IsRead);
+            }
+        }
+    }
+
+    public int PendingRetryCount
+    {
+        get
+        {
+            lock (_retryLock)
+            {
+                return _retryQueue.Count;
             }
         }
     }
@@ -161,6 +253,59 @@ public sealed partial class NotificationMirrorService : IDisposable
         }
         SavePersistedHistoryAsync();
         HistoryChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Registers a notification we are about to show locally in Windows (Toast / Tray Balloon)
+    /// so wpndatabase.db polling will never echo our own mirrored notification back out.
+    /// </summary>
+    public void RegisterLocalDisplayEcho(string? title, string? body)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string normTitle = NormalizeEchoText(title);
+        string normBody = NormalizeEchoText(body);
+        if (!string.IsNullOrEmpty(normTitle))
+        {
+            _recentLocalDisplayEchoes[$"t:{normTitle}"] = now;
+        }
+        if (!string.IsNullOrEmpty(normBody))
+        {
+            _recentLocalDisplayEchoes[$"b:{normBody}"] = now;
+        }
+        if (!string.IsNullOrEmpty(normTitle) || !string.IsNullOrEmpty(normBody))
+        {
+            _recentLocalDisplayEchoes[$"tb:{normTitle}|{normBody}"] = now;
+        }
+
+        if (_recentLocalDisplayEchoes.Count > 128)
+        {
+            foreach (var kv in _recentLocalDisplayEchoes)
+            {
+                if (now - kv.Value > 30_000) _recentLocalDisplayEchoes.TryRemove(kv.Key, out _);
+            }
+        }
+    }
+
+    private bool IsRecentLocalDisplayEcho(string title, string body)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string normTitle = NormalizeEchoText(title);
+        string normBody = NormalizeEchoText(body);
+
+        bool Hit(string key) =>
+            _recentLocalDisplayEchoes.TryGetValue(key, out long ts) && now - ts <= 15_000;
+
+        if (!string.IsNullOrEmpty(normTitle) && Hit($"t:{normTitle}")) return true;
+        if (!string.IsNullOrEmpty(normBody) && Hit($"b:{normBody}")) return true;
+        if (Hit($"tb:{normTitle}|{normBody}")) return true;
+        return false;
+    }
+
+    private static string NormalizeEchoText(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return string.Empty;
+        string clean = s.Replace("\r", string.Empty).Replace("\n", " ").Trim();
+        return clean.Length <= 80 ? clean : clean[..80];
     }
 
     private void RecordHistoryItem(MirroredNotificationDto dto)
@@ -237,6 +382,121 @@ public sealed partial class NotificationMirrorService : IDisposable
         return m2.Success && m2.Groups.Count > 1 ? m2.Groups[1].Value : string.Empty;
     }
 
+    /// <summary>
+    /// Encodes a JSON payload into unpadded Base64Url (A-Z, a-z, 0-9, '-', '_').
+    /// Contains zero '/', '\', '+', or '=' characters so path-normalizing relays never corrupt it.
+    /// </summary>
+    public static string EncodeBase64Url(string text)
+    {
+        string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
+        return b64.Replace('+', '-').Replace('/', '_').TrimEnd('=');
+    }
+
+    private static readonly JsonSerializerOptions CompactUtf8JsonOptions = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    /// <summary>
+    /// Builds a compact path-safe sentinel for legacy `quick_launch_validate_req` fallback
+    /// that fits safely under Windows MAX_PATH limits while never containing '/' or '\'.
+    /// </summary>
+    public static string BuildLegacyValidateSentinelPath(
+        string appName,
+        string title,
+        string body,
+        string srcName,
+        string kind,
+        long timestampMs)
+    {
+        string TryBuild(int titleCap, int bodyCap, int appCap, int srcCap)
+        {
+            string compactJson = JsonSerializer.Serialize(new
+            {
+                app = Truncate(appName, appCap),
+                title = Truncate(title, titleCap),
+                body = Truncate(body, bodyCap),
+                srcName = Truncate(srcName, srcCap),
+                kind,
+                ts = timestampMs
+            }, CompactUtf8JsonOptions);
+            return NotifySentinelPrefix + EncodeBase64Url(compactJson);
+        }
+
+        (int t, int b, int a, int sr)[] steps =
+        [
+            (64, 120, 32, 28),
+            (36, 64, 24, 20),
+            (20, 28, 16, 14),
+            (14, 16, 12, 10),
+            (10, 8, 8, 8)
+        ];
+        string last = string.Empty;
+        foreach (var (t, b, a, sr) in steps)
+        {
+            last = TryBuild(t, b, a, sr);
+            if (last.Length <= MaxLegacyValidatePathLength) return last;
+        }
+        return last;
+    }
+
+    /// <summary>
+    /// Resiliently decodes incoming notification payloads arriving over `quick_launch_validate_req`:
+    /// accepts raw JSON, unpadded Base64Url (`-`/`_`), standard Base64, and even Base64 whose
+    /// `/` characters were rewritten to `\` by a Windows path normalizer.
+    /// </summary>
+    public static bool TryDecodeNotificationPayloadJson(string? rawPayload, out string json)
+    {
+        json = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawPayload)) return false;
+
+        string trimmed = rawPayload.Trim();
+        if (trimmed.StartsWith(NotifySentinelPrefix, StringComparison.Ordinal))
+        {
+            trimmed = trimmed[NotifySentinelPrefix.Length..].Trim();
+        }
+        if (string.IsNullOrEmpty(trimmed)) return false;
+
+        // 1. Raw JSON directly
+        if (trimmed[0] == '{')
+        {
+            json = trimmed;
+            return true;
+        }
+
+        // 2. Normalize Base64Url (`-`->`+`, `_`->`/`), repair path-mangled `\`->`/`, strip whitespace, restore padding
+        var sb = new StringBuilder(trimmed.Length + 4);
+        foreach (char c in trimmed)
+        {
+            if (char.IsWhiteSpace(c)) continue;
+            if (c == '-') sb.Append('+');
+            else if (c == '_' || c == '\\') sb.Append('/');
+            else sb.Append(c);
+        }
+
+        string candidate = sb.ToString().TrimEnd('=');
+        int mod = candidate.Length % 4;
+        if (mod == 1) return false;
+        if (mod == 2) candidate += "==";
+        else if (mod == 3) candidate += "=";
+
+        try
+        {
+            byte[] bytes = Convert.FromBase64String(candidate);
+            string decoded = Encoding.UTF8.GetString(bytes).Trim();
+            if (!string.IsNullOrEmpty(decoded) && decoded[0] == '{')
+            {
+                json = decoded;
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
     private DirectNotifyAckResult HandleDirectNotification(DirectIncomingNotification incoming)
     {
         var (ok, reason) = ProcessIncomingJson(
@@ -258,35 +518,39 @@ public sealed partial class NotificationMirrorService : IDisposable
 
     private void OnSignalingNotifyAckReceived(string reqId, bool delivered, string responderDeviceId, string reason)
     {
-        if (_pendingAcks.TryRemove(reqId, out var tcs))
+        if (!string.IsNullOrWhiteSpace(reqId) && _pendingAcks.TryRemove(reqId, out var tracker))
         {
-            tcs.TrySetResult((delivered, reason));
+            tracker.Report(delivered, reason);
         }
     }
 
     private void OnSignalingValidateResponseReceived(QuickLaunchValidateResult res)
     {
         if (res != null && !string.IsNullOrWhiteSpace(res.RequestId) &&
-            _pendingAcks.TryRemove(res.RequestId, out var tcs))
+            _pendingAcks.TryRemove(res.RequestId, out var tracker))
         {
-            tcs.TrySetResult((res.Ok, res.Reason ?? string.Empty));
+            tracker.Report(res.Ok, res.Reason ?? string.Empty);
         }
     }
 
-    public bool HandleIncomingPayload(string requesterDeviceId, string base64Payload)
+    public bool HandleIncomingPayload(string requesterDeviceId, string rawPayload)
     {
-        if (string.IsNullOrWhiteSpace(base64Payload)) return false;
-        try
+        var (ok, _) = HandleIncomingPayloadDetailed(requesterDeviceId, rawPayload);
+        return ok;
+    }
+
+    public (bool Delivered, string Reason) HandleIncomingPayloadDetailed(string requesterDeviceId, string rawPayload)
+    {
+        if (!TryDecodeNotificationPayloadJson(rawPayload, out string json))
         {
-            string json = Encoding.UTF8.GetString(Convert.FromBase64String(base64Payload));
-            var (ok, _) = ProcessIncomingJson(requesterDeviceId, string.Empty, json, transportLabel: "信令通道");
-            return ok;
+            string preview = string.IsNullOrEmpty(rawPayload)
+                ? "<empty>"
+                : (rawPayload.Length <= 40 ? rawPayload : rawPayload[..40] + "...");
+            _log.Warn($"[NotifyMirror] Failed to decode incoming notification payload (len={rawPayload?.Length ?? 0}, preview={preview})");
+            return (false, "INVALID_PAYLOAD");
         }
-        catch (Exception ex)
-        {
-            _log.Warn($"[NotifyMirror] Failed to decode incoming base64 notification: {ex.Message}");
-            return false;
-        }
+
+        return ProcessIncomingJson(requesterDeviceId, string.Empty, json, transportLabel: "信令通道");
     }
 
     private (bool Delivered, string Reason) ProcessIncomingJson(
@@ -352,6 +616,10 @@ public sealed partial class NotificationMirrorService : IDisposable
                 IsRead = false
             };
 
+            // Register echo guard BEFORE raising UI toast/balloon so wpndatabase.db never reflects this back out
+            RegisterLocalDisplayEcho(dto.Title, dto.Body);
+            RegisterLocalDisplayEcho($"[{dto.SourceDeviceName}] {dto.AppName}", dto.Body);
+
             RecordHistoryItem(dto);
 
             _log.Info($"[NotifyMirror] Delivered from {dto.SourceDeviceName} via {transportLabel}: [{dto.AppName}] {dto.Title}");
@@ -365,7 +633,7 @@ public sealed partial class NotificationMirrorService : IDisposable
         }
     }
 
-    public async Task<NotificationBroadcastResult> BroadcastLocalNotificationAsync(
+    public Task<NotificationBroadcastResult> BroadcastLocalNotificationAsync(
         string appName,
         string title,
         string body,
@@ -373,6 +641,18 @@ public sealed partial class NotificationMirrorService : IDisposable
         string extraJson = "",
         bool forceEvenIfMirrorDisabled = false,
         string? targetDeviceId = null)
+        => BroadcastLocalNotificationCoreAsync(
+            appName, title, body, kind, extraJson, forceEvenIfMirrorDisabled, targetDeviceId, allowEnqueueOnFailure: true);
+
+    private async Task<NotificationBroadcastResult> BroadcastLocalNotificationCoreAsync(
+        string appName,
+        string title,
+        string body,
+        string kind,
+        string extraJson,
+        bool forceEvenIfMirrorDisabled,
+        string? targetDeviceId,
+        bool allowEnqueueOnFailure)
     {
         if (!forceEvenIfMirrorDisabled && !_settings.Settings.EnableNotificationMirroring)
         {
@@ -387,7 +667,7 @@ public sealed partial class NotificationMirrorService : IDisposable
         }
 
         string dedupKey = $"out:{kind}:{appName}:{cleanTitle}:{cleanBody}";
-        if (!forceEvenIfMirrorDisabled && !TryMarkHash(dedupKey, 8_000))
+        if (allowEnqueueOnFailure && !forceEvenIfMirrorDisabled && !TryMarkHash(dedupKey, 8_000))
         {
             return new NotificationBroadcastResult(0, 0, 0, 0, "已去重跳过");
         }
@@ -400,6 +680,7 @@ public sealed partial class NotificationMirrorService : IDisposable
             ? string.Empty
             : DeviceIdentity.NormalizeDeviceId(targetDeviceId);
 
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         string payloadJson = JsonSerializer.Serialize(new
         {
             app = Truncate(appName, 48),
@@ -408,7 +689,7 @@ public sealed partial class NotificationMirrorService : IDisposable
             srcName = Truncate(localName, 48),
             kind,
             extra = Truncate(extraJson, 200),
-            ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            ts = nowMs
         });
 
         var onlineTargets = _account.SameAccountDevices
@@ -427,7 +708,8 @@ public sealed partial class NotificationMirrorService : IDisposable
         var directRes = await _signaling.SendDirectNotificationAsync(
             directReqId,
             payloadJson,
-            preferredIds);
+            preferredIds,
+            strictTargetFilter: !string.IsNullOrEmpty(filterTarget));
 
         var deliveredIds = new HashSet<string>(directRes.DeliveredDeviceIds, StringComparer.OrdinalIgnoreCase);
         int directDelivered = directRes.DeliveredCount;
@@ -436,11 +718,12 @@ public sealed partial class NotificationMirrorService : IDisposable
         var reasons = new List<string>(directRes.FailureReasons);
 
         // 2. Secondary path: For online same-account peers NOT reached via Direct LAN/Tailscale,
-        //    try dedicated `notify_push` (self-hosted signaling) + `quick_launch_validate_req`
-        //    and wait for a REAL ACK instead of blindly assuming delivery!
+        //    send dedicated `notify_push` (self-hosted) and Base64Url-safe `quick_launch_validate_req`
+        //    using DISTINCT requestIds so a fast negative validate_res never cancels a pending notify_ack!
         if (_signaling.State == SignalingConnectionState.Connected && onlineTargets.Count > 0)
         {
-            string sentinelPath = NotifySentinelPrefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson));
+            string sentinelPath = BuildLegacyValidateSentinelPath(
+                appName, cleanTitle, cleanBody, localName, kind, nowMs);
             var remainingTargets = onlineTargets
                 .Where(t => !deliveredIds.Contains(DeviceIdentity.NormalizeDeviceId(t.DeviceId)))
                 .ToList();
@@ -448,20 +731,31 @@ public sealed partial class NotificationMirrorService : IDisposable
             var sigTasks = remainingTargets.Select(async target =>
             {
                 string normTarget = DeviceIdentity.NormalizeDeviceId(target.DeviceId);
-                string reqId = "ntf_" + Guid.NewGuid().ToString("N")[..12];
-                var tcs = new TaskCompletionSource<(bool Delivered, string Reason)>(
-                    TaskCreationOptions.RunContinuationsAsynchronously);
-                _pendingAcks[reqId] = tcs;
+                string pushReqId = "ntfp_" + Guid.NewGuid().ToString("N")[..12];
+                string valReqId = "ntfv_" + Guid.NewGuid().ToString("N")[..12];
+                var tracker = new DualAckTracker(2);
+                _pendingAcks[pushReqId] = tracker;
+                _pendingAcks[valReqId] = tracker;
                 Interlocked.Increment(ref attempted);
                 try
                 {
-                    bool sentPush = await _signaling.SendNotifyPushAsync(reqId, normTarget, payloadJson);
-                    bool sentLegacy = await _signaling.SendQuickLaunchValidateRequestAsync(reqId, normTarget, sentinelPath);
+                    bool sentPush = await _signaling.SendNotifyPushAsync(pushReqId, normTarget, payloadJson);
+                    bool sentLegacy = await _signaling.SendQuickLaunchValidateRequestAsync(valReqId, normTarget, sentinelPath);
+                    if (!sentPush)
+                    {
+                        _pendingAcks.TryRemove(pushReqId, out _);
+                        tracker.Report(false, string.Empty);
+                    }
+                    if (!sentLegacy)
+                    {
+                        _pendingAcks.TryRemove(valReqId, out _);
+                        tracker.Report(false, string.Empty);
+                    }
                     if (!sentPush && !sentLegacy) return;
 
-                    using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2200));
-                    using var reg = timeoutCts.Token.Register(() => tcs.TrySetResult((false, "NO_ACK")));
-                    var (ok, reason) = await tcs.Task;
+                    using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(4000));
+                    using var reg = timeoutCts.Token.Register(tracker.Timeout);
+                    var (ok, reason) = await tracker.Task;
                     if (ok)
                     {
                         Interlocked.Increment(ref sigDelivered);
@@ -477,7 +771,8 @@ public sealed partial class NotificationMirrorService : IDisposable
                 }
                 finally
                 {
-                    _pendingAcks.TryRemove(reqId, out _);
+                    _pendingAcks.TryRemove(pushReqId, out _);
+                    _pendingAcks.TryRemove(valReqId, out _);
                 }
             }).ToList();
 
@@ -492,22 +787,45 @@ public sealed partial class NotificationMirrorService : IDisposable
                 ? $"直连 {directDelivered} 台 + 信令 {sigDelivered} 台"
                 : (directDelivered > 0 ? $"局域网/Tailscale 直连 {directDelivered} 台" : $"信令通道 {sigDelivered} 台");
             summary = $"已送达 {totalDelivered} 台设备（{routeInfo}）";
+            _log.Info($"[NotifyMirror] Sent [{appName}] \"{cleanTitle}\" -> {summary}");
         }
         else if (reasons.Count > 0)
         {
             summary = $"未送达：{string.Join("；", reasons.Take(2))}";
+            _log.Warn($"[NotifyMirror] Undelivered [{appName}] \"{cleanTitle}\": {summary}");
         }
         else
         {
-            summary = "未检测到同局域网/Tailscale 在线设备（请确认对方已打开 Osmium Next 并连接同一 Wi-Fi 或 Tailscale）";
+            summary = "未检测到在线设备，已加入待发队列（设备上线后将自动补发）";
+            if (allowEnqueueOnFailure)
+            {
+                _log.Info($"[NotifyMirror] Queued [{appName}] \"{cleanTitle}\" (attempted={attempted}, no reachable peer yet)");
+            }
         }
 
-        if (kind == "message" || kind == "test" || totalDelivered > 0)
+        if (totalDelivered == 0 && allowEnqueueOnFailure &&
+            kind is "notification" or "agent_approval" or "agent_question" or "message")
+        {
+            EnqueuePendingRetry(new PendingRetryNotification
+            {
+                DedupKey = dedupKey,
+                AppName = appName,
+                Title = cleanTitle,
+                Body = cleanBody,
+                Kind = kind,
+                ExtraJson = extraJson,
+                ForceEvenIfMirrorDisabled = forceEvenIfMirrorDisabled,
+                TargetDeviceId = targetDeviceId,
+                EnqueuedAtMs = nowMs
+            });
+        }
+
+        if (allowEnqueueOnFailure && (kind == "message" || kind == "test" || kind == "agent_approval" || kind == "agent_question" || totalDelivered > 0))
         {
             string targetSummary = !string.IsNullOrEmpty(filterTarget)
                 ? (_account.SameAccountDevices.FirstOrDefault(d =>
                     string.Equals(DeviceIdentity.NormalizeDeviceId(d.DeviceId), filterTarget, StringComparison.Ordinal))?.DeviceName ?? filterTarget)
-                : (totalDelivered > 0 ? $"已送达 {totalDelivered} 台设备" : "广播至在线设备");
+                : (totalDelivered > 0 ? $"已送达 {totalDelivered} 台设备" : "待设备上线补发");
             RecordHistoryItem(new MirroredNotificationDto
             {
                 Id = "out_" + Guid.NewGuid().ToString("N")[..12],
@@ -519,14 +837,93 @@ public sealed partial class NotificationMirrorService : IDisposable
                 Title = cleanTitle,
                 Body = cleanBody,
                 Kind = kind,
+                ExtraJson = extraJson,
                 OtpCode = _settings.Settings.AutoExtractOtp ? ExtractOtpCode(cleanTitle, cleanBody) : string.Empty,
-                TransportLabel = directDelivered > 0 ? "LAN/Tailscale 直连" : (sigDelivered > 0 ? "信令通道" : "未送达"),
-                TimestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                TransportLabel = directDelivered > 0 ? "LAN/Tailscale 直连" : (sigDelivered > 0 ? "信令通道" : "待补发"),
+                TimestampMs = nowMs,
                 IsRead = true
             });
         }
 
         return new NotificationBroadcastResult(totalDelivered, directDelivered, sigDelivered, attempted, summary);
+    }
+
+    private void EnqueuePendingRetry(PendingRetryNotification item)
+    {
+        lock (_retryLock)
+        {
+            PruneExpiredRetriesLocked(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if (_retryQueue.Any(x => string.Equals(x.DedupKey, item.DedupKey, StringComparison.Ordinal)))
+            {
+                return;
+            }
+            _retryQueue.Add(item);
+            if (_retryQueue.Count > MaxPendingRetries)
+            {
+                _retryQueue.RemoveAt(0);
+            }
+        }
+    }
+
+    private void PruneExpiredRetriesLocked(long nowMs)
+    {
+        _retryQueue.RemoveAll(x => nowMs - x.EnqueuedAtMs > RetryItemTtlMs || x.Attempts >= 12);
+    }
+
+    /// <summary>
+    /// Attempts to flush queued notifications that failed earlier while the phone was sleeping
+    /// or switching between Wi-Fi / 5G / Tailscale.
+    /// </summary>
+    public async Task FlushPendingRetryQueueAsync()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (Interlocked.CompareExchange(ref _retryFlushing, 1, 0) != 0) return;
+
+        try
+        {
+            List<PendingRetryNotification> snapshot;
+            lock (_retryLock)
+            {
+                PruneExpiredRetriesLocked(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                if (_retryQueue.Count == 0) return;
+                snapshot = _retryQueue.ToList();
+            }
+
+            foreach (var item in snapshot)
+            {
+                if (Volatile.Read(ref _disposed) != 0) break;
+                item.Attempts++;
+                var res = await BroadcastLocalNotificationCoreAsync(
+                    item.AppName,
+                    item.Title,
+                    item.Body,
+                    item.Kind,
+                    item.ExtraJson,
+                    item.ForceEvenIfMirrorDisabled,
+                    item.TargetDeviceId,
+                    allowEnqueueOnFailure: false);
+                if (res.DeliveredCount > 0)
+                {
+                    lock (_retryLock)
+                    {
+                        _retryQueue.Remove(item);
+                    }
+                    _log.Info($"[NotifyMirror] Retried & delivered [{item.AppName}] \"{item.Title}\" ({res.SummaryMessage})");
+                }
+                else
+                {
+                    // If the first queued item still cannot reach any peer, don't hammer unreachable sockets for the rest
+                    break;
+                }
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _retryFlushing, 0);
+        }
     }
 
     private bool TryMarkHash(string key, long ttlMs)
@@ -555,8 +952,12 @@ public sealed partial class NotificationMirrorService : IDisposable
         return clean.Length <= maxLen ? clean : clean[..maxLen] + "…";
     }
 
-    private async Task PollWindowsNotificationsAsync()
+    private void PollWindowsNotifications()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        // Headless SYSTEM service runs in Session 0 where interactive user's wpndatabase.db does not exist.
+        if (_settings.IsServiceHostMode) return;
+
         // Note: NectarLink local-first mirroring works over LAN/Tailscale even when cloud signaling is disconnected!
         if (!_settings.Settings.EnableNotificationMirroring)
         {
@@ -572,51 +973,18 @@ public sealed partial class NotificationMirrorService : IDisposable
                 "Microsoft", "Windows", "Notifications", "wpndatabase.db");
             if (!File.Exists(dbPath)) return;
 
-            // RFC 8089 file:/// URI with percent-encoding so user profiles containing spaces never fail sqlite3_open_v2
-            string uri = new Uri(dbPath).AbsoluteUri + "?mode=ro";
-            if (sqlite3_open_v2(uri, out IntPtr db, 0x00000001 | 0x00000040, IntPtr.Zero) != 0 || db == IntPtr.Zero)
-            {
-                if (db != IntPtr.Zero) sqlite3_close_v2(db);
-                return;
-            }
+            long cursor = _lastWpnId;
+            var newToasts = ReadWindowsNotificationsFromDb(dbPath, ref cursor, out string? error);
+            _lastWpnId = cursor;
 
-            var newToasts = new List<(long Id, string AppId, string Xml)>();
-            try
+            if (!string.IsNullOrEmpty(error))
             {
-                sqlite3_busy_timeout(db, 200);
-                if (_lastWpnId < 0)
+                long nowTick = Environment.TickCount64;
+                if (nowTick - _lastWpnWarnTickMs > 60_000)
                 {
-                    if (sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(Id), 0) FROM Notification", -1, out IntPtr s0, IntPtr.Zero) == 0 && s0 != IntPtr.Zero)
-                    {
-                        if (sqlite3_step(s0) == 100)
-                        {
-                            _lastWpnId = sqlite3_column_int64(s0, 0);
-                        }
-                        sqlite3_finalize(s0);
-                    }
-                    return;
+                    _lastWpnWarnTickMs = nowTick;
+                    _log.Warn($"[NotifyMirror] wpndatabase.db poll warning: {error}");
                 }
-
-                string sql =
-                    $"SELECT n.Id, COALESCE(h.PrimaryId, ''), COALESCE(CAST(n.Payload AS TEXT), '') " +
-                    $"FROM Notification n LEFT JOIN NotificationHandler h ON n.HandlerId = h.RecordId " +
-                    $"WHERE n.Type = 'toast' AND n.Id > {_lastWpnId} ORDER BY n.Id ASC LIMIT 8";
-                if (sqlite3_prepare_v2(db, sql, -1, out IntPtr stmt, IntPtr.Zero) == 0 && stmt != IntPtr.Zero)
-                {
-                    while (sqlite3_step(stmt) == 100)
-                    {
-                        long id = sqlite3_column_int64(stmt, 0);
-                        string appId = ReadColText(stmt, 1);
-                        string xml = ReadColText(stmt, 2);
-                        if (id > _lastWpnId) _lastWpnId = id;
-                        newToasts.Add((id, appId, xml));
-                    }
-                    sqlite3_finalize(stmt);
-                }
-            }
-            finally
-            {
-                sqlite3_close_v2(db);
             }
 
             foreach (var (_, appId, xml) in newToasts)
@@ -624,18 +992,196 @@ public sealed partial class NotificationMirrorService : IDisposable
                 if (IsBlockedSelfSource(appId)) continue;
                 var (title, body) = ParseWindowsToastXml(xml);
                 if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body)) continue;
-                // Guard against echoing our own mirrored balloon notifications back out
-                if (title.StartsWith("[", StringComparison.Ordinal) && title.Contains(']')) continue;
+                if (IsRecentLocalDisplayEcho(title, body)) continue;
+
                 string friendlyApp = FormatWindowsAppId(appId);
-                await BroadcastLocalNotificationAsync(friendlyApp, title, body);
+                string t = title;
+                string b = body;
+                // Dispatch asynchronously so a slow/unreachable peer never blocks wpndatabase polling
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await BroadcastLocalNotificationAsync(friendlyApp, t, b);
+                    }
+                    catch
+                    {
+                    }
+                });
             }
         }
-        catch
+        catch (Exception ex)
         {
+            long nowTick = Environment.TickCount64;
+            if (nowTick - _lastWpnWarnTickMs > 60_000)
+            {
+                _lastWpnWarnTickMs = nowTick;
+                _log.Warn($"[NotifyMirror] wpndatabase.db poll exception: {ex.Message}");
+            }
         }
         finally
         {
             Interlocked.Exchange(ref _wpnPolling, 0);
+        }
+    }
+
+    /// <summary>
+    /// Reads new Windows toast rows from `wpndatabase.db` (including active WAL frames).
+    /// Falls back to a short-lived temp copy of `.db` + `-wal` + `-shm` if the live file is locked/busy.
+    /// </summary>
+    public static List<(long Id, string AppId, string Xml)> ReadWindowsNotificationsFromDb(
+        string dbPath,
+        ref long lastId,
+        out string? error)
+    {
+        error = null;
+        if (TryQueryWpnSqlite(dbPath, ref lastId, out var rows, out error))
+        {
+            return rows;
+        }
+
+        // Fallback: copy db + -wal + -shm to a temp folder so WAL frames are readable even under heavy WpnUserService locks
+        string tempDir = Path.Combine(Path.GetTempPath(), "osmium_wpn_" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            string tempDb = Path.Combine(tempDir, "wpndatabase.db");
+            CopyFileShared(dbPath, tempDb);
+            string walSrc = dbPath + "-wal";
+            string shmSrc = dbPath + "-shm";
+            if (File.Exists(walSrc)) CopyFileShared(walSrc, tempDb + "-wal");
+            if (File.Exists(shmSrc)) CopyFileShared(shmSrc, tempDb + "-shm");
+
+            if (TryQueryWpnSqlite(tempDb, ref lastId, out var fallbackRows, out string? fallbackErr))
+            {
+                error = null;
+                return fallbackRows;
+            }
+            error = fallbackErr ?? error;
+            return [];
+        }
+        catch (Exception ex)
+        {
+            error = $"{error}; snapshot fallback failed: {ex.Message}";
+            return [];
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void CopyFileShared(string src, string dst)
+    {
+        using var inStream = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var outStream = new FileStream(dst, FileMode.Create, FileAccess.Write, FileShare.None);
+        inStream.CopyTo(outStream);
+    }
+
+    private static bool TryQueryWpnSqlite(
+        string dbPath,
+        ref long lastId,
+        out List<(long Id, string AppId, string Xml)> newToasts,
+        out string? error)
+    {
+        newToasts = new List<(long Id, string AppId, string Xml)>();
+        error = null;
+
+        // RFC 8089 file:/// URI with percent-encoding so user profiles containing spaces never fail sqlite3_open_v2
+        string uri = new Uri(dbPath).AbsoluteUri + "?mode=ro";
+        int openRc = sqlite3_open_v2(uri, out IntPtr db, 0x00000001 | 0x00000040, IntPtr.Zero);
+        if (openRc != 0 || db == IntPtr.Zero)
+        {
+            error = $"sqlite3_open_v2 rc={openRc}";
+            if (db != IntPtr.Zero) sqlite3_close_v2(db);
+            return false;
+        }
+
+        try
+        {
+            sqlite3_busy_timeout(db, 1000);
+
+            long maxId = -1;
+            int maxPrepRc = sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(Id), 0) FROM Notification", -1, out IntPtr s0, IntPtr.Zero);
+            if (maxPrepRc != 0 || s0 == IntPtr.Zero)
+            {
+                error = $"prepare MAX(Id) rc={maxPrepRc}";
+                return false;
+            }
+            try
+            {
+                int stepRc = sqlite3_step(s0);
+                if (stepRc == 100)
+                {
+                    maxId = sqlite3_column_int64(s0, 0);
+                }
+                else
+                {
+                    error = $"step MAX(Id) rc={stepRc}";
+                    return false;
+                }
+            }
+            finally
+            {
+                sqlite3_finalize(s0);
+            }
+
+            if (lastId < 0)
+            {
+                lastId = maxId;
+                return true;
+            }
+
+            // Recover automatically if Windows pruned/recreated wpndatabase.db and Id counter reset
+            if (maxId < lastId)
+            {
+                lastId = maxId;
+                return true;
+            }
+
+            if (maxId == lastId)
+            {
+                return true;
+            }
+
+            string sql =
+                $"SELECT n.Id, COALESCE(h.PrimaryId, ''), COALESCE(CAST(n.Payload AS TEXT), '') " +
+                $"FROM Notification n LEFT JOIN NotificationHandler h ON n.HandlerId = h.RecordId " +
+                $"WHERE n.Type = 'toast' AND n.Id > {lastId} ORDER BY n.Id ASC LIMIT 12";
+            int prepRc = sqlite3_prepare_v2(db, sql, -1, out IntPtr stmt, IntPtr.Zero);
+            if (prepRc != 0 || stmt == IntPtr.Zero)
+            {
+                error = $"prepare select rc={prepRc}";
+                return false;
+            }
+
+            try
+            {
+                int rc;
+                while ((rc = sqlite3_step(stmt)) == 100)
+                {
+                    long id = sqlite3_column_int64(stmt, 0);
+                    string appId = ReadColText(stmt, 1);
+                    string xml = ReadColText(stmt, 2);
+                    if (id > lastId) lastId = id;
+                    newToasts.Add((id, appId, xml));
+                }
+                if (rc != 101) // SQLITE_DONE
+                {
+                    error = $"step select rc={rc}";
+                    return false;
+                }
+            }
+            finally
+            {
+                sqlite3_finalize(stmt);
+            }
+
+            return true;
+        }
+        finally
+        {
+            sqlite3_close_v2(db);
         }
     }
 
@@ -667,15 +1213,33 @@ public sealed partial class NotificationMirrorService : IDisposable
         }
     }
 
-    private static string FormatWindowsAppId(string appId)
+    public static string FormatWindowsAppId(string appId)
     {
         if (string.IsNullOrWhiteSpace(appId)) return "Windows";
+        string lower = appId.ToLowerInvariant();
+        if (lower.Contains("openai.codex") || lower.Contains("codex")) return "Codex";
+        if (lower.Contains("antigravity")) return "Antigravity";
+        if (lower.Contains("claude")) return "Claude";
+        if (lower.Contains("traycer")) return "Traycer";
+        if (lower.Contains("wechat") || lower.Contains("weixin")) return "微信";
+        if (lower.Contains("tencent.qq") || lower.EndsWith("qq.exe", StringComparison.Ordinal)) return "QQ";
+        if (lower.Contains("telegram")) return "Telegram";
+        if (lower.Contains("discord")) return "Discord";
+        if (lower.Contains("slack")) return "Slack";
+        if (lower.Contains("feishu") || lower.Contains("lark")) return "飞书";
+        if (lower.Contains("dingtalk")) return "钉钉";
+        if (lower.Contains("cursor")) return "Cursor";
+        if (lower.Contains("chrome")) return "Chrome";
+        if (lower.Contains("msedge")) return "Edge";
+        if (lower.Contains("visualstudiocode") || lower.EndsWith("code.exe", StringComparison.Ordinal)) return "VS Code";
+
         string clean = appId.Split('!')[0];
         int under = clean.IndexOf('_');
         if (under > 0) clean = clean[..under];
         int lastSlash = clean.LastIndexOfAny(['\\', '/']);
         if (lastSlash >= 0 && lastSlash + 1 < clean.Length) clean = clean[(lastSlash + 1)..];
         if (clean.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) clean = clean[..^4];
+        if (clean.StartsWith("electron.app.", StringComparison.OrdinalIgnoreCase)) clean = clean["electron.app.".Length..];
         return string.IsNullOrWhiteSpace(clean) ? "Windows" : clean;
     }
 
@@ -715,7 +1279,8 @@ public sealed partial class NotificationMirrorService : IDisposable
 
     public void Dispose()
     {
-        if (ReferenceEquals(_signaling.DirectNotificationHandler, (Func<DirectIncomingNotification, DirectNotifyAckResult>)HandleDirectNotification))
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (ReferenceEquals(_signaling.DirectNotificationHandler, _directNotifyHandler))
         {
             _signaling.DirectNotificationHandler = null;
         }
@@ -723,7 +1288,10 @@ public sealed partial class NotificationMirrorService : IDisposable
         _signaling.NotifyAckReceived -= OnSignalingNotifyAckReceived;
         _signaling.QuickLaunchValidateResponseReceived -= OnSignalingValidateResponseReceived;
         _wpnPollTimer.Dispose();
+        _retryFlushTimer.Dispose();
         _recentHashes.Clear();
+        _recentLocalDisplayEchoes.Clear();
         _pendingAcks.Clear();
+        lock (_retryLock) _retryQueue.Clear();
     }
 }

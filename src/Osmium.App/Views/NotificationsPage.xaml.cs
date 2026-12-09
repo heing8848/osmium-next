@@ -39,8 +39,20 @@ public sealed partial class NotificationsPage : Page
         App.Engine.NotificationMirror.HistoryChanged += OnHistoryChanged;
         App.Engine.AccountService.SameAccountDevicesChanged += OnDevicesChanged;
 
+        UpdateSyncStatusText();
         RebuildTargetDeviceCombo();
         RebuildTimeline();
+    }
+
+    private void UpdateSyncStatusText()
+    {
+        bool enabled = App.Engine.SettingsService.Settings.EnableNotificationMirroring;
+        int port = App.Engine.Signaling.ActiveDirectPeerPort;
+        int queued = App.Engine.NotificationMirror.PendingRetryCount;
+        string queueNote = queued > 0 ? $" · 待补发 {queued} 条" : string.Empty;
+        SyncStatusText.Text = enabled
+            ? $"已启用跨设备通知双向同步（TCP {(port > 0 ? port : 47991)} 监听中 · 自动镜像 Codex/Antigravity/系统通知{queueNote}）"
+            : "已暂停系统通知自动镜像（仍可随时使用下方「信息传递助手」收发消息）";
     }
 
     private void NotificationsPage_Unloaded(object sender, RoutedEventArgs e)
@@ -106,9 +118,8 @@ public sealed partial class NotificationsPage : Page
         if (_suppressEvents) return;
         App.Engine.SettingsService.Settings.EnableNotificationMirroring = MirrorEnabledSwitch.IsOn;
         App.Engine.SettingsService.SaveSettings();
-        SyncStatusText.Text = MirrorEnabledSwitch.IsOn
-            ? "已启用跨设备通知直连同步（TCP 47991 监听就绪，托盘常驻）"
-            : "已暂停系统通知自动镜像（仍可随时使用下方「信息传递助手」收发消息）";
+        App.MainWindowInstance?.SyncTrayIconVisibility();
+        UpdateSyncStatusText();
     }
 
     private void Filter_Changed(object sender, RoutedEventArgs e)

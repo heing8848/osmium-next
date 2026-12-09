@@ -104,7 +104,7 @@ void main() {
         'autoShowIme': false,
         'enableAudio': false,
       });
-      expect(legacyV1.settingsSchemaVersion, 3);
+      expect(legacyV1.settingsSchemaVersion, greaterThanOrEqualTo(3));
       expect(legacyV1.autoShowIme, isTrue);
       expect(legacyV1.enableAudio, isFalse);
 
@@ -112,7 +112,7 @@ void main() {
         'settingsSchemaVersion': 2,
         'autoShowIme': false,
       });
-      expect(explicitV2Off.settingsSchemaVersion, 3);
+      expect(explicitV2Off.settingsSchemaVersion, greaterThanOrEqualTo(3));
       expect(explicitV2Off.autoShowIme, isFalse);
     });
 

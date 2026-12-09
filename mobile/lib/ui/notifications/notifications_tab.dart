@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -31,6 +32,8 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
   String _statusBanner = '';
   bool _postNotifGranted = true;
   bool _listenerEnabled = false;
+  bool _listenerConnected = false;
+  bool _batteryIgnored = true;
 
   @override
   void initState() {
@@ -57,10 +60,14 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
     final bridge = ref.read(platformBridgeProvider);
     final postOk = await bridge.isPostNotificationsGranted();
     final listenOk = await bridge.isNotificationListenerEnabled();
+    final listenConn = await bridge.isNotificationListenerConnected();
+    final batteryOk = await bridge.isIgnoringBatteryOptimizations();
     if (!mounted) return;
     setState(() {
       _postNotifGranted = postOk;
       _listenerEnabled = listenOk;
+      _listenerConnected = listenConn;
+      _batteryIgnored = batteryOk;
     });
   }
 
@@ -251,7 +258,11 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
                                             ),
                                           ),
                                           Text(
-                                            '局域网 / Tailscale 直连优先 · 自动识别验证码',
+                                            app.settings.enableNotificationMirroring
+                                                ? (app.signaling.activeDirectPeerPort > 0
+                                                      ? 'TCP ${app.signaling.activeDirectPeerPort} 后台监听中 · 划掉后仍可接收通知${app.pendingNotificationRetryCount > 0 ? ' · 待补发 ${app.pendingNotificationRetryCount} 条' : ''}'
+                                                      : '局域网 / Tailscale 直连优先 · 自动识别验证码')
+                                                : '已暂停系统通知自动镜像（仍可使用下方信息传递助手）',
                                             style: TextStyle(
                                               fontFamily: OsmiumTheme.fontFamily,
                                               fontSize: 12,
@@ -273,6 +284,11 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
                                             enableNotificationMirroring: v,
                                           ),
                                         );
+                                        if (v && !_postNotifGranted) {
+                                          await ref
+                                              .read(platformBridgeProvider)
+                                              .requestPostNotificationsPermission();
+                                        }
                                         await _refreshPermissions();
                                       },
                                     ),
@@ -286,7 +302,7 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
                                     _PermChip(
                                       label: _postNotifGranted
                                           ? '系统弹窗已授权'
-                                          : '需授权系统弹窗',
+                                          : '点此允许系统弹窗',
                                       ok: _postNotifGranted,
                                       onTap: () async {
                                         await ref
@@ -295,17 +311,33 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
                                         await _refreshPermissions();
                                       },
                                     ),
-                                    _PermChip(
-                                      label: _listenerEnabled
-                                          ? '通知监听已开启'
-                                          : '点此开启通知读取',
-                                      ok: _listenerEnabled,
-                                      onTap: () async {
-                                        await ref
-                                            .read(platformBridgeProvider)
-                                            .openNotificationListenerSettings();
-                                      },
-                                    ),
+                                    if (Platform.isAndroid)
+                                      _PermChip(
+                                        label: _listenerEnabled
+                                            ? (_listenerConnected
+                                                  ? '通知读取运行中'
+                                                  : '通知读取已开(重连中)')
+                                            : '点此开启通知读取',
+                                        ok: _listenerEnabled,
+                                        onTap: () async {
+                                          await ref
+                                              .read(platformBridgeProvider)
+                                              .openNotificationListenerSettings();
+                                        },
+                                      ),
+                                    if (Platform.isAndroid)
+                                      _PermChip(
+                                        label: _batteryIgnored
+                                            ? '后台常驻已放行'
+                                            : '点此允许后台常驻',
+                                        ok: _batteryIgnored,
+                                        onTap: () async {
+                                          await ref
+                                              .read(platformBridgeProvider)
+                                              .requestIgnoreBatteryOptimizations();
+                                          await _refreshPermissions();
+                                        },
+                                      ),
                                     _ActionPill(
                                       icon: Icons.send_to_mobile_rounded,
                                       label: '发测试通知',

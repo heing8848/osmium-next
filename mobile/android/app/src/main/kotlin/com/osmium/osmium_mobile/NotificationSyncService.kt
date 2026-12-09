@@ -7,14 +7,22 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 
 /**
- * Lightweight low-priority foreground service that keeps Osmium's local-first TCP 47991
- * notification receiver and NotificationListenerService alive in the background when the
- * user opts into always-on cross-device notification mirroring (NectarLink pattern).
+ * Always-on foreground service (`remoteMessaging` — no 6-hour limit on Android 15/16)
+ * that keeps Osmium's cached FlutterEngine, TCP/UDP 47991 listener, signaling WebSocket,
+ * and NotificationListenerService alive in the background even when MainActivity is closed
+ * or swiped away from Recents.
  */
 class NotificationSyncService : Service() {
     companion object {
@@ -28,11 +36,32 @@ class NotificationSyncService : Service() {
             private set
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallbackRegistered = false
+    private val pendingNetworkEmit = Runnable {
+        OsmiumNotificationBridge.emitNetworkChanged("network_changed")
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = scheduleNetworkRefresh()
+        override fun onLost(network: Network) = scheduleNetworkRefresh()
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+            scheduleNetworkRefresh()
+    }
+
+    private fun scheduleNetworkRefresh() {
+        mainHandler.removeCallbacks(pendingNetworkEmit)
+        mainHandler.postDelayed(pendingNetworkEmit, 800L)
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             isRunning = false
+            releaseBackgroundResources()
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -49,6 +78,7 @@ class NotificationSyncService : Service() {
         ensureChannel()
         val openIntent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(OsmiumNotificationBridge.EXTRA_OPEN_TAB, "notifications")
         }
         val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -60,7 +90,7 @@ class NotificationSyncService : Service() {
         val notif = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_osmium_notify)
             .setContentTitle("Osmium 跨设备通知同步运行中")
-            .setContentText("局域网 / Tailscale 直连监听已就绪")
+            .setContentText("后台直连监听已就绪 · 实时接收电脑与 AI 通知")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -72,24 +102,97 @@ class NotificationSyncService : Service() {
                 startForeground(
                     NOTIFICATION_ID,
                     notif,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
                 )
             } else {
                 startForeground(NOTIFICATION_ID, notif)
             }
             isRunning = true
         } catch (_: Exception) {
-            isRunning = false
-            stopSelf()
-            return START_NOT_STICKY
+            // Fallback to generic foreground service if OEM ROM restricts specific FGS type
+            try {
+                startForeground(NOTIFICATION_ID, notif)
+                isRunning = true
+            } catch (_: Exception) {
+                isRunning = false
+                stopSelf()
+                return START_NOT_STICKY
+            }
         }
+
+        acquireBackgroundResources()
+        // Keep the cached FlutterEngine running headlessly even if Android restarted this service
+        // after process death or swipe-away from Recents.
+        OsmiumApplication.ensureFlutterEngineAsync(applicationContext)
 
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Defensive Android 15+ handler: cleanly stop instead of throwing RemoteServiceException
+        isRunning = false
+        releaseBackgroundResources()
+        try {
+            stopSelf(startId)
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onDestroy() {
         isRunning = false
+        releaseBackgroundResources()
         super.onDestroy()
+    }
+
+    private fun acquireBackgroundResources() {
+        try {
+            if (multicastLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                multicastLock = wm?.createMulticastLock("Osmium:LanDiscovery")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+            }
+        } catch (_: Exception) {
+        }
+
+        if (!networkCallbackRegistered) {
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                connectivityManager = cm
+                if (cm != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        cm.registerDefaultNetworkCallback(networkCallback)
+                    } else {
+                        cm.registerNetworkCallback(NetworkRequest.Builder().build(), networkCallback)
+                    }
+                    networkCallbackRegistered = true
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun releaseBackgroundResources() {
+        mainHandler.removeCallbacks(pendingNetworkEmit)
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+        multicastLock = null
+
+        if (networkCallbackRegistered) {
+            try {
+                connectivityManager?.unregisterNetworkCallback(networkCallback)
+            } catch (_: Exception) {
+            }
+            networkCallbackRegistered = false
+        }
+        connectivityManager = null
     }
 
     private fun ensureChannel() {

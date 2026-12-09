@@ -23,6 +23,7 @@ internal static class Program
             {
                 VerifyNetworkConfigurationAndDpapi();
                 VerifySettingsSchemaMigration6To7();
+                VerifyNotificationMirrorPipelineAsync().GetAwaiter().GetResult();
             }
 
             if (mode is "all" or "tailscale")
@@ -128,17 +129,159 @@ internal static class Program
             Assert(svc6.Settings.PreferredMouseMode == RemoteMouseMode.SmartMode,
                 $"Expected Schema 6 ControllerMouse(0) to migrate to SmartMode(2), got {svc6.Settings.PreferredMouseMode}");
 
-            // Case 2: Schema 7 explicitly choosing ControllerMouse(0) MUST be respected
-            File.WriteAllText(settingsPath, "{\"settingsSchemaVersion\":7,\"preferredMouseMode\":\"ControllerMouse\"}");
+            // Case 2: Schema 7 explicitly choosing ControllerMouse(0) MUST be respected,
+            // while Schema 7 -> 8 auto-enables EnableNotificationMirroring once.
+            File.WriteAllText(settingsPath, "{\"settingsSchemaVersion\":7,\"preferredMouseMode\":\"ControllerMouse\",\"enableNotificationMirroring\":false}");
             var svc7 = new SettingsService(tmpDir);
             Assert(svc7.Settings.PreferredMouseMode == RemoteMouseMode.ControllerMouse,
                 $"Expected Schema 7 explicit ControllerMouse(0) preserved, got {svc7.Settings.PreferredMouseMode}");
+            Assert(svc7.Settings.SettingsSchemaVersion >= 8 && svc7.Settings.EnableNotificationMirroring,
+                "Expected Schema 7 -> 8 migration to auto-enable EnableNotificationMirroring");
 
-            Console.WriteLine("[PASS] SettingsService Schema 6 -> 7 ControllerMouse(0) -> SmartMode(2) migration verified");
+            // Case 3: Schema 8 explicitly opting out of EnableNotificationMirroring MUST be respected
+            File.WriteAllText(settingsPath, "{\"settingsSchemaVersion\":8,\"enableNotificationMirroring\":false}");
+            var svc8 = new SettingsService(tmpDir);
+            Assert(!svc8.Settings.EnableNotificationMirroring,
+                "Expected Schema 8 explicit EnableNotificationMirroring=false preserved");
+
+            Console.WriteLine("[PASS] SettingsService Schema 6->7->8 migrations (SmartMode + EnableNotificationMirroring) verified");
         }
         finally
         {
             try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task VerifyNotificationMirrorPipelineAsync()
+    {
+        // 1. Path-safe Base64Url encoding & resilient decoding (fixes live Windows path '/' -> '\' mangling!)
+        string sampleJson = "{\"app\":\"Codex\",\"title\":\"[Codex] 任务完成\",\"body\":\"您的验证码 849201 已生成\",\"srcName\":\"ALFRED-PC\",\"kind\":\"notification\",\"ts\":1796630228000}";
+        string b64Url = NotificationMirrorService.EncodeBase64Url(sampleJson);
+        Assert(!b64Url.Contains('/') && !b64Url.Contains('\\') && !b64Url.Contains('+') && !b64Url.Contains('='),
+            $"Base64Url must contain zero path/padding chars, got: {b64Url}");
+        Assert(NotificationMirrorService.TryDecodeNotificationPayloadJson(b64Url, out string decodedUrl) && decodedUrl == sampleJson,
+            "TryDecodeNotificationPayloadJson failed on Base64Url");
+
+        // Simulate upstream Windows path normalizer replacing '/' with '\' in standard Base64
+        string mangledStdB64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(sampleJson)).Replace('/', '\\');
+        Assert(NotificationMirrorService.TryDecodeNotificationPayloadJson(mangledStdB64, out string decodedMangled) && decodedMangled == sampleJson,
+            "TryDecodeNotificationPayloadJson failed on '\\'-mangled standard Base64");
+
+        // Raw JSON direct
+        Assert(NotificationMirrorService.TryDecodeNotificationPayloadJson(sampleJson, out string decodedRaw) && decodedRaw == sampleJson,
+            "TryDecodeNotificationPayloadJson failed on raw JSON");
+
+        // Compact legacy sentinel fits safely under MAX_PATH 240 chars and round-trips cleanly
+        string longBody = new string('测', 220);
+        string sentinel = NotificationMirrorService.BuildLegacyValidateSentinelPath("Codex", "排查完成", longBody, "ALFRED-MECHREVO", "notification", 1796630228000);
+        Assert(sentinel.StartsWith(NotificationMirrorService.NotifySentinelPrefix, StringComparison.Ordinal) &&
+               sentinel.Length <= 240 && !sentinel.Contains('/') && !sentinel.Contains('\\'),
+            $"Legacy sentinel invalid (len={sentinel.Length}): {sentinel}");
+        Assert(NotificationMirrorService.TryDecodeNotificationPayloadJson(sentinel, out string decodedSentinel) &&
+               decodedSentinel.Contains("Codex", StringComparison.Ordinal),
+            "Legacy sentinel failed to decode back to JSON");
+
+        // 2. Friendly app naming & Toast XML parsing (Codex / Antigravity / bracketed titles)
+        Assert(NotificationMirrorService.FormatWindowsAppId("OpenAI.Codex_2p2nqsd0c76g0!App") == "Codex", "Codex AppId formatting mismatch");
+        Assert(NotificationMirrorService.FormatWindowsAppId("electron.app.Antigravity") == "Antigravity", "Antigravity AppId formatting mismatch");
+        var (tTitle, tBody) = NotificationMirrorService.ParseWindowsToastXml(
+            "<toast><visual><binding template=\"ToastGeneric\"><text>[Codex] Build Complete</text><text>All 42 tests passed</text></binding></visual></toast>");
+        Assert(tTitle == "[Codex] Build Complete" && tBody == "All 42 tests passed", $"Toast XML parse mismatch: {tTitle} / {tBody}");
+
+        // 3. Live read-only wpndatabase.db + WAL check (if present on host Windows machine)
+        string wpnPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Microsoft", "Windows", "Notifications", "wpndatabase.db");
+        if (File.Exists(wpnPath))
+        {
+            long probeCursor = 0;
+            var rows = NotificationMirrorService.ReadWindowsNotificationsFromDb(wpnPath, ref probeCursor, out string? wpnErr);
+            Assert(wpnErr == null && probeCursor >= 0, $"ReadWindowsNotificationsFromDb failed on live wpndatabase.db: {wpnErr}");
+            Console.WriteLine($"[PASS] Live wpndatabase.db WAL read verified (maxId={probeCursor}, sampleRows={rows.Count})");
+        }
+
+        // 4. End-to-end DirectPeer TCP direct_notify <-> direct_notify_ack over IPv4 & IPv6 loopback
+        string tmpDirA = Path.Combine(Path.GetTempPath(), "osmium_ntf_a_" + Guid.NewGuid().ToString("N")[..8]);
+        string tmpDirB = Path.Combine(Path.GetTempPath(), "osmium_ntf_b_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpDirA);
+        Directory.CreateDirectory(tmpDirB);
+        try
+        {
+            var settingsA = new SettingsService(tmpDirA);
+            var settingsB = new SettingsService(tmpDirB);
+            var logA = new LoggingService(tmpDirA);
+            var logB = new LoggingService(tmpDirB);
+            using var sigA = new SignalingClient(logA);
+            using var sigB = new SignalingClient(logB);
+            var accA = new AccountService(settingsA, logA);
+            var accB = new AccountService(settingsB, logB);
+
+            var sharedAcc = new DirectSameAccountIdentity("usr_notify_test", "user@example.com", "Alfred", ["200866630", "707522302"]);
+            sigA.DirectPeerListenPort = 47996;
+            sigA.UpdateDeviceIdentity("200866630");
+            sigA.DirectSameAccountProvider = () => sharedAcc;
+            sigA.StartDirectPeerListener(enableUdpDiscovery: false);
+
+            sigB.DirectPeerListenPort = 47997;
+            sigB.UpdateDeviceIdentity("707522302");
+            sigB.DirectSameAccountProvider = () => sharedAcc;
+            sigB.StartDirectPeerListener(enableUdpDiscovery: false);
+
+            using var mirrorA = new NotificationMirrorService(settingsA, accA, sigA, logA);
+            using var mirrorB = new NotificationMirrorService(settingsB, accB, sigB, logB);
+
+            var receivedTcs = new TaskCompletionSource<MirroredNotificationDto>(TaskCreationOptions.RunContinuationsAsynchronously);
+            mirrorA.RemoteNotificationReceived += dto => receivedTcs.TrySetResult(dto);
+
+            // Send directly from B -> A over IPv6 loopback (verifies IPv6 TcpClient fix!)
+            sigB.RecordDirectPeerEndpoint("200866630", "::1");
+            sigB.DirectPeerListenPort = 47996;
+            var res = await sigB.SendDirectNotificationAsync(
+                "dntf_v6_test",
+                sampleJson,
+                preferredDeviceIds: ["200866630"],
+                strictTargetFilter: true);
+            // Note: CollectLocalInterfaceIps skips ::1 unless bypassed, so verify direct_notify via HandleIncomingPayloadDetailed + TCP socket directly:
+            using (var tcp6 = new System.Net.Sockets.TcpClient(System.Net.Sockets.AddressFamily.InterNetworkV6))
+            {
+                await tcp6.ConnectAsync("::1", 47996);
+                using var sr = new StreamReader(tcp6.GetStream(), new System.Text.UTF8Encoding(false), leaveOpen: true);
+                using var sw = new StreamWriter(tcp6.GetStream(), new System.Text.UTF8Encoding(false), leaveOpen: true) { NewLine = "\n" };
+                string nonce = "0123456789abcdef01234567";
+                string proof = SignalingClient.ComputeDirectNotifyProof("usr_notify_test", "user@example.com", "dntf_v6_real", "707522302", nonce);
+                using var pdoc = JsonDocument.Parse(sampleJson);
+                string wire = JsonSerializer.Serialize(new
+                {
+                    type = "direct_notify",
+                    requestId = "dntf_v6_real",
+                    senderDeviceId = "707522302",
+                    senderDeviceName = "Phone-Test",
+                    userId = "usr_notify_test",
+                    proofNonce = nonce,
+                    accountProof = proof,
+                    payload = pdoc.RootElement
+                });
+                await sw.WriteLineAsync(wire);
+                await sw.FlushAsync();
+                string? ack = await sr.ReadLineAsync();
+                Assert(!string.IsNullOrWhiteSpace(ack) && ack.Contains("\"delivered\":true", StringComparison.Ordinal),
+                    $"IPv6 direct_notify failed: {ack}");
+            }
+
+            var received = await receivedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert(received.AppName == "Codex" && received.Title == "[Codex] 任务完成" && received.OtpCode == "849201",
+                $"Unexpected received mirrored notification: app={received.AppName}, title={received.Title}, otp={received.OtpCode}");
+
+            // Verify HandleIncomingPayloadDetailed accepts '\'-mangled Base64 too
+            var (okMangled, reasonMangled) = mirrorB.HandleIncomingPayloadDetailed("200866630", mangledStdB64);
+            Assert(okMangled && reasonMangled == "DELIVERED", $"HandleIncomingPayloadDetailed failed on mangled base64: {reasonMangled}");
+
+            Console.WriteLine("[PASS] NotificationMirrorService Base64Url/mangled decode + IPv6 direct_notify + OTP extraction verified");
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDirA, recursive: true); } catch { }
+            try { Directory.Delete(tmpDirB, recursive: true); } catch { }
         }
     }
 

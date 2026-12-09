@@ -146,7 +146,12 @@ class _HomeShellState extends ConsumerState<HomeShell>
   }
 
   Future<void> _handleExternalDeepLink(String rawLink) async {
-    if (_handlingDeepLink || !mounted) return;
+    if (!mounted) return;
+    if (rawLink.trim().toLowerCase() == 'osmium://open-tab/notifications') {
+      _selectTab(1);
+      return;
+    }
+    if (_handlingDeepLink) return;
     final parsed = QrParsedRequest.tryParseExternalDeepLink(rawLink);
     if (parsed == null) return;
 

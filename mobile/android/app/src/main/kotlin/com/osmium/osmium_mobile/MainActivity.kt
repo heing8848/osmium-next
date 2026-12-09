@@ -62,15 +62,17 @@ class MainActivity : FlutterActivity() {
     @Volatile private var lastSelfClipboardWriteMs: Long = 0L
     private var lastClipboardEmitMs: Long = 0L
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
-    private var notificationSink: EventChannel.EventSink? = null
     private var pendingProjectionResult: MethodChannel.Result? = null
-    private val mirrorNotifIdGen = AtomicInteger(5200)
+    private var pendingPostNotifPermResult: MethodChannel.Result? = null
 
     companion object {
         private const val REQUEST_MEDIA_PROJECTION = 4201
         private const val REQUEST_POST_NOTIFICATIONS = 4202
-        private const val MIRROR_NOTIF_CHANNEL_ID = "osmium_mirrored_notifications"
     }
+
+    override fun getCachedEngineId(): String = OsmiumApplication.ENGINE_ID
+
+    override fun shouldDestroyEngineWithHost(): Boolean = false
 
     private val clipboardChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
         val now = SystemClock.elapsedRealtime()
@@ -82,6 +84,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Ensure Osmium's persistent Application-scoped FlutterEngine exists before FlutterActivity attaches.
+        OsmiumApplication.ensureFlutterEngine(applicationContext)
         super.onCreate(savedInstanceState)
         extractDeepLink(intent)?.let { initialDeepLink = it }
         handleIncomingShareIntent(intent)
@@ -114,7 +118,13 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun extractDeepLink(intent: Intent?): String? {
-        if (intent == null || intent.action != Intent.ACTION_VIEW) return null
+        if (intent == null) return null
+        val openTab = intent.getStringExtra(OsmiumNotificationBridge.EXTRA_OPEN_TAB)?.trim()
+        if (!openTab.isNullOrEmpty()) {
+            intent.removeExtra(OsmiumNotificationBridge.EXTRA_OPEN_TAB)
+            return "osmium://open-tab/$openTab"
+        }
+        if (intent.action != Intent.ACTION_VIEW) return null
         val uri = intent.data ?: return null
         if (!uri.scheme.equals("osmium", ignoreCase = true)) return null
         return uri.toString()
@@ -337,34 +347,8 @@ class MainActivity : FlutterActivity() {
             }
         })
 
-        EventChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            "com.osmium.mobile/notifications"
-        ).setStreamHandler(object : EventChannel.StreamHandler {
-            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                notificationSink = events
-                OsmiumNotificationListenerService.onNotificationPostedCallback = { payload ->
-                    runOnUiThread {
-                        notificationSink?.success(payload)
-                    }
-                }
-                if (events != null) {
-                    val buffered = OsmiumNotificationListenerService.drainPendingNotifications()
-                    if (buffered.isNotEmpty()) {
-                        runOnUiThread {
-                            for (item in buffered) {
-                                notificationSink?.success(item)
-                            }
-                        }
-                    }
-                }
-            }
-
-            override fun onCancel(arguments: Any?) {
-                notificationSink = null
-                OsmiumNotificationListenerService.onNotificationPostedCallback = null
-            }
-        })
+        // Ensure Application-scoped notification & network bridges stay attached on the cached engine
+        OsmiumNotificationBridge.attachToEngine(applicationContext, flutterEngine)
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -509,28 +493,27 @@ class MainActivity : FlutterActivity() {
                     val body = call.argument<String>("body")?.trim() ?: ""
                     val appName = call.argument<String>("appName")?.trim() ?: ""
                     val fromDevice = call.argument<String>("fromDevice")?.trim() ?: ""
-                    result.success(showMirroredNotification(title, body, appName, fromDevice))
+                    result.success(
+                        OsmiumNotificationBridge.showMirroredNotification(
+                            applicationContext, title, body, appName, fromDevice
+                        )
+                    )
                 }
                 "requestPostNotificationsPermission" -> {
-                    result.success(requestPostNotificationsPermission())
+                    requestPostNotificationsPermissionAsync(result)
                 }
                 "isPostNotificationsGranted" -> {
-                    result.success(isPostNotificationsGranted())
+                    result.success(OsmiumNotificationBridge.isPostNotificationsGranted(applicationContext))
                 }
                 "setNotificationSyncKeepAlive" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
-                    result.success(setNotificationSyncKeepAlive(enabled))
+                    result.success(OsmiumNotificationBridge.setNotificationSyncKeepAlive(applicationContext, enabled))
                 }
                 "isNotificationListenerEnabled" -> {
-                    result.success(isNotificationListenerEnabled())
+                    result.success(OsmiumNotificationBridge.isNotificationListenerEnabled(applicationContext))
                 }
                 "openNotificationListenerSettings" -> {
-                    try {
-                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                        result.success(true)
-                    } catch (_: Exception) {
-                        result.success(false)
-                    }
+                    result.success(OsmiumNotificationBridge.openNotificationListenerSettings(applicationContext))
                 }
                 "isAccessibilityEnabled" -> {
                     result.success(isRemoteAccessibilityEnabled())
@@ -1019,56 +1002,30 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    private fun isPostNotificationsGranted(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-    }
-
-    private fun setNotificationSyncKeepAlive(enabled: Boolean): Boolean {
-        return try {
-            val intent = Intent(this, NotificationSyncService::class.java).apply {
-                action = if (enabled) NotificationSyncService.ACTION_START else NotificationSyncService.ACTION_STOP
+    private fun requestPostNotificationsPermissionAsync(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            if (OsmiumNotificationBridge.isPostNotificationsGranted(applicationContext)) {
+                result.success(true)
+            } else {
+                OsmiumNotificationBridge.openAppNotificationSettings(this)
+                result.success(false)
             }
-            if (enabled) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
-                }
-            } else if (NotificationSyncService.isRunning) {
-                startService(intent)
-            }
-            true
-        } catch (_: Exception) {
-            false
+            return
         }
-    }
-
-    private fun extractOtpCode(title: String, body: String): String? {
-        val combined = "$title\n$body"
-        val lower = combined.lowercase()
-        val keywords = listOf(
-            "验证码", "校验码", "动态码", "确认码", "安全码", "认证码", "口令",
-            "code", "otp", "pin", "passcode", "verification", "verify"
-        )
-        if (keywords.none { lower.contains(it) }) return null
-        val specific = Regex(
-            "(?:验证码|校验码|动态码|确认码|安全码|认证码|code|otp|pin|passcode)[\\s:：是为]*([0-9]{4,8})",
-            RegexOption.IGNORE_CASE
-        )
-        specific.find(combined)?.groupValues?.getOrNull(1)?.let { return it }
-        val generic = Regex("(?<!\\d)([0-9]{4,8})(?!\\d)")
-        return generic.find(combined)?.groupValues?.getOrNull(1)
-    }
-
-    private fun requestPostNotificationsPermission(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+        val runtimeGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
-        ) {
-            return true
+        if (runtimeGranted) {
+            if (OsmiumNotificationBridge.isPostNotificationsGranted(applicationContext)) {
+                result.success(true)
+            } else {
+                // Runtime permission granted, but system notification toggle or channel was muted
+                OsmiumNotificationBridge.openAppNotificationSettings(this)
+                result.success(false)
+            }
+            return
         }
+        pendingPostNotifPermResult?.success(false)
+        pendingPostNotifPermResult = result
         try {
             ActivityCompat.requestPermissions(
                 this,
@@ -1076,98 +1033,34 @@ class MainActivity : FlutterActivity() {
                 REQUEST_POST_NOTIFICATIONS
             )
         } catch (_: Exception) {
+            pendingPostNotifPermResult = null
+            OsmiumNotificationBridge.openAppNotificationSettings(this)
+            result.success(false)
         }
-        return false
     }
 
-    private fun showMirroredNotification(
-        title: String,
-        body: String,
-        appName: String,
-        fromDevice: String
-    ): Boolean {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        if (requestCode == REQUEST_POST_NOTIFICATIONS) {
+            val cb = pendingPostNotifPermResult
+            pendingPostNotifPermResult = null
+            val runtimeGranted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val effectiveGranted = runtimeGranted &&
+                OsmiumNotificationBridge.isPostNotificationsGranted(applicationContext)
+            if (!effectiveGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.POST_NOTIFICATIONS)
             ) {
-                requestPostNotificationsPermission()
-                return false
+                // Permanently denied or system toggle off -> open App Notification Settings directly
+                OsmiumNotificationBridge.openAppNotificationSettings(this)
             }
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val ch = NotificationChannel(
-                    MIRROR_NOTIF_CHANNEL_ID,
-                    "跨设备通知同步",
-                    NotificationManager.IMPORTANCE_HIGH
-                ).apply {
-                    description = "来自其他 Osmium 设备的通知、快捷消息与 AI Agent 审批提醒"
-                    enableVibration(true)
-                }
-                nm.createNotificationChannel(ch)
-            }
-            val notifId = mirrorNotifIdGen.incrementAndGet()
-            val openIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            val pendingIntent = PendingIntent.getActivity(this, notifId, openIntent, piFlags)
-            val prefix = buildString {
-                if (fromDevice.isNotEmpty()) append("[").append(fromDevice).append("]")
-                if (appName.isNotEmpty() && !title.contains(appName, ignoreCase = true)) {
-                    if (isNotEmpty()) append(" ")
-                    append(appName)
-                }
-            }
-            val displayTitle = when {
-                prefix.isNotEmpty() && title.isNotEmpty() -> "$prefix · $title"
-                title.isNotEmpty() -> title
-                prefix.isNotEmpty() -> prefix
-                else -> "Osmium 跨设备通知"
-            }
-            val displayBody = body.ifEmpty { displayTitle }
-            val builder = NotificationCompat.Builder(this, MIRROR_NOTIF_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_osmium_notify)
-                .setContentTitle(displayTitle)
-                .setContentText(displayBody)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(displayBody))
-                .setAutoCancel(true)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setDefaults(NotificationCompat.DEFAULT_ALL)
-                .setContentIntent(pendingIntent)
-
-            val otp = extractOtpCode(title, body)
-            if (!otp.isNullOrEmpty()) {
-                val copyIntent = Intent(this, NotificationActionReceiver::class.java).apply {
-                    action = NotificationActionReceiver.ACTION_COPY_OTP
-                    putExtra(NotificationActionReceiver.EXTRA_OTP, otp)
-                    putExtra(NotificationActionReceiver.EXTRA_NOTIF_ID, notifId)
-                }
-                val copyPi = PendingIntent.getBroadcast(this, notifId + 10000, copyIntent, piFlags)
-                builder.addAction(0, "复制验证码 $otp", copyPi)
-            }
-
-            nm.notify(notifId, builder.build())
-            true
-        } catch (_: Exception) {
-            false
+            cb?.success(effectiveGranted)
+            return
         }
-    }
-
-    private fun isNotificationListenerEnabled(): Boolean {
-        return try {
-            val enabled = Settings.Secure.getString(
-                contentResolver,
-                "enabled_notification_listeners"
-            ) ?: return false
-            enabled.contains(packageName)
-        } catch (_: Exception) {
-            false
-        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     private fun isRemoteAccessibilityEnabled(): Boolean {
@@ -1218,10 +1111,13 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        OsmiumNotificationListenerService.onNotificationPostedCallback = null
-        notificationSink = null
+        // NOTE: Do NOT clear OsmiumNotificationListenerService.onNotificationPostedCallback!
+        // OsmiumNotificationBridge stays alive on the cached persistent FlutterEngine so
+        // bidirectional notification mirroring keeps working after MainActivity closes.
         pendingProjectionResult?.success(false)
         pendingProjectionResult = null
+        pendingPostNotifPermResult?.success(false)
+        pendingPostNotifPermResult = null
         unregisterClipboardListener()
         setLowLatencyWifiLock(false)
         lowLatencyWifiLock = null

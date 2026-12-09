@@ -22,6 +22,7 @@ public sealed partial class MainWindow : Window
     private IntPtr _hwnd;
     private AppWindow? _appWindow;
     private TrayIconHelper? _trayIcon;
+    private WindowsToastHelper? _windowsToast;
     private TaskbarFlashHelper? _taskbarFlasher;
     private bool _forceExit;
     private bool _isHiddenInTray;
@@ -92,6 +93,21 @@ public sealed partial class MainWindow : Window
         App.Engine.NotificationMirror.HistoryChanged += () =>
             DispatcherQueue.TryEnqueue(UpdateNotificationNavBadge);
         UpdateNotificationNavBadge();
+        _windowsToast = new WindowsToastHelper(
+            onOpenNotifications: () => DispatcherQueue.TryEnqueue(OpenNotificationsFromAlert),
+            onCopyOtp: otp => DispatcherQueue.TryEnqueue(() =>
+            {
+                try
+                {
+                    var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                    dp.SetText(otp);
+                    Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                }
+                catch
+                {
+                }
+            }),
+            log: App.Engine.Logging);
         App.Engine.AccountService.SessionChanged += () => DispatcherQueue.TryEnqueue(() =>
         {
             ApplyLocalization();
@@ -111,6 +127,8 @@ public sealed partial class MainWindow : Window
             ImmersiveWindowHelper.SetCloseAndMinimizeBlocked(this, false);
             _taskbarFlasher?.Dispose();
             _taskbarFlasher = null;
+            _windowsToast?.Dispose();
+            _windowsToast = null;
             _trayIcon?.Dispose();
             _trayIcon = null;
         };
@@ -699,6 +717,15 @@ public sealed partial class MainWindow : Window
         NavNotificationsBadge.Visibility = unread > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private void OpenNotificationsFromAlert()
+    {
+        RestoreFromTray();
+        if (NavNotificationsItem != null)
+        {
+            NavView.SelectedItem = NavNotificationsItem;
+        }
+    }
+
     private void ShowMirroredNotificationBannerAndToast(Osmium.Core.Services.MirroredNotificationDto dto)
     {
         _activeMirroredNotify = dto;
@@ -707,8 +734,16 @@ public sealed partial class MainWindow : Window
         string trayBody = string.IsNullOrWhiteSpace(dto.Body)
             ? dto.Title
             : (string.IsNullOrWhiteSpace(dto.Title) ? dto.Body : $"{dto.Title}：{dto.Body}");
-        EnsureTrayIcon();
-        _trayIcon?.ShowNotification(trayTitle, trayBody);
+        App.Engine.NotificationMirror.RegisterLocalDisplayEcho(trayTitle, trayBody);
+
+        // Prefer native Windows 11 AppNotification Toast (supports inline OTP copy & Action Center history);
+        // fall back to Win32 tray balloon if AppNotification registration is unavailable.
+        bool shownNative = _windowsToast?.TryShowMirroredNotification(dto) ?? false;
+        if (!shownNative)
+        {
+            EnsureTrayIcon();
+            _trayIcon?.ShowNotification(trayTitle, trayBody);
+        }
 
         if (MirroredNotifyCard != null)
         {
@@ -718,6 +753,7 @@ public sealed partial class MainWindow : Window
             MirroredNotifyBodyText.Visibility = string.IsNullOrWhiteSpace(dto.Body)
                 ? Visibility.Collapsed
                 : Visibility.Visible;
+            MirroredNotifyCopyAllBtn.Content = "复制内容";
 
             if (!string.IsNullOrWhiteSpace(dto.OtpCode))
             {
@@ -985,6 +1021,8 @@ public sealed partial class MainWindow : Window
         ExitRemoteWindowLockMode();
         _taskbarFlasher?.Dispose();
         _taskbarFlasher = null;
+        _windowsToast?.Dispose();
+        _windowsToast = null;
         _trayIcon?.Dispose();
         _trayIcon = null;
         Close();

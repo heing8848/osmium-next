@@ -510,11 +510,30 @@ class SignalingClient {
     return ips;
   }
 
+  bool _directRebindScheduled = false;
+
+  void _scheduleDirectListenerRebind() {
+    if (_directRebindScheduled || !_running) return;
+    _directRebindScheduled = true;
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      _directRebindScheduled = false;
+      if (_running) {
+        unawaited(startDirectPeerListener(forceRebind: true));
+      }
+    });
+  }
+
   /// Starts local TCP 47991 + UDP 47991 direct peer listener on Android
   /// (NectarLink local-first pattern) so Windows PCs can discover this phone on
   /// Wi-Fi/Tailscale and deliver notifications directly with zero cloud dependency.
   /// Pass [port] = 0 in unit tests to bind an ephemeral TCP port cleanly.
-  Future<void> startDirectPeerListener({int? port}) async {
+  Future<void> startDirectPeerListener({
+    int? port,
+    bool forceRebind = false,
+  }) async {
+    if (forceRebind) {
+      await stopDirectPeerListener();
+    }
     final bindPort = port ?? defaultDirectPeerPort;
     if (_directTcpServer == null) {
       ServerSocket? server;
@@ -536,9 +555,23 @@ class SignalingClient {
       if (server != null) {
         _directTcpServer = server;
         _activeDirectPeerPort = server.port;
+        final boundServer = server;
         server.listen(
           (sock) => unawaited(_handleIncomingDirectTcp(sock)),
-          onError: (_) {},
+          onError: (_) {
+            if (identical(_directTcpServer, boundServer)) {
+              _directTcpServer = null;
+              _activeDirectPeerPort = 0;
+              if (port == null) _scheduleDirectListenerRebind();
+            }
+          },
+          onDone: () {
+            if (identical(_directTcpServer, boundServer)) {
+              _directTcpServer = null;
+              _activeDirectPeerPort = 0;
+              if (port == null) _scheduleDirectListenerRebind();
+            }
+          },
           cancelOnError: false,
         );
       }
@@ -553,6 +586,7 @@ class SignalingClient {
         );
         udp.broadcastEnabled = true;
         _directUdpServer = udp;
+        final boundUdp = udp;
         udp.listen(
           (ev) {
             if (ev != RawSocketEvent.read) return;
@@ -584,7 +618,18 @@ class SignalingClient {
               udp.send(ack, dg.address, dg.port);
             } catch (_) {}
           },
-          onError: (_) {},
+          onError: (_) {
+            if (identical(_directUdpServer, boundUdp)) {
+              _directUdpServer = null;
+              if (port == null) _scheduleDirectListenerRebind();
+            }
+          },
+          onDone: () {
+            if (identical(_directUdpServer, boundUdp)) {
+              _directUdpServer = null;
+              if (port == null) _scheduleDirectListenerRebind();
+            }
+          },
           cancelOnError: false,
         );
       } catch (_) {}
@@ -872,6 +917,12 @@ class SignalingClient {
           reason: 'INVALID_PROOF',
         );
       }
+      // Matching UserId on private LAN/Tailscale without HMAC proof (e.g. OAuth session missing email)
+      return (
+        authorized: true,
+        sameAccountVerified: false,
+        reason: 'OK_SAME_UID_LOCAL',
+      );
     }
     // Login-free LAN / Tailscale direct trust
     if (!localLoggedIn || claimedUserId.trim().isEmpty) {
@@ -908,15 +959,20 @@ class SignalingClient {
     required String requestId,
     required Map<String, dynamic> payload,
     Iterable<String>? preferredDeviceIds,
+    bool strictTargetFilter = false,
+    Iterable<String>? extraTargetIps,
+    int? portOverride,
   }) async {
+    final targetPort = portOverride ?? defaultDirectPeerPort;
     final targets = <(String, int)>[];
     final seen = <String>{};
     final localIps = await _collectLocalInterfaceIps();
+    final allowedTargetIds = <String>{};
 
-    void addTarget(String ip, int port) {
+    void addTarget(String ip, int port, {bool allowLoopback = false}) {
       final normIp = _normalizeRemoteIp(ip);
       if (normIp.isEmpty || port <= 0 || port > 65535) return;
-      if (localIps.contains(normIp.toLowerCase())) return;
+      if (!allowLoopback && localIps.contains(normIp.toLowerCase())) return;
       if (seen.add('${normIp.toLowerCase()}:$port')) {
         targets.add((normIp, port));
       }
@@ -925,17 +981,39 @@ class SignalingClient {
     if (preferredDeviceIds != null) {
       for (final id in preferredDeviceIds) {
         final norm = DeviceIdentity.normalizeDeviceId(id);
+        if (norm.isNotEmpty) allowedTargetIds.add(norm);
         for (final ip in _directPeerIpCache[norm] ?? const <String>[]) {
-          addTarget(ip, defaultDirectPeerPort);
+          addTarget(ip, targetPort, allowLoopback: portOverride != null);
         }
       }
     }
-    for (final ip in getAllCachedDirectPeerIps()) {
-      addTarget(ip, defaultDirectPeerPort);
+    if (extraTargetIps != null) {
+      for (final ip in extraTargetIps) {
+        if (_isDirectCacheableIp(_extractIp(ip))) {
+          addTarget(_extractIp(ip), targetPort, allowLoopback: portOverride != null);
+        }
+      }
     }
-    final lanHits = await _probeLanUdpPeers('', defaultDirectPeerPort);
-    for (final hit in lanHits) {
-      addTarget(hit.$1, hit.$2);
+
+    final useStrictTarget = strictTargetFilter && allowedTargetIds.isNotEmpty;
+    if (!useStrictTarget) {
+      for (final ip in getAllCachedDirectPeerIps()) {
+        addTarget(ip, targetPort, allowLoopback: portOverride != null);
+      }
+      if (portOverride == null) {
+        final lanHits = await _probeLanUdpPeers('', targetPort);
+        for (final hit in lanHits) {
+          addTarget(hit.$1, hit.$2);
+        }
+      }
+    } else if (allowedTargetIds.length == 1 && portOverride == null) {
+      final lanHits = await _probeLanUdpPeers(
+        allowedTargetIds.first,
+        targetPort,
+      );
+      for (final hit in lanHits) {
+        addTarget(hit.$1, hit.$2);
+      }
     }
 
     if (targets.isEmpty) {
@@ -1008,6 +1086,11 @@ class SignalingClient {
             (ack['deviceId'] ?? '').toString(),
           );
           if (peerId == myId) return;
+          if (useStrictTarget &&
+              peerId.isNotEmpty &&
+              !allowedTargetIds.contains(peerId)) {
+            return;
+          }
           final peerName = (ack['deviceName'] ?? peerId).toString();
           final ok = ack['delivered'] == true || ack['ok'] == true;
           final reason = (ack['reason'] ?? '').toString();
@@ -1506,9 +1589,30 @@ class SignalingClient {
       final payload = utf8.encode(
         jsonEncode({'type': 'osmium_probe', 'targetDeviceId': normTarget}),
       );
-      udp.send(payload, InternetAddress('255.255.255.255'), udpPort);
+      final bcastIps = <String>{'255.255.255.255'};
+      try {
+        final ifaces = await NetworkInterface.list(
+          type: InternetAddressType.IPv4,
+          includeLoopback: false,
+          includeLinkLocal: false,
+        );
+        for (final iface in ifaces) {
+          for (final addr in iface.addresses) {
+            final b = addr.rawAddress;
+            if (b.length == 4 &&
+                (b[0] == 192 || b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31))) {
+              bcastIps.add('${b[0]}.${b[1]}.${b[2]}.255');
+            }
+          }
+        }
+      } catch (_) {}
+      for (final ip in bcastIps) {
+        try {
+          udp.send(payload, InternetAddress(ip), udpPort);
+        } catch (_) {}
+      }
       final done = Completer<void>();
-      final timer = Timer(const Duration(milliseconds: 350), () {
+      final timer = Timer(const Duration(milliseconds: 650), () {
         if (!done.isCompleted) done.complete();
       });
       final sub = udp.listen((ev) {
@@ -1860,6 +1964,7 @@ class SignalingClient {
         return;
       }
       _reconnectTimer?.cancel();
+      _reconnectTimer = null;
       _reconnectAttempt = 0;
       _connect();
       return;
@@ -1971,6 +2076,7 @@ class SignalingClient {
     _awaitingPong = false;
     _heartbeatTimer?.cancel();
     _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _registerTimer?.cancel();
     _probeTimer?.cancel();
     _detachAndCloseSocket(_ws);
@@ -2032,6 +2138,7 @@ class SignalingClient {
     final epoch = ++_socketEpoch;
     _heartbeatTimer?.cancel();
     _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _registerTimer?.cancel();
     _probeTimer?.cancel();
     _detachAndCloseSocket(_ws);
@@ -2150,7 +2257,10 @@ class SignalingClient {
     if (immediate) {
       _reconnectAttempt = 0;
       _reconnectTimer?.cancel();
-      _reconnectTimer = Timer(const Duration(milliseconds: 250), _connect);
+      _reconnectTimer = Timer(const Duration(milliseconds: 250), () {
+        _reconnectTimer = null;
+        _connect();
+      });
       return;
     }
     _failures++;
@@ -2158,7 +2268,10 @@ class SignalingClient {
     _reconnectAttempt++;
     final delayMs = (1500 * _reconnectAttempt).clamp(1500, 12000);
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(Duration(milliseconds: delayMs), _connect);
+    _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
+      _reconnectTimer = null;
+      _connect();
+    });
   }
 
   bool sendJson(Map<String, dynamic> payload) {

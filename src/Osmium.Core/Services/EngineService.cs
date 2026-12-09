@@ -184,18 +184,31 @@ public sealed class EngineService : IDisposable
 
         AgentHarness.ApprovalRequested += alert =>
         {
+            bool isInfo = string.Equals(alert.Kind, "info", StringComparison.OrdinalIgnoreCase);
+            string kind = alert.Kind switch
+            {
+                "question" => "agent_question",
+                "info" => "notification",
+                _ => "agent_approval"
+            };
+            string appLabel = isInfo
+                ? (string.IsNullOrWhiteSpace(alert.Harness) ? "AI Agent" : alert.Harness)
+                : $"AI Agent ({alert.Harness})";
+            string fallbackBody = isInfo
+                ? "任务已完成，请在电脑端或 Osmium 中查看"
+                : "请在 Osmium AI Agent 控制台查看并审批";
             _ = NotificationMirror.BroadcastLocalNotificationAsync(
-                appName: $"AI Agent ({alert.Harness})",
+                appName: appLabel,
                 title: alert.Title,
-                body: string.IsNullOrWhiteSpace(alert.Detail) ? "请在 Osmium AI Agent 控制台查看并审批" : alert.Detail,
-                kind: alert.Kind == "question" ? "agent_question" : "agent_approval",
+                body: string.IsNullOrWhiteSpace(alert.Detail) ? fallbackBody : alert.Detail,
+                kind: kind,
                 extraJson: System.Text.Json.JsonSerializer.Serialize(new
                 {
                     requestId = alert.RequestId,
                     harness = alert.Harness,
                     sessionId = alert.SessionId
                 }),
-                forceEvenIfMirrorDisabled: true);
+                forceEvenIfMirrorDisabled: !isInfo);
         };
 
         AccountService.DeviceRemoved += deviceId => DeviceWallpapers.RemoveWallpaper(deviceId);
@@ -203,10 +216,19 @@ public sealed class EngineService : IDisposable
         AccountService.LoginSessionApplied += () => Signaling.ClearRejectedAuthDeviceId();
 
         Signaling.AccountDevicesSyncReceived += devices =>
+        {
             AccountService.UpdateSameAccountDevicesFromPush(devices);
+            if (devices.Any(d => d.IsOnline))
+            {
+                _ = NotificationMirror.FlushPendingRetryQueueAsync();
+            }
+        };
 
         Signaling.DirectSameAccountPeerDiscovered += peer =>
+        {
             AccountService.MergeDirectDiscoveredPeers([peer]);
+            _ = NotificationMirror.FlushPendingRetryQueueAsync();
+        };
 
         Signaling.AccountRevokedReceived += _ =>
             AccountService.HandleRemoteRevoked();
@@ -271,8 +293,10 @@ public sealed class EngineService : IDisposable
                 }
             }
 
-            // Keep LAN/Tailscale same-account peer presence fresh even when cloud API/WS is down (502).
-            if (!Signaling.IsCloudReadyForRequests || !Signaling.IsAccountAuthenticated)
+            // Keep LAN/Tailscale same-account peer presence & cached endpoints fresh
+            // both when cloud signaling is degraded AND while notification mirroring is active.
+            if (!Signaling.IsCloudReadyForRequests || !Signaling.IsAccountAuthenticated ||
+                SettingsService.Settings.EnableNotificationMirroring)
             {
                 _ = DiscoverDirectSameAccountPeersSafeAsync();
             }

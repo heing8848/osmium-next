@@ -1,29 +1,29 @@
 {
-  "version": "next-2.12",
-  "buildNumber": 41,
-  "releasedAt": "2026-12-07",
-  "notes": "Osmium Next next-2.12 专项升级手机端游戏触控与拖拽体验，并正式新增全平台客户端（macOS Apple Silicon + Intel DMG、iPhone/iPad IPA、鸿蒙 NEXT 手机/平板/电脑 HAP）：\n1. 根治手机触控模式在《崩坏：星穹铁道》等 Unity/Unreal PC 游戏中点击无响应、光标消失、无法拖拽角色与法球的问题；\n2. 全面加固跨网络（Tailscale / 5G / Wi-Fi）游戏点选与拖放精度；\n3. 全新支持 macOS（Apple Silicon arm64 + Intel x86_64）、iPhone / iPad（iOS/iPadOS IPA）以及鸿蒙 NEXT（手机 / 平板 / 鸿蒙电脑 2in1 HAP）。",
+  "version": "next-2.13",
+  "buildNumber": 42,
+  "releasedAt": "2026-12-09",
+  "notes": "Osmium Next next-2.13 全面根治跨设备双向通知与后台保活问题：\n1. 双端默认启用跨设备通知双向同步（自动平滑迁移旧配置），Codex / Antigravity / Claude Code 及系统通知与手机短信/微信/验证码开箱即双向推送；\n2. 彻底重构 Android 后台保活架构：应用级持久化缓存 FlutterEngine + 无 6 小时限制的 remoteMessaging 前台服务 + Wi-Fi 多播锁 + 网络切换自动重绑 TCP/UDP 47991 + 离线待发队列自动补发，退后台或划掉卡片后仍可持续收发通知；\n3. 修复信令路径 Base64 被路径规范化破坏导致的解码报错、权限未授予误报 DEDUP_OK、双通道 reqId 竞态、IPv6 Tailscale 拨号失败与 Windows 端升级为原生 Windows App SDK 交互式 Toast（支持一键复制验证码）。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 41,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-Android.apk"
+    "versionCode": 42,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-Android.apk"
   },
   "macos": {
-    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-macOS-arm64.dmg",
-    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-macOS-arm64.dmg",
-    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-macOS-x86_64.dmg",
-    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-macOS-x86_64.dmg"
+    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-macOS-arm64.dmg",
+    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-macOS-arm64.dmg",
+    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-macOS-x86_64.dmg",
+    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-macOS-x86_64.dmg"
   },
   "ios": {
-    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-iOS-iPadOS.ipa",
-    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-iOS-iPadOS.ipa"
+    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-iOS-iPadOS.ipa",
+    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-iOS-iPadOS.ipa"
   },
   "harmonyos": {
-    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-HarmonyOS-NEXT-unsigned.hap",
-    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.12/Osmium-next-2.12-HarmonyOS-NEXT-unsigned.hap"
+    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-HarmonyOS-NEXT-unsigned.hap",
+    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.13/Osmium-next-2.13-HarmonyOS-NEXT-unsigned.hap"
   }
 }

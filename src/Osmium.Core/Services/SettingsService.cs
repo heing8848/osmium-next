@@ -167,6 +167,14 @@ public sealed class SettingsService
                 Settings.SettingsSchemaVersion = 7;
             }
 
+            if (Settings.SettingsSchemaVersion < 8)
+            {
+                // Enable cross-device notification mirroring by default on upgrade so Windows Toasts
+                // (Codex, Antigravity, IM, etc.) and mobile notifications sync out of the box.
+                Settings.EnableNotificationMirroring = true;
+                Settings.SettingsSchemaVersion = 8;
+            }
+
             // Always auto-migrate retired official preview server (osmium.fufu.skin -> api.osmiumremote.org)
             // while preserving custom self-hosted signaling servers.
             Settings.Network.SignalingServerUrl =

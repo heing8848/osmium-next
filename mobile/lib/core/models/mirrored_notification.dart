@@ -9,6 +9,7 @@ class MirroredNotificationItem {
     required this.title,
     required this.body,
     this.kind = 'notification',
+    this.extraJson = '',
     this.otpCode = '',
     this.transportLabel = '',
     required this.timestampMs,
@@ -26,6 +27,7 @@ class MirroredNotificationItem {
   final String title;
   final String body;
   final String kind;
+  final String extraJson;
   final String otpCode;
   final String transportLabel;
   final int timestampMs;
@@ -44,6 +46,7 @@ class MirroredNotificationItem {
     title: title,
     body: body,
     kind: kind,
+    extraJson: extraJson,
     otpCode: otpCode,
     transportLabel: transportLabel,
     timestampMs: timestampMs,
@@ -60,6 +63,7 @@ class MirroredNotificationItem {
     'title': title,
     'body': body,
     'kind': kind,
+    'extraJson': extraJson,
     'otpCode': otpCode,
     'transportLabel': transportLabel,
     'timestampMs': timestampMs,
@@ -77,6 +81,7 @@ class MirroredNotificationItem {
       title: (json['title'] ?? '').toString(),
       body: (json['body'] ?? '').toString(),
       kind: (json['kind'] ?? 'notification').toString(),
+      extraJson: (json['extraJson'] ?? '').toString(),
       otpCode: (json['otpCode'] ?? '').toString(),
       transportLabel: (json['transportLabel'] ?? '').toString(),
       timestampMs: (json['timestampMs'] as num?)?.toInt() ?? 0,

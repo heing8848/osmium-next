@@ -678,7 +678,7 @@ export function createOsmiumSignalingServer(options = {}) {
             targetRec.conn.sendJson({
               ...msg,
               requesterDeviceId: boundDeviceId,
-              requesterUserId: String(msg.requesterUserId || senderRec?.userId || senderRec?.ltoken || 'selfhost'),
+              requesterUserId: String(msg.requesterUserId || senderRec?.userId || 'selfhost'),
             });
           }
           break;

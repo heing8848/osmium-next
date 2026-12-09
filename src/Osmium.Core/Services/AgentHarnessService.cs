@@ -35,6 +35,10 @@ public sealed class AgentHarnessService : IDisposable
     private readonly ConcurrentDictionary<string, PendingApproval> _pendingApprovals = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ActiveCliRun> _activeRuns = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly ConcurrentDictionary<string, string> _knownCompletedTurns = new(StringComparer.Ordinal);
+    private readonly Timer _completionPollTimer;
+    private bool _completionBaselineReady;
+    private int _completionPolling;
     private HttpListener? _hookListener;
     private int _bridgePort;
     private int _disposed;
@@ -47,6 +51,8 @@ public sealed class AgentHarnessService : IDisposable
         _dataDir = dataDirectory;
         _log = log;
         StartApprovalBridge();
+        _completionPollTimer = new Timer(_ => PollBackgroundCompletions(), null,
+            TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(5));
     }
 
     // -------------------------------------------------------------------------
@@ -132,6 +138,14 @@ public sealed class AgentHarnessService : IDisposable
                 listener.Start();
                 _hookListener = listener;
                 _bridgePort = port;
+                try
+                {
+                    Directory.CreateDirectory(_dataDir);
+                    File.WriteAllText(Path.Combine(_dataDir, "agent_bridge_port.txt"), port.ToString());
+                }
+                catch
+                {
+                }
                 _ = Task.Run(() => ApprovalBridgeLoopAsync(listener, _disposeCts.Token));
                 _log.Info($"[AgentHarness] Local hook bridge listening on http://127.0.0.1:{port}/api/agent/hook");
                 return;
@@ -210,7 +224,13 @@ public sealed class AgentHarnessService : IDisposable
                     sessionId = FirstNonEmpty(GetStr(r, "session_id"), GetStr(r, "sessionId"));
                     hookEvent = FirstNonEmpty(GetStr(r, "hook_event_name"), GetStr(r, "event"), "PermissionRequest");
                     toolName = FirstNonEmpty(GetStr(r, "tool_name"), GetStr(r, "toolName"));
-                    string message = FirstNonEmpty(GetStr(r, "message"), GetStr(r, "prompt"), GetStr(r, "question"));
+                    string hookTitle = GetStr(r, "title");
+                    string message = FirstNonEmpty(
+                        GetStr(r, "last_assistant_message"),
+                        GetStr(r, "message"),
+                        GetStr(r, "summary"),
+                        GetStr(r, "prompt"),
+                        GetStr(r, "question"));
 
                     if (r.TryGetProperty("tool_input", out var ti))
                     {
@@ -234,7 +254,16 @@ public sealed class AgentHarnessService : IDisposable
                         string.Equals(hookEvent, "Stop", StringComparison.OrdinalIgnoreCase))
                     {
                         waitDecision = false;
-                        title = string.IsNullOrWhiteSpace(message) ? $"{harness} 状态通知" : Truncate(message, 80);
+                        string displayHarness = harness.Equals("claude", StringComparison.OrdinalIgnoreCase) ? "Claude Code" : harness;
+                        if (string.Equals(hookEvent, "Stop", StringComparison.OrdinalIgnoreCase))
+                        {
+                            title = string.IsNullOrWhiteSpace(hookTitle) ? $"{displayHarness} 任务已完成" : Truncate(hookTitle, 80);
+                            if (string.IsNullOrWhiteSpace(detail)) detail = "任务执行完毕，可返回电脑或通过 Osmium 远程查看";
+                        }
+                        else
+                        {
+                            title = FirstNonEmpty(Truncate(hookTitle, 80), Truncate(message, 80), $"{displayHarness} 状态通知");
+                        }
                     }
                     else if (string.Equals(toolName, "AskUserQuestion", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(hookEvent, "AskUserQuestion", StringComparison.OrdinalIgnoreCase) ||
@@ -404,12 +433,21 @@ public sealed class AgentHarnessService : IDisposable
 
             int port = _bridgePort > 0 ? _bridgePort : DefaultBridgePort;
             string hookScriptPath = Path.Combine(osmiumLocalDir, "osmium-agent-hook.ps1");
+            string portFilePath = Path.Combine(osmiumLocalDir, "agent_bridge_port.txt");
             string scriptContent = $@"
 $ErrorActionPreference = 'SilentlyContinue'
 $raw = [Console]::In.ReadToEnd()
 if ([string]::IsNullOrWhiteSpace($raw)) {{ exit 0 }}
 try {{
-  $resp = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:{port}/api/agent/hook' -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($raw)) -TimeoutSec 305
+  # Bypass system proxy (Clash/Mihomo/v2ray) so loopback POST never fails silently
+  [System.Net.WebRequest]::DefaultWebProxy = $null
+  $port = {port}
+  $portFile = '{portFilePath.Replace("'", "''")}'
+  if (Test-Path $portFile) {{
+    $pTxt = (Get-Content -Raw $portFile).Trim()
+    if ($pTxt -match '^\d+$') {{ $port = [int]$pTxt }}
+  }}
+  $resp = Invoke-RestMethod -Method Post -Uri ""http://127.0.0.1:$port/api/agent/hook"" -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($raw)) -TimeoutSec 305
   if ($null -ne $resp) {{
     $json = $resp | ConvertTo-Json -Depth 10 -Compress
     if (-not [string]::IsNullOrWhiteSpace($json) -and $json -ne '{{}}') {{
@@ -445,11 +483,12 @@ exit 0
             string commandLine = $"powershell -NoProfile -ExecutionPolicy Bypass -File \"{hookScriptPath}\"";
             EnsureClaudeHookEvent(hooksObj, "PermissionRequest", commandLine);
             EnsureClaudeHookEvent(hooksObj, "Notification", commandLine);
+            EnsureClaudeHookEvent(hooksObj, "Stop", commandLine);
 
             File.WriteAllText(settingsPath,
                 root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }),
                 new UTF8Encoding(false));
-            return (true, $"已接入 Claude Code 实时审批与提问桥接（端口 {port}），重启 Claude 会话后生效");
+            return (true, $"已接入 Claude Code 实时审批、提问与完成提醒桥接（端口 {port}），重启 Claude 会话后生效");
         }
         catch (Exception ex)
         {
@@ -1536,6 +1575,17 @@ exit 0
                 {
                     run.AddEvent("assistant", run.Harness, finalOut, string.Empty);
                 }
+                ApprovalRequested?.Invoke(new AgentApprovalAlertEventArgs
+                {
+                    RequestId = "done_" + Guid.NewGuid().ToString("N")[..10],
+                    Harness = run.Harness,
+                    SessionId = run.SessionId,
+                    Kind = "info",
+                    ToolName = string.Empty,
+                    Title = $"{run.Harness} 任务已完成",
+                    Detail = run.CurrentActivity,
+                    Options = []
+                });
             }
             else
             {
@@ -1543,6 +1593,17 @@ exit 0
                 string errMsg = FirstNonEmpty(finalErr, finalOut, $"退出码 {proc.ExitCode}");
                 run.CurrentActivity = "执行失败: " + Truncate(errMsg, 90);
                 run.AddEvent("assistant", "错误输出", errMsg, string.Empty);
+                ApprovalRequested?.Invoke(new AgentApprovalAlertEventArgs
+                {
+                    RequestId = "err_" + Guid.NewGuid().ToString("N")[..10],
+                    Harness = run.Harness,
+                    SessionId = run.SessionId,
+                    Kind = "info",
+                    ToolName = string.Empty,
+                    Title = $"{run.Harness} 执行异常",
+                    Detail = run.CurrentActivity,
+                    Options = []
+                });
             }
         }
         catch (Exception ex)
@@ -1966,9 +2027,227 @@ exit 0
         return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
     }
 
+    private void PollBackgroundCompletions()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (Interlocked.CompareExchange(ref _completionPolling, 1, 0) != 0) return;
+        try
+        {
+            bool baseline = !_completionBaselineReady;
+            PollCodexSessionCompletions(baseline);
+            PollClaudeSessionCompletions(baseline);
+            _completionBaselineReady = true;
+        }
+        catch
+        {
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _completionPolling, 0);
+        }
+    }
+
+    private void PollCodexSessionCompletions(bool baseline)
+    {
+        string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex", "sessions");
+        if (!Directory.Exists(root)) return;
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var recentFiles = Directory.EnumerateFiles(root, "*.jsonl", SearchOption.AllDirectories)
+            .Select(p => new FileInfo(p))
+            .Where(f => nowMs - new DateTimeOffset(f.LastWriteTimeUtc).ToUnixTimeMilliseconds() < 15 * 60 * 1000L)
+            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .Take(8)
+            .ToList();
+
+        foreach (var fi in recentFiles)
+        {
+            string key = "codex:" + fi.FullName;
+            string lastCompleteId = string.Empty;
+            string lastAssistantMsg = string.Empty;
+            string title = string.Empty;
+            int completeIdx = 0;
+
+            foreach (string line in ReadTailLines(fi.FullName, 64 * 1024))
+            {
+                if (string.IsNullOrWhiteSpace(line) || line[0] != '{') continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var r = doc.RootElement;
+                    string type = GetStr(r, "type");
+                    string ts = GetStr(r, "timestamp");
+                    if (!r.TryGetProperty("payload", out var p) || p.ValueKind != JsonValueKind.Object) continue;
+
+                    if (type == "event_msg")
+                    {
+                        string pt = GetStr(p, "type");
+                        if (pt == "task_complete")
+                        {
+                            completeIdx++;
+                            string turnId = FirstNonEmpty(GetStr(p, "turn_id"), ts, completeIdx.ToString());
+                            lastCompleteId = turnId;
+                            string msg = GetStr(p, "last_agent_message");
+                            if (!string.IsNullOrWhiteSpace(msg)) lastAssistantMsg = msg;
+                        }
+                        else if (pt == "item_completed" && p.TryGetProperty("item", out var item))
+                        {
+                            string it = GetStr(item, "type");
+                            if (it == "UserMessage" && string.IsNullOrWhiteSpace(title))
+                            {
+                                title = ExtractCodexItemText(item);
+                            }
+                            else if (it == "AgentMessage")
+                            {
+                                string at = ExtractCodexItemText(item);
+                                if (!string.IsNullOrWhiteSpace(at)) lastAssistantMsg = at;
+                            }
+                        }
+                    }
+                    else if (type == "response_item" && GetStr(p, "type") == "message")
+                    {
+                        string role = GetStr(p, "role");
+                        string mt = ExtractCodexItemText(p);
+                        if (role == "user" && string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(mt))
+                            title = mt;
+                        else if (role == "assistant" && !string.IsNullOrWhiteSpace(mt))
+                            lastAssistantMsg = mt;
+                    }
+                }
+                catch { }
+            }
+
+            if (string.IsNullOrEmpty(lastCompleteId)) continue;
+            if (baseline)
+            {
+                _knownCompletedTurns[key] = lastCompleteId;
+                continue;
+            }
+
+            if (!_knownCompletedTurns.TryGetValue(key, out string? prev) || !string.Equals(prev, lastCompleteId, StringComparison.Ordinal))
+            {
+                _knownCompletedTurns[key] = lastCompleteId;
+                // Ignore files whose completion is stale (> 90s old) when newly discovered
+                if (nowMs - new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds() > 90_000) continue;
+
+                string alertTitle = string.IsNullOrWhiteSpace(title) ? "Codex 任务已完成" : Truncate(title, 68);
+                string alertDetail = string.IsNullOrWhiteSpace(lastAssistantMsg) ? "Codex 已完成当前任务" : Truncate(lastAssistantMsg, 220);
+                ApprovalRequested?.Invoke(new AgentApprovalAlertEventArgs
+                {
+                    RequestId = "cdx_" + Guid.NewGuid().ToString("N")[..10],
+                    Harness = "Codex",
+                    SessionId = Path.GetFileNameWithoutExtension(fi.Name),
+                    Kind = "info",
+                    ToolName = string.Empty,
+                    Title = alertTitle,
+                    Detail = alertDetail,
+                    Options = []
+                });
+            }
+        }
+    }
+
+    private void PollClaudeSessionCompletions(bool baseline)
+    {
+        string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "projects");
+        if (!Directory.Exists(root)) return;
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var recentFiles = Directory.EnumerateFiles(root, "*.jsonl", SearchOption.AllDirectories)
+            .Select(p => new FileInfo(p))
+            .Where(f => nowMs - new DateTimeOffset(f.LastWriteTimeUtc).ToUnixTimeMilliseconds() < 15 * 60 * 1000L)
+            .OrderByDescending(f => f.LastWriteTimeUtc)
+            .Take(8)
+            .ToList();
+
+        foreach (var fi in recentFiles)
+        {
+            string key = "claude:" + fi.FullName;
+            string lastAssistantTurnId = string.Empty;
+            string lastAssistantText = string.Empty;
+            string title = string.Empty;
+            bool endedWithFinalText = false;
+
+            foreach (string line in ReadTailLines(fi.FullName, 64 * 1024))
+            {
+                if (string.IsNullOrWhiteSpace(line) || line[0] != '{') continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var r = doc.RootElement;
+                    string type = GetStr(r, "type");
+                    if (type == "user" && r.TryGetProperty("message", out var umsg))
+                    {
+                        endedWithFinalText = false;
+                        if (string.IsNullOrWhiteSpace(title))
+                        {
+                            title = ExtractMessageText(umsg);
+                        }
+                    }
+                    else if (type == "assistant" && r.TryGetProperty("message", out var amsg))
+                    {
+                        bool hasTool = false;
+                        string text = string.Empty;
+                        if (amsg.TryGetProperty("content", out var contentArr) && contentArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var item in contentArr.EnumerateArray())
+                            {
+                                string ct = GetStr(item, "type");
+                                if (ct == "tool_use") hasTool = true;
+                                else if (ct == "text")
+                                {
+                                    string tx = GetStr(item, "text");
+                                    if (!string.IsNullOrWhiteSpace(tx)) text = tx;
+                                }
+                            }
+                        }
+                        if (!hasTool && !string.IsNullOrWhiteSpace(text))
+                        {
+                            endedWithFinalText = true;
+                            lastAssistantText = text;
+                            lastAssistantTurnId = FirstNonEmpty(GetStr(r, "uuid"), GetStr(r, "timestamp"), text.Length.ToString());
+                        }
+                        else
+                        {
+                            endedWithFinalText = false;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (!endedWithFinalText || string.IsNullOrEmpty(lastAssistantTurnId)) continue;
+            if (baseline)
+            {
+                _knownCompletedTurns[key] = lastAssistantTurnId;
+                continue;
+            }
+
+            if (!_knownCompletedTurns.TryGetValue(key, out string? prev) || !string.Equals(prev, lastAssistantTurnId, StringComparison.Ordinal))
+            {
+                _knownCompletedTurns[key] = lastAssistantTurnId;
+                if (nowMs - new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds() > 90_000) continue;
+
+                string alertTitle = string.IsNullOrWhiteSpace(title) ? "Claude Code 任务已完成" : Truncate(title, 68);
+                ApprovalRequested?.Invoke(new AgentApprovalAlertEventArgs
+                {
+                    RequestId = "cld_" + Guid.NewGuid().ToString("N")[..10],
+                    Harness = "Claude Code",
+                    SessionId = Path.GetFileNameWithoutExtension(fi.Name),
+                    Kind = "info",
+                    ToolName = string.Empty,
+                    Title = alertTitle,
+                    Detail = Truncate(lastAssistantText, 220),
+                    Options = []
+                });
+            }
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { _completionPollTimer.Dispose(); } catch { }
         try { _disposeCts.Cancel(); } catch { }
         try { _hookListener?.Stop(); _hookListener?.Close(); } catch { }
         foreach (var p in _pendingApprovals.Values)

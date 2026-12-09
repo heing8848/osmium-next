@@ -938,6 +938,7 @@ public sealed partial class SignalingClient
         _log.Info(
             $"DirectPeerSignaling(Client): probing {targets.Count} direct peer candidate(s) for '{targetDeviceIdOrIp}' (cached={cachedCount}, lan={lanCount}, ts={tsCount}, localTsIp={localTsIp?.ToString() ?? "none"})");
 
+        IPAddress? localTsIpv6 = GetLocalTailscaleIpv6();
         using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         raceCts.CancelAfter(TimeSpan.FromMilliseconds(5500));
         using var sem = new SemaphoreSlim(24, 24);
@@ -948,27 +949,9 @@ public sealed partial class SignalingClient
             TcpClient? tcp = null;
             try
             {
-                // When dialing a Tailscale 100.64.0.0/10 peer while Clash/Mihomo/sing-box TUN
-                // strict-route is active, bind outbound TCP directly to the local Tailscale IPv4
-                // interface so the proxy TUN cannot hijack mesh packets.
-                if (localTsIp != null &&
-                    IPAddress.TryParse(t.Ip, out var targetAddr) &&
-                    targetAddr.AddressFamily == AddressFamily.InterNetwork &&
-                    IsTailscaleIpv4Address(targetAddr))
-                {
-                    try
-                    {
-                        tcp = new TcpClient(new IPEndPoint(localTsIp, 0));
-                    }
-                    catch
-                    {
-                        tcp = new TcpClient();
-                    }
-                }
-                else
-                {
-                    tcp = new TcpClient();
-                }
+                // Bind to Tailscale v4/v6 interface when dialing mesh peers (bypasses proxy TUN),
+                // and construct TcpClient with matching AddressFamily so raw IPv6 never fails!
+                tcp = CreateDirectTcpClient(t.Ip, localTsIp, localTsIpv6);
 
                 tcp.NoDelay = true;
                 using var perHostCts = CancellationTokenSource.CreateLinkedTokenSource(raceCts.Token);
@@ -1521,12 +1504,14 @@ public sealed partial class SignalingClient
         string requestId,
         string payloadJson,
         IEnumerable<string>? preferredDeviceIds = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool strictTargetFilter = false)
     {
         int defaultPort = DirectPeerListenPort is > 0 and <= 65535 ? DirectPeerListenPort : DefaultDirectPeerPort;
         var targets = new List<(string Ip, int Port)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var localIps = CollectLocalInterfaceIps();
+        var allowedTargetIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void AddTarget(string ip, int port)
         {
@@ -1539,25 +1524,39 @@ public sealed partial class SignalingClient
         {
             foreach (string id in preferredDeviceIds)
             {
+                string norm = DeviceIdentity.NormalizeDeviceId(id);
+                if (!string.IsNullOrEmpty(norm)) allowedTargetIds.Add(norm);
                 foreach (string ip in GetCachedDirectPeerIps(id)) AddTarget(ip, defaultPort);
             }
         }
-        foreach (string ip in GetAllCachedDirectPeerIps())
-        {
-            AddTarget(ip, defaultPort);
-        }
 
-        var tsTask = Task.Run(() => QueryOnlineTailscalePeers(null), ct);
-        var lanTask = ProbeLanUdpPeersAsync(string.Empty, defaultPort, ct);
-        try { await Task.WhenAll(tsTask, lanTask); } catch { }
+        bool useStrictTarget = strictTargetFilter && allowedTargetIds.Count > 0;
+        if (!useStrictTarget)
+        {
+            foreach (string ip in GetAllCachedDirectPeerIps())
+            {
+                AddTarget(ip, defaultPort);
+            }
 
-        if (lanTask.IsCompletedSuccessfully)
-        {
-            foreach (var (ip, port) in lanTask.Result) AddTarget(ip, port);
+            var tsTask = Task.Run(() => QueryOnlineTailscalePeers(null), ct);
+            var lanTask = ProbeLanUdpPeersAsync(string.Empty, defaultPort, ct);
+            try { await Task.WhenAll(tsTask, lanTask); } catch { }
+
+            if (lanTask.IsCompletedSuccessfully)
+            {
+                foreach (var (ip, port) in lanTask.Result) AddTarget(ip, port);
+            }
+            if (tsTask.IsCompletedSuccessfully)
+            {
+                foreach (var peer in tsTask.Result) AddTarget(peer.Ip, defaultPort);
+            }
         }
-        if (tsTask.IsCompletedSuccessfully)
+        else if (allowedTargetIds.Count == 1)
         {
-            foreach (var peer in tsTask.Result) AddTarget(peer.Ip, defaultPort);
+            // Targeted send: only probe LAN UDP specifically for this single target deviceId
+            string onlyTarget = allowedTargetIds.First();
+            var lanHits = await ProbeLanUdpPeersAsync(onlyTarget, defaultPort, ct);
+            foreach (var (ip, port) in lanHits) AddTarget(ip, port);
         }
 
         if (targets.Count == 0)
@@ -1588,37 +1587,35 @@ public sealed partial class SignalingClient
         });
 
         IPAddress? localTsIp = GetLocalTailscaleIpv4();
+        IPAddress? localTsIpv6 = GetLocalTailscaleIpv6();
         var deliveredIds = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var failureReasons = new ConcurrentBag<string>();
         int attempted = 0;
 
         using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        overallCts.CancelAfter(TimeSpan.FromMilliseconds(3200));
+        overallCts.CancelAfter(TimeSpan.FromMilliseconds(3500));
         using var sem = new SemaphoreSlim(16, 16);
 
         var tasks = targets.Take(24).Select(async t =>
         {
-            await sem.WaitAsync(overallCts.Token);
+            try
+            {
+                await sem.WaitAsync(overallCts.Token);
+            }
+            catch
+            {
+                return;
+            }
+
             TcpClient? tcp = null;
             try
             {
                 Interlocked.Increment(ref attempted);
-                if (localTsIp != null &&
-                    IPAddress.TryParse(t.Ip, out var targetAddr) &&
-                    targetAddr.AddressFamily == AddressFamily.InterNetwork &&
-                    IsTailscaleIpv4Address(targetAddr))
-                {
-                    try { tcp = new TcpClient(new IPEndPoint(localTsIp, 0)); }
-                    catch { tcp = new TcpClient(); }
-                }
-                else
-                {
-                    tcp = new TcpClient();
-                }
+                tcp = CreateDirectTcpClient(t.Ip, localTsIp, localTsIpv6);
 
                 tcp.NoDelay = true;
                 using var perCts = CancellationTokenSource.CreateLinkedTokenSource(overallCts.Token);
-                perCts.CancelAfter(TimeSpan.FromMilliseconds(2200));
+                perCts.CancelAfter(TimeSpan.FromMilliseconds(2400));
                 await tcp.ConnectAsync(t.Ip, t.Port, perCts.Token);
 
                 var stream = tcp.GetStream();
@@ -1645,6 +1642,7 @@ public sealed partial class SignalingClient
                 string peerId = DeviceIdentity.NormalizeDeviceId(
                     ar.TryGetProperty("deviceId", out var idEl) ? idEl.GetString() : null);
                 if (string.Equals(peerId, myId, StringComparison.Ordinal)) return;
+                if (useStrictTarget && !string.IsNullOrEmpty(peerId) && !allowedTargetIds.Contains(peerId)) return;
 
                 string peerName = ar.TryGetProperty("deviceName", out var nEl) && nEl.ValueKind == JsonValueKind.String
                     ? nEl.GetString() ?? peerId
@@ -1729,6 +1727,9 @@ public sealed partial class SignalingClient
                 }
                 return (false, false, "INVALID_PROOF");
             }
+
+            // Peer has matching UserId on private LAN/Tailscale but couldn't derive HMAC (e.g. OAuth session without email)
+            return (true, false, "OK_SAME_UID_LOCAL");
         }
 
         // Mainland China login-free LAN / Tailscale direct trust (private LAN or Tailscale mesh only)
@@ -1856,6 +1857,7 @@ public sealed partial class SignalingClient
         });
 
         IPAddress? localTsIp = GetLocalTailscaleIpv4();
+        IPAddress? localTsIpv6 = GetLocalTailscaleIpv6();
         var discovered = new ConcurrentDictionary<string, DirectDiscoveredPeer>(StringComparer.OrdinalIgnoreCase);
         using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         overallCts.CancelAfter(TimeSpan.FromMilliseconds(3200));
@@ -1875,18 +1877,7 @@ public sealed partial class SignalingClient
             TcpClient? tcp = null;
             try
             {
-                if (localTsIp != null &&
-                    IPAddress.TryParse(t.Ip, out var targetAddr) &&
-                    targetAddr.AddressFamily == AddressFamily.InterNetwork &&
-                    IsTailscaleIpv4Address(targetAddr))
-                {
-                    try { tcp = new TcpClient(new IPEndPoint(localTsIp, 0)); }
-                    catch { tcp = new TcpClient(); }
-                }
-                else
-                {
-                    tcp = new TcpClient();
-                }
+                tcp = CreateDirectTcpClient(t.Ip, localTsIp, localTsIpv6);
 
                 tcp.NoDelay = true;
                 using var perCts = CancellationTokenSource.CreateLinkedTokenSource(overallCts.Token);
@@ -2065,6 +2056,62 @@ public sealed partial class SignalingClient
         }
 
         return "tailscale";
+    }
+
+    private static IPAddress? GetLocalTailscaleIpv6()
+    {
+        try
+        {
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up ||
+                    nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+
+                foreach (var ua in nic.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetworkV6) continue;
+                    if (IsTailscaleIpv6Address(ua.Address)) return ua.Address;
+                }
+            }
+
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static TcpClient CreateDirectTcpClient(string targetIp, IPAddress? localTsV4, IPAddress? localTsV6)
+    {
+        if (IPAddress.TryParse(targetIp, out var targetAddr))
+        {
+            if (targetAddr.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                if (localTsV6 != null && IsTailscaleIpv6Address(targetAddr))
+                {
+                    try { return new TcpClient(new IPEndPoint(localTsV6, 0)); }
+                    catch { }
+                }
+                return new TcpClient(AddressFamily.InterNetworkV6);
+            }
+
+            if (targetAddr.AddressFamily == AddressFamily.InterNetwork &&
+                localTsV4 != null &&
+                IsTailscaleIpv4Address(targetAddr))
+            {
+                try { return new TcpClient(new IPEndPoint(localTsV4, 0)); }
+                catch { }
+            }
+        }
+        return new TcpClient(AddressFamily.InterNetwork);
+    }
+
+    private static bool IsTailscaleIpv6Address(IPAddress addr)
+    {
+        if (addr.AddressFamily != AddressFamily.InterNetworkV6) return false;
+        byte[] b = addr.GetAddressBytes();
+        return b.Length == 16 && b[0] == 0xFD && b[1] == 0x7A && b[2] == 0x11 && b[3] == 0x5C;
     }
 
     private static IPAddress? GetLocalTailscaleIpv4()
@@ -2289,7 +2336,7 @@ public sealed partial class SignalingClient
             }
 
             using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            waitCts.CancelAfter(TimeSpan.FromMilliseconds(350));
+            waitCts.CancelAfter(TimeSpan.FromMilliseconds(650));
             while (!waitCts.IsCancellationRequested)
             {
                 UdpReceiveResult reply;
