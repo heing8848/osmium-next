@@ -94,10 +94,12 @@ class _SessionViewState extends State<SessionView>
   bool _sendingCredential = false;
 
   // Touch Mode smartphone-style auto-keyboard state:
-  // Only applies in ControlMode.directTouch (never hijacks precisionMouse).
-  int? _raisedForSerial;
+  // Only applies in ControlMode.directTouch (never hijacks precisionMouse), and
+  // ONLY raises the keyboard when the user actively taps inside an input box.
   bool _imeRaisedByFocus = false;
   int _lastDirectTouchTapMs = 0;
+  Offset? _lastDirectTouchTapNorm;
+  HostTextFocus _focusAtTap = HostTextFocus.none;
   Timer? _lowerTimer;
   Timer? _tapFallbackTimer;
 
@@ -116,7 +118,6 @@ class _SessionViewState extends State<SessionView>
     widget.signals.textFocus.addListener(_onTextFocus);
     widget.signals.hostStatus.addListener(_onAuthPromptSignalChanged);
     widget.signals.appContext.addListener(_onAuthPromptSignalChanged);
-    widget.signals.appContext.addListener(_onAppContextCaretChanged);
     widget.signals.directTransfers.addListener(_onDirectTransfersChanged);
     _activeTransferCount = widget.controller.activeDirectTransferCount;
     _onFirstFrame();
@@ -467,7 +468,6 @@ class _SessionViewState extends State<SessionView>
     widget.signals.textFocus.removeListener(_onTextFocus);
     widget.signals.hostStatus.removeListener(_onAuthPromptSignalChanged);
     widget.signals.appContext.removeListener(_onAuthPromptSignalChanged);
-    widget.signals.appContext.removeListener(_onAppContextCaretChanged);
     widget.signals.directTransfers.removeListener(_onDirectTransfersChanged);
     _lowerTimer?.cancel();
     _tapFallbackTimer?.cancel();
@@ -507,6 +507,26 @@ class _SessionViewState extends State<SessionView>
       widget.settings.controlMode == ControlMode.directTouch &&
       !widget.signals.hostStatus.value.smartFullscreenEngaged;
 
+  /// Returns true when a normalized tap [tapNorm] actually hits the input area
+  /// described by [focus]. Protects against apps (e.g. Antigravity, Codex,
+  /// WeChat, browser chats) that keep a blinking caret at the bottom of the
+  /// screen even when the user taps/operates elsewhere on screen.
+  static bool _tapMatchesInputArea(Offset tapNorm, HostTextFocus focus) {
+    final rect = focus.caret;
+    if (rect == null) return false;
+    const padY = 0.095;
+    if (tapNorm.dy < rect.top - padY || tapNorm.dy > rect.bottom + padY) {
+      return false;
+    }
+    if (rect.width >= 0.06) {
+      const padX = 0.06;
+      if (tapNorm.dx < rect.left - padX || tapNorm.dx > rect.right + padX) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   void _onDirectTouchTap(Offset norm) {
     if (!mounted || !_touchAutoImeEnabled) return;
     if (widget.panelOpen ||
@@ -515,6 +535,8 @@ class _SessionViewState extends State<SessionView>
     }
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     _lastDirectTouchTapMs = nowMs;
+    _lastDirectTouchTapNorm = norm;
+    _focusAtTap = widget.signals.textFocus.value;
     _tapFallbackTimer?.cancel();
 
     final wasKeyboardOpen = widget.keyboardMode == KeyboardOverlayMode.systemIme;
@@ -525,46 +547,35 @@ class _SessionViewState extends State<SessionView>
         return;
       }
       final focus = widget.signals.textFocus.value;
-      final isEditable =
-          focus.active || widget.signals.appContext.value.caretActive;
+      final hitFocusedInput =
+          focus.active && _tapMatchesInputArea(norm, focus);
+      final freshlyFocused =
+          focus.active &&
+          !_focusAtTap.active &&
+          (focus.caret == null || _tapMatchesInputArea(norm, focus));
+
       if (wasKeyboardOpen &&
-          widget.keyboardMode == KeyboardOverlayMode.systemIme &&
-          !isEditable) {
-        _lowerTimer?.cancel();
-        _imeRaisedByFocus = false;
-        _raisedForSerial = null;
-        widget.onKeyboardModeChanged(KeyboardOverlayMode.none);
+          widget.keyboardMode == KeyboardOverlayMode.systemIme) {
+        final tappedOutsideExistingRect =
+            focus.caret != null && !_tapMatchesInputArea(norm, focus);
+        if (!focus.active || tappedOutsideExistingRect) {
+          _lowerTimer?.cancel();
+          _imeRaisedByFocus = false;
+          widget.onKeyboardModeChanged(KeyboardOverlayMode.none);
+        }
       } else if (!wasKeyboardOpen &&
           widget.keyboardMode == KeyboardOverlayMode.none &&
-          isEditable) {
-        _raisedForSerial = focus.serial;
+          (hitFocusedInput || freshlyFocused)) {
         _imeRaisedByFocus = true;
         widget.onKeyboardModeChanged(KeyboardOverlayMode.systemIme);
       }
     });
   }
 
-  void _onAppContextCaretChanged() {
-    if (!mounted || !_touchAutoImeEnabled) return;
-    if (widget.panelOpen ||
-        widget.signals.phase.value != SessionPhase.streaming) {
-      return;
-    }
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final recentTap = (nowMs - _lastDirectTouchTapMs) <= 650;
-    if (!recentTap) return;
-    final caretActive = widget.signals.appContext.value.caretActive;
-    if (caretActive && widget.keyboardMode == KeyboardOverlayMode.none) {
-      _tapFallbackTimer?.cancel();
-      _lowerTimer?.cancel();
-      _imeRaisedByFocus = true;
-      widget.onKeyboardModeChanged(KeyboardOverlayMode.systemIme);
-    }
-  }
-
   /// Smartphone-style auto-keyboard in Touch Mode:
-  /// - Tapping an editable text input immediately raises the soft keyboard
-  ///   (including re-tapping an already-focused input box).
+  /// - ONLY raises the soft keyboard when the user actively taps inside an
+  ///   editable input box (never pops up on background focus changes, scrolls,
+  ///   or taps elsewhere on screen while a bottom input caret stays blinking).
   /// - Tapping outside an editable field immediately lowers the keyboard and
   ///   restores the full-screen viewport.
   /// - In Mouse Mode (`precisionMouse`), keyboard open/close stays fully manual.
@@ -573,12 +584,35 @@ class _SessionViewState extends State<SessionView>
     final focus = widget.signals.textFocus.value;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final recentTap = (nowMs - _lastDirectTouchTapMs) <= 650;
+    final tapNorm = _lastDirectTouchTapNorm;
 
     if (focus.active) {
       _lowerTimer?.cancel();
-      final serialChanged = focus.serial != _raisedForSerial;
-      if (!serialChanged && !recentTap) return;
-      _raisedForSerial = focus.serial;
+      // Never auto-raise IME without an explicit recent user tap.
+      if (!recentTap || tapNorm == null) return;
+
+      final hasCaretRect = focus.caret != null;
+      final caretMatchesTap =
+          hasCaretRect && _tapMatchesInputArea(tapNorm, focus);
+
+      // Even if a remote app kept focus on a bottom blinking input box (e.g.
+      // older host without click hit-test), tapping far away from that input
+      // MUST dismiss an open keyboard and MUST NOT re-open a closed keyboard.
+      if (hasCaretRect && !caretMatchesTap) {
+        if (widget.keyboardMode == KeyboardOverlayMode.systemIme) {
+          _tapFallbackTimer?.cancel();
+          _imeRaisedByFocus = false;
+          widget.onKeyboardModeChanged(KeyboardOverlayMode.none);
+        }
+        return;
+      }
+
+      final allowRaise =
+          caretMatchesTap ||
+          !_focusAtTap.active ||
+          focus.serial != _focusAtTap.serial;
+      if (!allowRaise) return;
+
       if (widget.keyboardMode != KeyboardOverlayMode.none ||
           widget.panelOpen ||
           widget.signals.phase.value != SessionPhase.streaming) {
@@ -595,14 +629,12 @@ class _SessionViewState extends State<SessionView>
       _tapFallbackTimer?.cancel();
       _lowerTimer?.cancel();
       _imeRaisedByFocus = false;
-      _raisedForSerial = null;
       widget.onKeyboardModeChanged(KeyboardOverlayMode.none);
     } else if (_imeRaisedByFocus) {
       _lowerTimer?.cancel();
       _lowerTimer = Timer(const Duration(milliseconds: 240), () {
         if (!mounted || !_imeRaisedByFocus) return;
         _imeRaisedByFocus = false;
-        _raisedForSerial = null;
         if (widget.keyboardMode == KeyboardOverlayMode.systemIme) {
           widget.onKeyboardModeChanged(KeyboardOverlayMode.none);
         }
@@ -614,9 +646,6 @@ class _SessionViewState extends State<SessionView>
     _lowerTimer?.cancel();
     _tapFallbackTimer?.cancel();
     _imeRaisedByFocus = false;
-    if (mode == KeyboardOverlayMode.none) {
-      _raisedForSerial = null;
-    }
     if (mode != KeyboardOverlayMode.none && widget.panelOpen) {
       widget.onClosePanel();
     }

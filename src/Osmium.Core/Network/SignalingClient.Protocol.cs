@@ -992,7 +992,8 @@ public sealed partial class SignalingClient : IDisposable
                     string reason = root.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String
                         ? r.GetString() ?? "Peer ended session"
                         : "Peer ended session";
-                    if (root.TryGetProperty("peerOffline", out var po) && po.ValueKind == JsonValueKind.True)
+                    bool peerOffline = root.TryGetProperty("peerOffline", out var po) && po.ValueKind == JsonValueKind.True;
+                    if (peerOffline)
                     {
                         reason = PeerOfflineReason;
                     }
@@ -1007,9 +1008,14 @@ public sealed partial class SignalingClient : IDisposable
                         ConnectCooldownUpdated?.Invoke(cooldownMs, "SESSION_ENDED");
                     }
 
-                    _relayQueues.TryRemove((sid.ToUpperInvariant(), "video"), out _);
-                    _relayQueues.TryRemove((sid.ToUpperInvariant(), "audio"), out _);
-                    ReleaseRelayChannel(sid);
+                    // Keep relay channel metadata intact on transient signaling-only peerOffline
+                    // blips so live Cloud Relay media streams and route failovers are not disrupted.
+                    if (!peerOffline)
+                    {
+                        _relayQueues.TryRemove((sid.ToUpperInvariant(), "video"), out _);
+                        _relayQueues.TryRemove((sid.ToUpperInvariant(), "audio"), out _);
+                        ReleaseRelayChannel(sid);
+                    }
                     SessionEnded?.Invoke(sid, fromId, reason);
                     break;
                 }

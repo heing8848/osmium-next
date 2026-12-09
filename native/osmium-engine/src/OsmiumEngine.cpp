@@ -2665,9 +2665,10 @@ namespace
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         std::vector<uint8_t> plain;
         uint64_t lastPeerRxMs = NowMillis();
-        // Long enough for a client to ride out a Wi-Fi roam or network switch: the transport re-adopts
-        // its new address (path migration) as soon as its pings get through again.
-        constexpr uint64_t kClientKeepaliveTimeoutMs = 15000;
+        // Long enough for a client to ride out a Wi-Fi/5G roam, CGNAT port rebind, or a full
+        // 30-second Cloud Relay v2 route failover without tearing down a recoverable session.
+        constexpr uint64_t kClientKeepaliveTimeoutDirectMs = 25000;
+        constexpr uint64_t kClientKeepaliveTimeoutRelayMs = 38000;
 
         // Held-input safety net for clients that send InputStateSync snapshots: release whatever the
         // snapshot no longer holds, and everything if snapshots stop while something is held.
@@ -2676,6 +2677,9 @@ namespace
         uint64_t lastInputSyncMs = lastPeerRxMs;
         bool hasAppliedSync = false;
         proto::InputStateSyncPayload appliedSync{};
+        bool hasLastAbsMouse = false;
+        float lastAbsMouseX = 0.5f;
+        float lastAbsMouseY = 0.5f;
         // Track recently consumed release sequence numbers so if a UDP press packet arrives
         // out-of-order via retransmission AFTER its matching release (and before InputStateSync),
         // we immediately replay it as a clean tap instead of sticking the button/key down.
@@ -2822,9 +2826,14 @@ namespace
                 const uint64_t transportAuthRxMs = ctx->transport->GetLastAuthRxMs();
                 const uint64_t effectiveLastRxMs =
                     (transportAuthRxMs > lastPeerRxMs && transportAuthRxMs <= nowMs) ? transportAuthRxMs : lastPeerRxMs;
-                if (nowMs >= effectiveLastRxMs && nowMs - effectiveLastRxMs >= kClientKeepaliveTimeoutMs)
+                const uint64_t keepaliveTimeoutMs =
+                    (ctx->transport->GetTransportRoute() == static_cast<int32_t>(TransportRoute::CloudRelay))
+                        ? kClientKeepaliveTimeoutRelayMs
+                        : kClientKeepaliveTimeoutDirectMs;
+                if (nowMs >= effectiveLastRxMs && nowMs - effectiveLastRxMs >= keepaliveTimeoutMs)
                 {
-                    OSM_LOG_WARN("Client keepalive timeout (%llu ms); ending host session", kClientKeepaliveTimeoutMs);
+                    OSM_LOG_WARN("Client keepalive timeout (%llu ms, route=%d); ending host session",
+                                 keepaliveTimeoutMs, ctx->transport->GetTransportRoute());
                     ctx->stopFlag.store(true);
                     if (ctx->callbacks.onEnded)
                     {
@@ -3211,15 +3220,31 @@ namespace
                         }
                         ctx->injector.InjectPacket(up.data(), up.size());
                     }
-                    // Immediately nudge HostTextFocus after a remote left-click or touch-up so
-                    // mobile touch mode pops up / dismisses the keyboard with ~40ms latency.
+                    // Track latest absolute pointer coordinates so HostTextFocus can hit-test
+                    // whether a click actually landed inside the focused input box.
+                    if (type == proto::AppPacketType::InputMouseMove &&
+                        plain.size() >= sizeof(proto::InputMouseMovePayload))
+                    {
+                        const auto* mv = reinterpret_cast<const proto::InputMouseMovePayload*>(plain.data());
+                        if (mv->isAbsolute != 0)
+                        {
+                            lastAbsMouseX = mv->xOrDeltaX;
+                            lastAbsMouseY = mv->yOrDeltaY;
+                            hasLastAbsMouse = true;
+                        }
+                    }
+                    // Immediately nudge HostTextFocus after a remote left-click or touch-up with
+                    // exact tap coordinates so mobile touch mode ONLY opens the keyboard when the
+                    // user actively taps inside an input box and dismisses it on taps outside.
                     if (type == proto::AppPacketType::InputMouseButton &&
                         plain.size() >= sizeof(proto::InputMouseButtonPayload))
                     {
                         const auto* mb = reinterpret_cast<const proto::InputMouseButtonPayload*>(plain.data());
                         if (mb->button == 1 && (mb->isDown == 0 || replayAsTap))
                         {
-                            ctx->textFocus.NotifyPointerClick();
+                            ctx->textFocus.NotifyPointerClick(
+                                hasLastAbsMouse ? lastAbsMouseX : -1.0f,
+                                hasLastAbsMouse ? lastAbsMouseY : -1.0f);
                         }
                     }
                     else if (type == proto::AppPacketType::InputTouch &&
@@ -3233,7 +3258,7 @@ namespace
                             {
                                 if (tp->contacts[i].phase == static_cast<uint8_t>(proto::TouchPhase::Up))
                                 {
-                                    ctx->textFocus.NotifyPointerClick();
+                                    ctx->textFocus.NotifyPointerClick(tp->contacts[i].x, tp->contacts[i].y);
                                     break;
                                 }
                             }

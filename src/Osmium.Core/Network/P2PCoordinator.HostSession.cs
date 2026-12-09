@@ -1407,20 +1407,47 @@ public sealed partial class P2PCoordinator : IDisposable
                             }
                         }
 
-                        await Task.Delay(TimeSpan.FromSeconds(28), confirmWatchdogCts.Token);
-                        bool timedOut;
-                        lock (_hostLock)
+                        // Retry session_confirm periodically while awaiting mutual establishment so a
+                        // transient signaling 502/reconnect during startup does not kill a live stream.
+                        var retryDelays = new[] { 6, 10, 10 };
+                        foreach (int delaySec in retryDelays)
                         {
-                            timedOut = _activeHostHandle != IntPtr.Zero &&
-                                       !_hostSessionEstablished &&
-                                       string.Equals(_activeHostSessionId, confirmSid, StringComparison.Ordinal);
+                            await Task.Delay(TimeSpan.FromSeconds(delaySec), confirmWatchdogCts.Token);
+                            bool stillPendingRetry;
+                            lock (_hostLock)
+                            {
+                                stillPendingRetry = _activeHostHandle != IntPtr.Zero &&
+                                                    !_hostSessionEstablished &&
+                                                    string.Equals(_activeHostSessionId, confirmSid, StringComparison.Ordinal);
+                            }
+
+                            if (!stillPendingRetry) return;
+                            await _signaling.SendSessionConfirmAsync(confirmSid);
                         }
 
-                        if (timedOut)
+                        bool stillPendingAtEnd;
+                        lock (_hostLock)
                         {
+                            stillPendingAtEnd = _activeHostHandle != IntPtr.Zero &&
+                                                !_hostSessionEstablished &&
+                                                string.Equals(_activeHostSessionId, confirmSid, StringComparison.Ordinal);
+                        }
+
+                        if (stillPendingAtEnd)
+                        {
+                            // Both peers already passed AES-256-GCM mutual authentication and the native
+                            // media session survived 28s of active keepalives (which would have closed at
+                            // client keepalive timeout if the peer were gone). Confirm locally rather than
+                            // killing a live stream due to a cloud signaling server blip.
                             _log.Warn(
-                                $"Host session {confirmSid} timed out waiting for controller mutual confirmation");
-                            StopHostSession(notifyPeer: true, notifyEndedReason: "Mutual confirmation timed out");
+                                $"Host session {confirmSid} still streaming after 30s without signaling session_established; promoting to confirmed locally");
+                            OnSignalingSessionEstablished(new SessionEstablishedEventArgs
+                            {
+                                SessionId = confirmSid,
+                                StartedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                ClientDeviceId = args.ClientDeviceId,
+                                HostDeviceId = _settings.Identity.DeviceId
+                            });
                         }
                     }
                     catch (OperationCanceledException)
@@ -1630,25 +1657,23 @@ public sealed partial class P2PCoordinator : IDisposable
 
     private void OnSignalingSessionEnded(string sessionId, string fromDeviceId, string reason)
     {
-        // A peer whose signaling socket dropped (Wi-Fi blip, network switch) may still be streaming
-        // over the direct UDP path, which migrates to its new address on its own. Leave those
-        // sessions to the media path: the native keepalive ends them if the peer is really gone,
-        // and a deliberate disconnect also arrives there as a Disconnect packet.
+        // A peer whose signaling socket dropped (Wi-Fi blip, 5G roam, signaling 502) may still be
+        // actively streaming over direct UDP, Cloud Relay, or WebRTC — all of which run on
+        // independent sockets with explicit in-band Disconnect packets and native keepalive
+        // watchdogs. Never tear down a live media session solely because the signaling socket blipped.
         bool peerSignalingOffline = string.Equals(reason, SignalingClient.PeerOfflineReason, StringComparison.Ordinal);
 
         bool matchesHost;
-        bool hostDirect;
         lock (_hostLock)
         {
             matchesHost = _activeHostHandle != IntPtr.Zero &&
                           !string.IsNullOrEmpty(sessionId) &&
                           string.Equals(_activeHostSessionId, sessionId, StringComparison.Ordinal);
-            hostDirect = _activeHostRelay == null && _activeHostWebRtc == null;
         }
 
-        if (matchesHost && peerSignalingOffline && hostDirect)
+        if (matchesHost && peerSignalingOffline)
         {
-            _log.Info($"Peer signaling dropped ({sessionId}); keeping direct media session alive");
+            _log.Info($"Peer signaling dropped ({sessionId}); keeping active media session alive");
             matchesHost = false;
         }
 
@@ -1664,9 +1689,9 @@ public sealed partial class P2PCoordinator : IDisposable
             matchesClient = !string.IsNullOrEmpty(_activeClientSessionId) &&
                             !string.IsNullOrEmpty(sessionId) &&
                             string.Equals(_activeClientSessionId, sessionId, StringComparison.Ordinal);
-            if (matchesClient && peerSignalingOffline && _activeClientDirectRoute)
+            if (matchesClient && peerSignalingOffline)
             {
-                _log.Info($"Host signaling dropped ({sessionId}); keeping direct media session alive");
+                _log.Info($"Host signaling dropped ({sessionId}); keeping active media session alive");
                 matchesClient = false;
             }
             if (matchesClient)

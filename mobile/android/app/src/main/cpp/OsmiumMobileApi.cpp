@@ -467,13 +467,16 @@ namespace
                 lastStatsMs = nowMs;
             }
 
-            // Detect peer timeout. Past the host's own 15s keepalive, counting any authenticated
-            // wire activity (KCP ACKs / partial multi-segment file chunks) so bulk transfer bursts
-            // never cause a spurious client timeout.
+            // Detect peer timeout: must exceed both the host keepalive and Cloud Relay v2's
+            // 30-second route-recovery window so mid-session relay failovers never race ahead.
             const uint64_t transportAuthRxMs = ctx->transport->GetLastAuthRxMs();
             const uint64_t effectiveRxMs =
                 (transportAuthRxMs > lastRxMs && transportAuthRxMs <= nowMs) ? transportAuthRxMs : lastRxMs;
-            if (nowMs >= effectiveRxMs && nowMs - effectiveRxMs > 20000ULL)
+            const uint64_t peerTimeoutMs =
+                (ctx->transport->GetRoute() == static_cast<int32_t>(TransportRoute::CloudRelay))
+                    ? 42000ULL
+                    : 30000ULL;
+            if (nowMs >= effectiveRxMs && nowMs - effectiveRxMs > peerTimeoutMs)
             {
                 ctx->sessionActive.store(false, std::memory_order_release);
                 ctx->PushStringEvent(4, "Connection timed out");
@@ -2120,7 +2123,15 @@ extern "C"
                 }
                 if (rc == 0)
                 {
-                    if (MobileTransport::NowMillis() - lastRxMs > 20000ULL)
+                    const uint64_t curMs = MobileTransport::NowMillis();
+                    const uint64_t authRxMs = transport->GetLastAuthRxMs();
+                    const uint64_t effectiveRxMs =
+                        (authRxMs > lastRxMs && authRxMs <= curMs) ? authRxMs : lastRxMs;
+                    const uint64_t timeoutMs =
+                        (transport->GetRoute() == static_cast<int32_t>(TransportRoute::CloudRelay))
+                            ? 38000ULL
+                            : 25000ULL;
+                    if (curMs >= effectiveRxMs && curMs - effectiveRxMs > timeoutMs)
                     {
                         PushEventStr(4, "主控端连接超时");
                         break;

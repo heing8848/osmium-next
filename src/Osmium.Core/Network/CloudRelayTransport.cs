@@ -27,7 +27,8 @@ public sealed class CloudRelayTransport : IDisposable
     private const int MaxQueuedAuxPackets = 512;
     private const int MaxIncomingFrameBytes = 131072;
     private const int SocketBufferBytes = 2 * 1024 * 1024;
-    private const int SilenceTimeoutMs = 4000;
+    private const int SilenceTimeoutMs = 10000;
+    private const int SendWriteTimeoutMs = 8000;
 
     private static readonly ConcurrentDictionary<string, (IPAddress[] Addrs, long ExpiresTickMs)> RelayDnsCache =
         new(StringComparer.OrdinalIgnoreCase);
@@ -194,9 +195,12 @@ public sealed class CloudRelayTransport : IDisposable
         signaling.RelayFallbackReceived += OnRoute;
         using var sessionLifetime = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
 
-        void OnSessionEnded(string sessionId, string _, string __)
+        void OnSessionEnded(string sessionId, string _, string reason)
         {
             if (!sessionId.Equals(first.SessionId, StringComparison.OrdinalIgnoreCase)) return;
+            // Transient signaling-only peerOffline does NOT mean the separate community relay
+            // WebSocket is dead; keep streaming and let media/relay health decide.
+            if (string.Equals(reason, SignalingClient.PeerOfflineReason, StringComparison.Ordinal)) return;
             try { sessionLifetime.Cancel(); } catch (ObjectDisposedException) { }
         }
 
@@ -850,7 +854,9 @@ public sealed class CloudRelayTransport : IDisposable
         {
             _sendWindow.Sent(length);
             long start = Environment.TickCount64;
-            await _ws.SendAsync(new ArraySegment<byte>(batchBuf, 0, length), WebSocketMessageType.Binary, true, ct);
+            using var sendCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            sendCts.CancelAfter(SendWriteTimeoutMs);
+            await _ws.SendAsync(new ArraySegment<byte>(batchBuf, 0, length), WebSocketMessageType.Binary, true, sendCts.Token);
             Interlocked.Add(ref _diagTxBytes, length);
             Volatile.Write(ref _diagMaxSendMs,
                 Math.Max(Volatile.Read(ref _diagMaxSendMs), Environment.TickCount64 - start));
@@ -871,7 +877,9 @@ public sealed class CloudRelayTransport : IDisposable
                     {
                         byte[] text = Encoding.UTF8.GetBytes(
                             FormattableString.Invariant($"{{\"type\":\"relay_ack\",\"bytes\":{ack}}}"));
-                        await _ws.SendAsync(new ArraySegment<byte>(text), WebSocketMessageType.Text, true, ct);
+                        using var ackCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        ackCts.CancelAfter(SendWriteTimeoutMs);
+                        await _ws.SendAsync(new ArraySegment<byte>(text), WebSocketMessageType.Text, true, ackCts.Token);
                     }
 
                     int offset = 0;
@@ -983,6 +991,10 @@ public sealed class CloudRelayTransport : IDisposable
         }
         catch (OperationCanceledException)
         {
+            if (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) == 0)
+            {
+                _log.Warn($"CloudRelayTransport send loop timed out after {SendWriteTimeoutMs}ms ({_relayLabel}); requesting replacement.");
+            }
         }
         catch (Exception ex)
         {
@@ -1015,7 +1027,12 @@ public sealed class CloudRelayTransport : IDisposable
                     if (result.MessageType == WebSocketMessageType.Binary && result.Count >= 10)
                     {
                         if (_authenticatedRouteId != null &&
-                            (!_peerReadyTcs.Task.IsCompletedSuccessfully || !_peerReadyTcs.Task.Result)) return;
+                            (!_peerReadyTcs.Task.IsCompletedSuccessfully || !_peerReadyTcs.Task.Result))
+                        {
+                            // Ignore early binary frames arriving before relay_peer_ready instead of
+                            // aborting the receive loop and killing a healthy route switch.
+                            continue;
+                        }
                         if (!CompletePeerReady(bindNative)) return;
                         Interlocked.Increment(ref _diagRxBatches);
                         RecordReceivedBatch(result.Count);
@@ -1093,7 +1110,10 @@ public sealed class CloudRelayTransport : IDisposable
                 if (result.MessageType == WebSocketMessageType.Binary && frameMs.Length >= 10)
                 {
                     if (_authenticatedRouteId != null &&
-                        (!_peerReadyTcs.Task.IsCompletedSuccessfully || !_peerReadyTcs.Task.Result)) return;
+                        (!_peerReadyTcs.Task.IsCompletedSuccessfully || !_peerReadyTcs.Task.Result))
+                    {
+                        continue;
+                    }
                     if (!CompletePeerReady(bindNative)) return;
                     Interlocked.Increment(ref _diagRxBatches);
                     RecordReceivedBatch((int)frameMs.Length);

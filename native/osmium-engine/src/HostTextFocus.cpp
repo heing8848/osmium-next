@@ -249,6 +249,73 @@ namespace osmium
             }
             return true;
         }
+        bool PointNearRect(POINT pt, const RECT& r, LONG padX, LONG padY)
+        {
+            return pt.x >= (r.left - padX) && pt.x <= (r.right + padX) &&
+                   pt.y >= (r.top - padY) && pt.y <= (r.bottom + padY);
+        }
+
+        // Determines whether a user click at physical screen point `clickPt` actually landed
+        // inside an editable input field (rather than clicking an unrelated area while a chat
+        // or IDE app keeps its bottom input caret persistently blinking).
+        bool IsClickInsideEditableTarget(
+            IUIAutomation* uia,
+            bool hasFieldRect,
+            const RECT& fieldRect,
+            bool hasCaretBox,
+            const RECT& caretBox,
+            const RECT& display,
+            POINT clickPt,
+            bool elementChanged,
+            bool caretMoved)
+        {
+            const float dw = static_cast<float>(display.right - display.left);
+            const float dh = static_cast<float>(display.bottom - display.top);
+            if (dw <= 0.0f || dh <= 0.0f) return elementChanged || IsIbeamCursorActive();
+
+            // 1. If the focused UIA element has a bounded field rectangle (not a whole-window canvas),
+            //    its bounding box is authoritative: a click outside it is NEVER tapping that input.
+            if (hasFieldRect && fieldRect.bottom > fieldRect.top && fieldRect.right > fieldRect.left)
+            {
+                const float fieldH = static_cast<float>(fieldRect.bottom - fieldRect.top) / dh;
+                if (fieldH <= 0.45f)
+                {
+                    return PointNearRect(clickPt, fieldRect, 24, 24);
+                }
+            }
+
+            // 2. For whole-window / canvas hosts (Electron, Chromium, WeChat, VS Code, terminals),
+            //    hit-test the exact UIA element under the click point first.
+            if (uia)
+            {
+                IUIAutomationElement* hitEl = nullptr;
+                if (SUCCEEDED(uia->ElementFromPoint(clickPt, &hitEl)) && hitEl)
+                {
+                    const int hitClass = ClassifyUiaEditable(hitEl);
+                    hitEl->Release();
+                    if (hitClass == 0) return false;
+                    if (hitClass == 1) return true;
+                }
+            }
+
+            // 3. When a caret box is known (UIA TextPattern2 or Win32 GUITHREADINFO), verify the
+            //    click fell within the caret's horizontal input band rather than far above/below it.
+            if (hasCaretBox && caretBox.bottom > caretBox.top)
+            {
+                const LONG padY = std::max<LONG>(70, static_cast<LONG>(dh * 0.095f));
+                if (clickPt.y < (caretBox.top - padY) || clickPt.y > (caretBox.bottom + padY))
+                {
+                    return false;
+                }
+                const LONG padX = std::max<LONG>(180, static_cast<LONG>(dw * 0.25f));
+                return caretMoved || elementChanged || IsIbeamCursorActive() ||
+                       PointNearRect(clickPt, caretBox, padX, padY);
+            }
+
+            // 4. Fallback when neither bounded field rect nor caret rect exists:
+            //    only treat as an input tap if focus moved or the cursor is an I-beam.
+            return elementChanged || IsIbeamCursorActive();
+        }
     }
 
     HostTextFocus::~HostTextFocus()
@@ -294,7 +361,7 @@ namespace osmium
         m_DisplayRect = rect;
     }
 
-    void HostTextFocus::NotifyPointerClick()
+    void HostTextFocus::NotifyPointerClick(float normX, float normY)
     {
         {
             std::lock_guard<std::mutex> lock(m_Mutex);
@@ -302,6 +369,8 @@ namespace osmium
             // Schedule 2 quick follow-up probes (+35ms and +110ms) so apps finish moving focus.
             m_PendingClickProbes = 2;
             m_LastClickMs = NowMillis();
+            m_LastClickNormX = normX;
+            m_LastClickNormY = normY;
         }
         m_Cv.notify_all();
     }
@@ -346,18 +415,25 @@ namespace osmium
         uint64_t lastSendMs = 0;
         bool lastIbeamSticky = false;
         uint64_t lastHandledClickMs = 0;
+        bool dismissedByOutsideClick = false;
+        RECT prevCaretBox{};
+        bool hadPrevCaretBox = false;
 
         for (;;)
         {
             RECT display{};
             int clickProbes = 0;
             uint64_t clickMs = 0;
+            float clickNormX = -1.0f;
+            float clickNormY = -1.0f;
             {
                 std::lock_guard<std::mutex> lock(m_Mutex);
                 if (m_Stop) break;
                 display = m_DisplayRect;
                 clickProbes = m_PendingClickProbes;
                 clickMs = m_LastClickMs;
+                clickNormX = m_LastClickNormX;
+                clickNormY = m_LastClickNormY;
                 if (m_PendingClickProbes > 0) --m_PendingClickProbes;
             }
 
@@ -369,6 +445,10 @@ namespace osmium
             RECT box{};
             bool hasBox = false;
             bool fieldBox = false;
+            RECT uiaFieldRect{};
+            bool hasUiaFieldRect = false;
+            RECT rawCaretBox{};
+            bool hasRawCaretBox = false;
             bool elementChanged = false;
 
             IUIAutomationElement* focus = nullptr;
@@ -389,12 +469,22 @@ namespace osmium
                 next.active = (uiaClass == 1);
                 if (next.active)
                 {
-                    hasBox = CaretRect(focus, box);
-                    RECT field{};
-                    if (!hasBox && SUCCEEDED(focus->get_CurrentBoundingRectangle(&field)) &&
-                        field.bottom > field.top)
+                    if (SUCCEEDED(focus->get_CurrentBoundingRectangle(&uiaFieldRect)) &&
+                        uiaFieldRect.bottom > uiaFieldRect.top &&
+                        uiaFieldRect.right > uiaFieldRect.left)
                     {
-                        box = field;
+                        hasUiaFieldRect = true;
+                    }
+                    hasRawCaretBox = CaretRect(focus, rawCaretBox);
+                    if (hasRawCaretBox)
+                    {
+                        box = rawCaretBox;
+                        hasBox = true;
+                        fieldBox = false;
+                    }
+                    else if (hasUiaFieldRect)
+                    {
+                        box = uiaFieldRect;
                         hasBox = true;
                         fieldBox = true;
                     }
@@ -418,6 +508,8 @@ namespace osmium
                     next.active = true;
                     if (hasCaretBox)
                     {
+                        rawCaretBox = caretBox;
+                        hasRawCaretBox = true;
                         box = caretBox;
                         hasBox = true;
                         fieldBox = false;
@@ -457,21 +549,90 @@ namespace osmium
                 lastIbeamSticky = false;
             }
 
-            // On a fresh pointer click, bump serial once even if focus stayed on the exact same
-            // control so the mobile touch client gets an unambiguous fresh tap response
-            // (re-opens keyboard if user re-tapped an already-focused input box, or immediately
-            // dismisses keyboard if the tap landed outside an editable field).
+            const float dw = static_cast<float>(display.right - display.left);
+            const float dh = static_cast<float>(display.bottom - display.top);
+
+            const bool caretMoved = hasRawCaretBox && hadPrevCaretBox &&
+                (std::abs(rawCaretBox.top - prevCaretBox.top) > 4 ||
+                 std::abs(rawCaretBox.left - prevCaretBox.left) > 4);
+            if (hasRawCaretBox)
+            {
+                prevCaretBox = rawCaretBox;
+                hadPrevCaretBox = true;
+            }
+            else if (!next.active)
+            {
+                hadPrevCaretBox = false;
+            }
+
+            // Evaluate click hit-test on a fresh pointer click:
+            // - Clicking INSIDE the editable field clears outside-click suppression and bumps serial
+            //   so touch clients reliably open/re-open IME.
+            // - Clicking OUTSIDE a permanently-blinking input box (e.g. clicking the top toolbar or
+            //   message pane while a bottom chat box stays focused) suppresses `active` immediately
+            //   so mobile keyboards dismiss on tap #1 and NEVER pop back up on subsequent outside taps.
             if (isNewClickEvent && clickProbes <= 1)
             {
                 lastHandledClickMs = clickMs;
-                if (!elementChanged)
+                POINT clickPt{};
+                bool hasClickPt = false;
+                if (clickNormX >= 0.0f && clickNormX <= 1.0f &&
+                    clickNormY >= 0.0f && clickNormY <= 1.0f &&
+                    dw > 0.0f && dh > 0.0f)
                 {
-                    ++serial;
+                    clickPt.x = display.left + static_cast<LONG>(std::lround(clickNormX * dw));
+                    clickPt.y = display.top + static_cast<LONG>(std::lround(clickNormY * dh));
+                    hasClickPt = true;
+                }
+                else if (GetCursorPos(&clickPt))
+                {
+                    hasClickPt = true;
+                }
+
+                if (next.active)
+                {
+                    const bool clickHitInput = !hasClickPt || IsClickInsideEditableTarget(
+                        uia, hasUiaFieldRect, uiaFieldRect, hasRawCaretBox, rawCaretBox,
+                        display, clickPt, elementChanged, caretMoved);
+                    if (clickHitInput)
+                    {
+                        dismissedByOutsideClick = false;
+                        if (!elementChanged)
+                        {
+                            ++serial;
+                        }
+                    }
+                    else
+                    {
+                        dismissedByOutsideClick = true;
+                        next.active = false;
+                        if (!elementChanged)
+                        {
+                            ++serial;
+                        }
+                    }
+                }
+                else
+                {
+                    dismissedByOutsideClick = false;
+                    if (!elementChanged)
+                    {
+                        ++serial;
+                    }
+                }
+            }
+            else
+            {
+                if (elementChanged)
+                {
+                    dismissedByOutsideClick = false;
+                }
+                if (dismissedByOutsideClick)
+                {
+                    next.active = false;
                 }
             }
 
-            const float dw = static_cast<float>(display.right - display.left);
-            const float dh = static_cast<float>(display.bottom - display.top);
             RECT visible{};
             if (next.active && hasBox && dw > 0.0f && dh > 0.0f && IntersectRect(&visible, &box, &display))
             {

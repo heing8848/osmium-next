@@ -127,9 +127,11 @@ namespace osmium::mobile
         bool ResolveIPv4(const char* host, uint16_t port, sockaddr_in& outAddr);
         bool RawSendTo(int sock, const sockaddr_storage& target, socklen_t addrLen, const void* data, size_t len);
         bool RawSendToWithTtl(int sock, const sockaddr_storage& target, socklen_t addrLen, const void* data, size_t len, int ttl);
-        // Path migration: after a silent spell the socket is disassociated so a Wi-Fi <-> cellular
-        // switch picks a new source address, and the peer is re-adopted from its next packet.
+        // Path migration: on fatal routing errors (Wi-Fi <-> 5G / VPN switch) or sustained
+        // silence, rebind a fresh unconnected UDP socket so Android netd routes packets over
+        // the new active interface and the Host seamlessly adopts our new IP:port.
         void OpenPathForMigrationIfSilent(int sock, uint64_t nowMs);
+        bool RebindUdpSocketForMigration(uint64_t nowMs, const char* reason);
         void AdoptPeerAddress(int sock, const sockaddr_storage& from, socklen_t fromLen, bool allowChange);
         bool EncryptFrame(const uint8_t* plain, size_t plainLen, uint8_t* outWire, size_t& outWireLen);
         bool FramePlaintext(const uint8_t* plain, size_t plainLen, uint8_t* outWire, size_t& outWireLen);
@@ -163,6 +165,8 @@ namespace osmium::mobile
         socklen_t m_PeerAddrLen = 0;
         std::mutex m_PeerAddrMutex; // guards m_PeerAddr against migration while unconnected
         std::atomic<uint64_t> m_LastAuthRxMs{0};
+        std::atomic<bool> m_SocketNeedsRebind{false};
+        std::atomic<uint64_t> m_LastSocketRebindMs{0};
 
         uint8_t m_SessionToken[16]{};
         uint8_t m_NoncePrefix[4]{};

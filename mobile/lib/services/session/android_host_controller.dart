@@ -78,8 +78,9 @@ class AndroidHostController extends ChangeNotifier {
   void _onSignalingSessionEnd((String, String) evt) {
     final (sid, reason) = evt;
     if (!_isActive || sid != _activeSessionId) return;
-    if (reason == SignalingClient.peerOfflineReason && _relayWs == null) {
-      // Direct P2P can survive temporary signaling drops.
+    if (reason == SignalingClient.peerOfflineReason) {
+      // Both direct P2P and Cloud Relay run on independent sockets with native keepalive
+      // watchdogs and explicit Disconnect packets; survive transient signaling drops.
       return;
     }
     unawaited(stopActiveSession(notifyPeer: false, statusMessage: '远端已断开连接'));
@@ -773,7 +774,7 @@ class AndroidHostController extends ChangeNotifier {
         if (!mediaAllowed || stale() || !identical(_relayWs, ws) || _transport != transport) {
           return;
         }
-        _flushRelayOutgoing(ws, transport);
+        _flushRelayOutgoing(ws, transport, onSendError: ended);
       });
 
       final ready = await peerReady.future.timeout(
@@ -801,7 +802,7 @@ class AndroidHostController extends ChangeNotifier {
               return;
             }
             if (mediaAllowed &&
-                ackClock.elapsedMilliseconds - lastRxMs >= 4000) {
+                ackClock.elapsedMilliseconds - lastRxMs >= 10000) {
               timer.cancel();
               unawaited(ws.close());
               ended();
@@ -821,7 +822,11 @@ class AndroidHostController extends ChangeNotifier {
     }
   }
 
-  void _flushRelayOutgoing(WebSocket ws, Pointer<Void> transport) {
+  void _flushRelayOutgoing(
+    WebSocket ws,
+    Pointer<Void> transport, {
+    void Function()? onSendError,
+  }) {
     if (ws.readyState != WebSocket.open) return;
     final batch = BytesBuilder(copy: false);
     var count = 0;
@@ -837,7 +842,9 @@ class AndroidHostController extends ChangeNotifier {
     if (batch.length > 0) {
       try {
         ws.add(batch.takeBytes());
-      } catch (_) {}
+      } catch (_) {
+        onSendError?.call();
+      }
     }
   }
 

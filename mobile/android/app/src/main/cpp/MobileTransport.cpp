@@ -1253,14 +1253,14 @@ namespace osmium::mobile
         else
             setsockopt(bestSock, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
 
-        if (::connect(bestSock, reinterpret_cast<const sockaddr*>(&m_PeerAddr), m_PeerAddrLen) == 0)
-        {
-            m_UdpConnected.store(true, std::memory_order_release);
-        }
-        else
-        {
-            m_UdpConnected.store(false, std::memory_order_release);
-        }
+        // Never call ::connect() on Android/Linux UDP sockets: a connected UDP socket caches
+        // the initial interface route (failing permanently with ENETUNREACH/EPERM on Wi-Fi<->5G
+        // or VPN transitions), turns transient ICMP unreachable into sticky ECONNREFUSED, and
+        // drops packets if the peer's NAT port shifts. Unconnected sendto/recvfrom lets both
+        // sides migrate paths transparently on the very first AEAD-verified packet.
+        m_UdpConnected.store(false, std::memory_order_release);
+        m_SocketNeedsRebind.store(false, std::memory_order_release);
+        m_LastSocketRebindMs.store(NowMillis(), std::memory_order_relaxed);
         m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
 
         if (m_KcpEnabled.load(std::memory_order_acquire))
@@ -1574,14 +1574,21 @@ namespace osmium::mobile
         else
         {
             const uint64_t diff = m_MaxRecvSeq - seq;
-            // Tolerate deep reordering up to 16384 packets across video + multi-lane file transfer.
-            if (diff >= 16384) return false;
-            if (diff < kWindowBits)
+            // In Cloud Relay mode, Windows assigns wire sequences before enqueueing into 4
+            // priority queues (ctrl/audio/video/aux), so older aux/video frames can legitimately
+            // arrive behind newer ctrl packets; match Windows OsmiumTransport by bypassing
+            // replay-window drop over TLS-authenticated WebSocket relay.
+            if (!m_RelayMode.load(std::memory_order_relaxed))
             {
-                const uint32_t w = static_cast<uint32_t>(diff / 64ULL);
-                const uint64_t bit = 1ULL << (diff % 64ULL);
-                if ((m_RecvWindow[w] & bit) != 0ULL) return false;
-                m_RecvWindow[w] |= bit;
+                // Tolerate deep reordering up to 16384 packets across video + multi-lane file transfer.
+                if (diff >= 16384) return false;
+                if (diff < kWindowBits)
+                {
+                    const uint32_t w = static_cast<uint32_t>(diff / 64ULL);
+                    const uint64_t bit = 1ULL << (diff % 64ULL);
+                    if ((m_RecvWindow[w] & bit) != 0ULL) return false;
+                    m_RecvWindow[w] |= bit;
+                }
             }
         }
         m_RecvPacketCount.fetch_add(1, std::memory_order_relaxed);
@@ -2111,17 +2118,137 @@ namespace osmium::mobile
             peer = m_PeerAddr;
             peerLen = m_PeerAddrLen;
         }
-        return RawSendTo(activeSock, peer, peerLen, wirePtr, wireLen);
+        ssize_t sent = ::sendto(activeSock, wirePtr, wireLen, 0,
+                                reinterpret_cast<const sockaddr*>(&peer), peerLen);
+        for (int retry = 0; retry < 4 && sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK); ++retry)
+        {
+            sched_yield();
+            sent = ::sendto(activeSock, wirePtr, wireLen, 0,
+                            reinterpret_cast<const sockaddr*>(&peer), peerLen);
+        }
+        if (sent < 0)
+        {
+            const int err = errno;
+            if (err == ENETUNREACH || err == EHOSTUNREACH || err == ENETDOWN ||
+                err == EADDRNOTAVAIL || err == EPERM || err == EINVAL || err == ECONNREFUSED)
+            {
+                m_SocketNeedsRebind.store(true, std::memory_order_release);
+            }
+            return false;
+        }
+        return sent == static_cast<ssize_t>(wireLen);
     }
 
-    void MobileTransport::OpenPathForMigrationIfSilent(int /*sock*/, uint64_t /*nowMs*/)
+    bool MobileTransport::RebindUdpSocketForMigration(uint64_t nowMs, const char* reason)
     {
-        // Linux/Android AF_UNSPEC on a port-0 bound UDP socket zeroes inet_sport and
-        // reassigns a new ephemeral port, destroying the active NAT pinhole mid-transfer!
-        // Keep the bound UDP port intact so transient WAN/Wi-Fi stalls recover cleanly.
+        if (m_Closed.load(std::memory_order_acquire) || m_RelayMode.load(std::memory_order_acquire))
+        {
+            return false;
+        }
+        const uint64_t lastRebind = m_LastSocketRebindMs.load(std::memory_order_relaxed);
+        if (lastRebind > 0 && nowMs >= lastRebind && (nowMs - lastRebind) < 4000ULL)
+        {
+            return false;
+        }
+
+        int family = AF_INET;
+        {
+            std::lock_guard<std::mutex> pl(m_PeerAddrMutex);
+            family = (m_PeerAddr.ss_family == AF_INET6) ? AF_INET6 : AF_INET;
+        }
+
+        int newSock = ::socket(family, SOCK_DGRAM, IPPROTO_UDP);
+        if (newSock < 0) return false;
+
+        if (family == AF_INET6)
+        {
+            int v6Only = 1;
+            setsockopt(newSock, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, sizeof(v6Only));
+        }
+        ConfigureUdpBuffers(newSock);
+
+        sockaddr_storage bindAddr{};
+        socklen_t bindLen = 0;
+        if (family == AF_INET6)
+        {
+            auto* b6 = reinterpret_cast<sockaddr_in6*>(&bindAddr);
+            b6->sin6_family = AF_INET6;
+            b6->sin6_addr = in6addr_any;
+            b6->sin6_port = 0;
+            bindLen = sizeof(sockaddr_in6);
+        }
+        else
+        {
+            auto* b4 = reinterpret_cast<sockaddr_in*>(&bindAddr);
+            b4->sin_family = AF_INET;
+            b4->sin_addr.s_addr = INADDR_ANY;
+            b4->sin_port = 0;
+            bindLen = sizeof(sockaddr_in);
+        }
+        if (::bind(newSock, reinterpret_cast<const sockaddr*>(&bindAddr), bindLen) != 0)
+        {
+            ::close(newSock);
+            return false;
+        }
+
+        int flags = fcntl(newSock, F_GETFL, 0);
+        if (flags >= 0) fcntl(newSock, F_SETFL, flags | O_NONBLOCK);
+        int tos = 0;
+        if (family == AF_INET6)
+            setsockopt(newSock, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof(tos));
+        else
+            setsockopt(newSock, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+
+        int oldSock = -1;
+        {
+            std::lock_guard<std::mutex> sl(m_SendMutex);
+            if (m_Closed.load(std::memory_order_acquire) || m_RelayMode.load(std::memory_order_acquire))
+            {
+                ::close(newSock);
+                return false;
+            }
+            oldSock = m_ActiveSock.exchange(newSock, std::memory_order_acq_rel);
+            if (family == AF_INET6)
+            {
+                m_Sock6 = newSock;
+            }
+            else
+            {
+                m_Sock4 = newSock;
+            }
+            m_UdpConnected.store(false, std::memory_order_release);
+            m_SocketNeedsRebind.store(false, std::memory_order_release);
+            m_LastSocketRebindMs.store(nowMs, std::memory_order_relaxed);
+        }
+        if (oldSock >= 0 && oldSock != newSock)
+        {
+            ::close(oldSock);
+        }
+        LOGW("Rebound UDP socket for path migration (reason=%s, family=%d, route=%d)",
+             reason ? reason : "unknown", family, m_Route.load(std::memory_order_relaxed));
+        return true;
     }
 
-    void MobileTransport::AdoptPeerAddress(int sock, const sockaddr_storage& from, socklen_t fromLen, bool allowChange)
+    void MobileTransport::OpenPathForMigrationIfSilent(int /*sock*/, uint64_t nowMs)
+    {
+        if (m_Closed.load(std::memory_order_acquire) || m_RelayMode.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        if (m_SocketNeedsRebind.load(std::memory_order_acquire))
+        {
+            RebindUdpSocketForMigration(nowMs, "send-route-error");
+            return;
+        }
+        constexpr uint64_t kMigrationSilenceMs = 4500ULL;
+        const uint64_t lastRx = m_LastAuthRxMs.load(std::memory_order_relaxed);
+        if (lastRx > 0 && nowMs >= lastRx && (nowMs - lastRx) >= kMigrationSilenceMs)
+        {
+            RebindUdpSocketForMigration(nowMs, "udp-silence");
+        }
+    }
+
+    void MobileTransport::AdoptPeerAddress(int /*sock*/, const sockaddr_storage& from, socklen_t fromLen, bool allowChange)
     {
         if (fromLen == 0) return;
         bool changed = false;
@@ -2139,10 +2266,6 @@ namespace osmium::mobile
                 m_PeerAddr = from;
                 m_PeerAddrLen = fromLen;
             }
-        }
-        if (::connect(sock, reinterpret_cast<const sockaddr*>(&from), fromLen) == 0)
-        {
-            m_UdpConnected.store(true, std::memory_order_release);
         }
         if (changed)
         {
@@ -2189,12 +2312,19 @@ namespace osmium::mobile
             bool ok = m_EncryptionEnabled.load(std::memory_order_acquire)
                           ? DecryptFrame(wire.data(), wire.size(), outPlain)
                           : UnframePlaintext(wire.data(), wire.size(), outPlain);
-            return ok ? 1 : 0;
+            if (ok)
+            {
+                m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
+                return 1;
+            }
+            return 0;
         }
 
-        const int activeSock = m_ActiveSock.load(std::memory_order_acquire);
+        int activeSock = m_ActiveSock.load(std::memory_order_acquire);
         if (activeSock < 0) return -1;
         OpenPathForMigrationIfSilent(activeSock, NowMillis());
+        activeSock = m_ActiveSock.load(std::memory_order_acquire);
+        if (activeSock < 0) return -1;
         const bool udpConn = m_UdpConnected.load(std::memory_order_acquire);
         const bool nonBlocking = (timeoutMs <= 0);
         uint64_t deadline = 0;
@@ -2298,9 +2428,17 @@ namespace osmium::mobile
                           : UnframePlaintext(wireBuf, static_cast<size_t>(n), outPlain);
             if (!ok) continue;
             m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
-            if (!udpConn && !m_UdpConnected.load(std::memory_order_acquire))
+            if (!udpConn && fromLen > 0)
             {
-                AdoptPeerAddress(activeSock, from, fromLen, m_EncryptionEnabled.load(std::memory_order_acquire));
+                bool peerChanged = false;
+                {
+                    std::lock_guard<std::mutex> pl(m_PeerAddrMutex);
+                    peerChanged = !IsSameAddr(from, m_PeerAddr);
+                }
+                if (peerChanged)
+                {
+                    AdoptPeerAddress(activeSock, from, fromLen, m_EncryptionEnabled.load(std::memory_order_acquire));
+                }
             }
 
             if (outPlain.size() > sizeof(proto::AppPacketHeader) &&

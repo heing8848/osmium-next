@@ -1982,7 +1982,7 @@ class SignalingClient {
       _awaitingPong = true;
       _lastPingSentAt = sentAt;
     }
-    _probeTimer = Timer(const Duration(milliseconds: 3500), () {
+    _probeTimer = Timer(const Duration(milliseconds: 7000), () {
       if (!_running || !identical(_ws, ws) || probeEpoch != _socketEpoch) return;
       if (_lastServerActivityAt.isBefore(sentAt)) {
         _forceReconnectSocket(ws);
@@ -2163,6 +2163,7 @@ class SignalingClient {
         } catch (_) {}
         return;
       }
+      ws.pingInterval = const Duration(seconds: 12);
       _ws = ws;
       _connecting = false;
       _reconnectAttempt = 0;
@@ -2619,12 +2620,17 @@ class SignalingClient {
 
       case 'session_end':
         final endedSid = (root['sessionId'] ?? '').toString().toUpperCase();
-        _relayQueues.remove('$endedSid:video');
-        _relayQueues.remove('$endedSid:audio');
-        _releaseRelayChannel(endedSid);
+        final isPeerOffline = root['peerOffline'] == true;
+        // Keep relay allocation metadata on transient signaling-only peerOffline blips
+        // so live Cloud Relay sessions and route failovers remain intact.
+        if (!isPeerOffline) {
+          _relayQueues.remove('$endedSid:video');
+          _relayQueues.remove('$endedSid:audio');
+          _releaseRelayChannel(endedSid);
+        }
         _sessionEndedCtrl.add((
           (root['sessionId'] ?? '').toString(),
-          root['peerOffline'] == true
+          isPeerOffline
               ? peerOfflineReason
               : (root['reason'] ?? '会话已结束').toString(),
         ));

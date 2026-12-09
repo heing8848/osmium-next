@@ -28,6 +28,7 @@ class CommunityRelayConnection {
   bool _queueDeadlineExtended = false;
   bool _wasConnected = false;
   bool _recovering = false;
+  RelayFallbackEvent? _lastRoute;
   int _generation = 0;
   bool _closed = false;
 
@@ -93,10 +94,15 @@ class CommunityRelayConnection {
     if (_closed) return;
     if (route.unavailable) {
       if (_recovering) return;
+      if (_wasConnected && _lastRoute != null) {
+        _startRecovery(_lastRoute!);
+        return;
+      }
       close();
       return;
     }
     if (route.routeId.isEmpty || !_seen.add(route.routeId)) return;
+    _lastRoute = route;
     _stopRecovery();
     final generation = ++_generation;
     closeSocket();
@@ -151,7 +157,11 @@ Future<WebSocket> openRelaySocket(Future<WebSocket> opening) async {
   try {
     return await opening
         .then((socket) {
-          if (expired) unawaited(socket.close());
+          if (expired) {
+            unawaited(socket.close());
+          } else {
+            socket.pingInterval = const Duration(seconds: 12);
+          }
           return socket;
         })
         .timeout(const Duration(seconds: 8));

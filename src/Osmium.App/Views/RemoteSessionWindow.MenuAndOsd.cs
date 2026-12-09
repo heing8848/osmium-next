@@ -503,12 +503,15 @@ public sealed partial class RemoteSessionWindow : Window
     private bool _linkInterrupted;
 
     // The transport keeps the session alive through short outages (path migration re-adopts a
-    // changed address), so show what is happening instead of a silently frozen picture.
+    // changed address, and Cloud Relay v2 has up to 30s route recovery), so show what is happening
+    // instead of prematurely disconnecting or freezing forever.
     private void UpdateLinkInterruptionNotice(int silentMs)
     {
-        // The host gives up after 15 s of silence; past that a session_end may never reach us
-        // (we are the side that is offline), so stop waiting instead of freezing forever.
-        if (silentMs >= 20000)
+        int activeRoute = _latestStats.TransportRoute > 0
+            ? _latestStats.TransportRoute
+            : _launchArgs.TransportRoute;
+        int timeoutMs = activeRoute == 4 ? 42000 : 30000;
+        if (silentMs >= timeoutMs)
         {
             HandleRemoteSessionEnded(LocalizationService.GetString("Session_LinkLostReason"));
             return;

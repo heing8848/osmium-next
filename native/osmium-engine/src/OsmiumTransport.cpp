@@ -1852,7 +1852,10 @@ namespace osmium
         configureActiveOrStandbySock(m_Sock6, true);
         configureActiveOrStandbySock(m_SockTs, false);
 
-        if (m_ProbePaths.size() <= 1)
+        // Keep non-Tailscale direct UDP sockets unconnected so recvfrom/sendto immediately
+        // accepts peer NAT port rebinds and Wi-Fi<->5G path migrations with 0ms wait. Only pin
+        // a single-path Tailscale TUN socket where virtual 100.64/10 addresses stay constant.
+        if (m_ProbePaths.size() <= 1 && bestTier == 0)
         {
             if (connect(bestSock, reinterpret_cast<const sockaddr*>(&m_PeerDirectAddr), m_PeerDirectAddrLen) == 0)
             {
@@ -1865,8 +1868,6 @@ namespace osmium
         }
         else
         {
-            // Keep multi-path UDP sockets unconnected so recvfrom/sendto can seamlessly probe all
-            // alternate tunnels and atomically hot-switch routes mid-session with zero packet loss.
             m_UdpConnected.store(false, std::memory_order_release);
         }
         m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
@@ -3139,9 +3140,8 @@ namespace osmium
         // Tailscale virtual TUN addresses (100.64.0.0/10) stay constant across physical Wi-Fi/5G
         // transitions; unbinding the connected UDP socket breaks TUN source pinning and churns ports.
         if (m_Route.load(std::memory_order_relaxed) == static_cast<int32_t>(TransportRoute::Tailscale)) return;
-        constexpr uint64_t kMigrationSilenceMs = 8000;
-        if (!m_EncryptionEnabled.load(std::memory_order_acquire) ||
-            !m_UdpConnected.load(std::memory_order_acquire)) return;
+        constexpr uint64_t kMigrationSilenceMs = 3000;
+        if (!m_UdpConnected.load(std::memory_order_acquire)) return;
         const uint64_t lastMs = m_LastAuthRxMs.load(std::memory_order_relaxed);
         if (lastMs == 0 || nowMs < lastMs || nowMs - lastMs < kMigrationSilenceMs) return;
 
@@ -3637,6 +3637,7 @@ namespace osmium
                 recyclePkt(pkt);
                 if (decoded)
                 {
+                    m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
                     return static_cast<int>(outPlaintext.size());
                 }
             }

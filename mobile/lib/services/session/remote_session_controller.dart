@@ -358,6 +358,10 @@ class RemoteSessionController extends ChangeNotifier {
   bool _sessionEstablished = false;
   bool _reliableAuxTransport = false;
   int _relayAttempts = 0;
+  String _lastLtoken = '';
+  int _autoReconnectAttempts = 0;
+  Timer? _autoReconnectTimer;
+  static const int _maxAutoReconnectAttempts = 3;
 
   // Every connect() run gets a generation. Stale runs may finish their awaits
   // but must never mutate session state or tear down a newer session.
@@ -534,7 +538,14 @@ class RemoteSessionController extends ChangeNotifier {
     required String ltoken,
     required bool captchaRetried,
     bool authRetried = false,
+    bool preserveAutoReconnectCount = false,
   }) async {
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
+    if (!preserveAutoReconnectCount) {
+      _autoReconnectAttempts = 0;
+    }
+    _lastLtoken = ltoken;
     if (_phase != SessionPhase.idle ||
         _transportHandle != null ||
         _audioTransportHandle != null ||
@@ -1116,7 +1127,9 @@ class RemoteSessionController extends ChangeNotifier {
 
       // Launch independent audio channel punching / /relay-audio fallback IN PARALLEL
       // with video punching so audio adds zero latency and never affects video.
-      final audioPtr = _audioTransportHandle;
+      // Skip independent audio setup for file-transfer-only sessions so Host's audio
+      // relay does not sit silent and churn recovery routes every few seconds.
+      final audioPtr = req.fileTransferOnly ? null : _audioTransportHandle;
       if (audioPtr != null) {
         final audioAesKey = engine.deriveAudioKey(material.aesKey32);
         if (audioAesKey != null) {
@@ -1768,7 +1781,7 @@ class RemoteSessionController extends ChangeNotifier {
       _relayPumpTimer?.cancel();
       _relayPumpTimer = Timer.periodic(const Duration(milliseconds: 2), (_) {
         if (!mediaAllowed || aborted() || !identical(_relayWs, ws)) return;
-        _flushRelayOutgoing(ws, transport);
+        _flushRelayOutgoing(ws, transport, onSendError: ended);
       });
 
       final ready = await peerReady.future.timeout(
@@ -1797,7 +1810,7 @@ class RemoteSessionController extends ChangeNotifier {
               return;
             }
             if (mediaAllowed &&
-                ackClock.elapsedMilliseconds - lastRxMs >= 4000) {
+                ackClock.elapsedMilliseconds - lastRxMs >= 10000) {
               timer.cancel();
               unawaited(ws.close());
               ended();
@@ -1817,7 +1830,11 @@ class RemoteSessionController extends ChangeNotifier {
     }
   }
 
-  void _flushRelayOutgoing(WebSocket ws, Pointer<Void> transport) {
+  void _flushRelayOutgoing(
+    WebSocket ws,
+    Pointer<Void> transport, {
+    void Function()? onSendError,
+  }) {
     if (ws.readyState != WebSocket.open) return;
 
     final batch = BytesBuilder(copy: false);
@@ -1834,7 +1851,9 @@ class RemoteSessionController extends ChangeNotifier {
     if (batch.length > 0) {
       try {
         ws.add(batch.takeBytes());
-      } catch (_) {}
+      } catch (_) {
+        onSendError?.call();
+      }
     }
   }
 
@@ -2078,7 +2097,7 @@ class RemoteSessionController extends ChangeNotifier {
         _,
       ) {
         if (!mediaAllowed || aborted() || !identical(_audioRelayWs, ws)) return;
-        _flushRelayOutgoing(ws, audioTransport);
+        _flushRelayOutgoing(ws, audioTransport, onSendError: ended);
       });
 
       final ready = await peerReady.future.timeout(
@@ -2196,9 +2215,10 @@ class RemoteSessionController extends ChangeNotifier {
     _sessionEndSub?.cancel();
     _sessionEndSub = signaling.sessionEndedStream.listen((evt) {
       if (evt.$1 == _sessionId && _phase == SessionPhase.streaming) {
-        // Only the host's signaling dropped: a direct UDP session keeps streaming,
-        // and the native transport times out on its own if the host is gone.
-        if (evt.$2 == SignalingClient.peerOfflineReason && _relayWs == null) {
+        // Only the host's signaling socket dropped: BOTH direct UDP and Cloud Relay
+        // media sockets keep streaming independently, and explicit Disconnect packets
+        // or native keepalive watchdogs end the session if the host is truly gone.
+        if (evt.$2 == SignalingClient.peerOfflineReason) {
           return;
         }
         _handleRemoteEnded(evt.$2);
@@ -2230,6 +2250,7 @@ class RemoteSessionController extends ChangeNotifier {
           case 1: // FirstFrameRendered
             if (!_hasReceivedFirstFrame) {
               _hasReceivedFirstFrame = true;
+              _autoReconnectAttempts = 0;
               _diagnostics = _diagnostics.copyWith(
                 stage: MobileConnectionStage.connected,
               );
@@ -2396,6 +2417,7 @@ class RemoteSessionController extends ChangeNotifier {
       final next = engine.getStats(_sessionHandle);
       if (next.firstFrameRendered && !_hasReceivedFirstFrame) {
         _hasReceivedFirstFrame = true;
+        _autoReconnectAttempts = 0;
         _diagnostics = _diagnostics.copyWith(
           stage: MobileConnectionStage.connected,
         );
@@ -2506,10 +2528,77 @@ class RemoteSessionController extends ChangeNotifier {
     }
   }
 
+  @visibleForTesting
+  static bool isTransientMidSessionDisconnectReason(String reason) {
+    final lower = reason.trim().toLowerCase();
+    if (lower.isEmpty) return false;
+    // Never auto-reconnect after an explicit user disconnect, host stop, takeover, or auth failure.
+    if (lower.contains('host stopped') ||
+        lower.contains('host user exited') ||
+        lower.contains('host disconnected') ||
+        lower.contains('peer ended') ||
+        lower.contains('用户主动') ||
+        lower.contains('主机已断开') ||
+        lower.contains('接管') ||
+        lower.contains('访问码') ||
+        lower.contains('invalid') ||
+        lower.contains('rejected')) {
+      return false;
+    }
+    return lower.contains('timed out') ||
+        lower.contains('timeout') ||
+        lower.contains('transport closed') ||
+        lower.contains('连接已断开') ||
+        lower.contains('连接超时') ||
+        lower.contains('link lost');
+  }
+
   void _handleRemoteEnded(String reason) {
     // The peer already ended the session; never answer with another end.
     _signalingEndSent = true;
+    final req = _request;
+    final canAutoReconnect = !_disposed &&
+        !_cancelling &&
+        _hasReceivedFirstFrame &&
+        req != null &&
+        _autoReconnectAttempts < _maxAutoReconnectAttempts &&
+        isTransientMidSessionDisconnectReason(reason);
     _cleanupNative(notifySignaling: false);
+    if (canAutoReconnect) {
+      final attempt = ++_autoReconnectAttempts;
+      final epoch = _connectEpoch;
+      _phase = SessionPhase.connectingRelay;
+      _statusText = '网络波动，正在自动重连 ($attempt/$_maxAutoReconnectAttempts)...';
+      _errorMessage = null;
+      notifyListeners();
+      _autoReconnectTimer?.cancel();
+      _autoReconnectTimer = Timer(
+        Duration(milliseconds: 900 * attempt),
+        () async {
+          if (_disposed || _cancelling || epoch != _connectEpoch) return;
+          var nextLtoken = _lastLtoken;
+          if (refreshAuthToken != null) {
+            try {
+              final refreshed = await refreshAuthToken!();
+              if (refreshed != null && refreshed.isNotEmpty) {
+                nextLtoken = refreshed;
+              }
+            } catch (_) {}
+          }
+          if (_disposed || _cancelling || epoch != _connectEpoch) return;
+          unawaited(
+            _connect(
+              req,
+              ltoken: nextLtoken,
+              captchaRetried: false,
+              authRetried: false,
+              preserveAutoReconnectCount: true,
+            ),
+          );
+        },
+      );
+      return;
+    }
     _phase = SessionPhase.ended;
     _statusText = reason;
     _errorMessage = reason;
@@ -3465,6 +3554,11 @@ class RemoteSessionController extends ChangeNotifier {
     bool resetState = true,
   }) async {
     _cancelling = true;
+    _autoReconnectTimer?.cancel();
+    _autoReconnectTimer = null;
+    if (resetState) {
+      _autoReconnectAttempts = 0;
+    }
     await _cleanupNative(notifySignaling: notifySignaling);
     if (resetState && !_disposed) {
       _phase = SessionPhase.idle;
