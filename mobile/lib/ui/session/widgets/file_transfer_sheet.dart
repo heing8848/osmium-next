@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../../core/layout/device_form_factor.dart';
 import '../../../core/models/device_identity.dart';
 import '../../../core/theme/osmium_motion.dart';
 import '../../../core/theme/osmium_theme.dart';
@@ -293,9 +294,10 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final pad = MediaQuery.paddingOf(context);
+    final ui = DeviceLayoutResolver.of(context).ui;
     final isLandscape = size.width > size.height;
     final panelWidth = math.min(
-      360.0,
+      ui.fileDrawerWidth,
       math.max(260.0, size.width - widget.railInset - 36),
     );
     final portraitMaxHeight = math.min(
@@ -1063,16 +1065,18 @@ class _ActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ui = DeviceLayoutResolver.of(context).ui;
+    final large = ui.isLargeUi;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        height: 40,
+        height: ui.drawerControlHeight,
         decoration: BoxDecoration(
           color: primary
               ? OsmiumColors.accentOnGlass.withValues(alpha: 0.22)
               : Colors.white.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(large ? 12 : 10),
           border: Border.all(
             color: primary
                 ? OsmiumColors.accentOnGlass.withValues(alpha: 0.5)
@@ -1085,7 +1089,7 @@ class _ActionButton extends StatelessWidget {
           children: [
             Icon(
               icon,
-              size: 16,
+              size: large ? 19 : 16,
               color: primary
                   ? OsmiumColors.accentOnGlass
                   : Colors.white.withValues(alpha: 0.85),
@@ -1095,7 +1099,7 @@ class _ActionButton extends StatelessWidget {
               label,
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
-                fontSize: 12.5,
+                fontSize: large ? 14 : 12.5,
                 fontWeight: FontWeight.w600,
                 color: primary ? OsmiumColors.accentOnGlass : Colors.white,
               ),
@@ -1120,21 +1124,22 @@ class _MiniIconBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ui = DeviceLayoutResolver.of(context).ui;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        width: 26,
-        height: 26,
+        width: ui.miniActionBtnSize,
+        height: ui.miniActionBtnSize,
         decoration: BoxDecoration(
           color: danger
               ? OsmiumColors.dangerBgDark.withValues(alpha: 0.5)
               : Colors.white.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(7),
+          borderRadius: BorderRadius.circular(ui.isLargeUi ? 9 : 7),
         ),
         child: Icon(
           icon,
-          size: 15,
+          size: ui.isLargeUi ? 19 : 15,
           color: danger ? OsmiumColors.dangerFgDark : Colors.white,
         ),
       ),

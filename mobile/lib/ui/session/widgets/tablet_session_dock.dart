@@ -24,11 +24,13 @@ class TabletSessionDock extends StatefulWidget {
     required this.splitDockExpanded,
     required this.onToggleControlMode,
     required this.onToggleKeyboard,
+    this.onSwitchPreferredKeyboard,
     required this.onToggleSplitDock,
     required this.onOpenFiles,
     required this.onToggleMic,
     required this.onTogglePrivacyScreen,
     required this.onOpenControlPanel,
+    this.onOccupiedHeightChanged,
   });
 
   final RemoteSessionController controller;
@@ -39,11 +41,13 @@ class TabletSessionDock extends StatefulWidget {
   final bool splitDockExpanded;
   final VoidCallback onToggleControlMode;
   final VoidCallback onToggleKeyboard;
+  final VoidCallback? onSwitchPreferredKeyboard;
   final VoidCallback onToggleSplitDock;
   final VoidCallback onOpenFiles;
   final VoidCallback onToggleMic;
   final VoidCallback onTogglePrivacyScreen;
   final VoidCallback onOpenControlPanel;
+  final ValueChanged<double>? onOccupiedHeightChanged;
 
   @override
   State<TabletSessionDock> createState() => _TabletSessionDockState();
@@ -56,6 +60,36 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
   bool _alt = false;
   bool _shift = false;
   bool _win = false;
+  double _lastReportedHeight = -1;
+
+  double _computeOccupiedHeight() {
+    final ui = widget.layout.ui;
+    if (_collapsed) return 44;
+    return 8 + ui.tabletDockHeight + (_showFnKeys ? (8 + ui.tabletDockFnHeight) : 0);
+  }
+
+  void _notifyOccupiedHeight() {
+    final cb = widget.onOccupiedHeightChanged;
+    if (cb == null) return;
+    final h = _computeOccupiedHeight();
+    if (h == _lastReportedHeight) return;
+    _lastReportedHeight = h;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) cb(h);
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _notifyOccupiedHeight();
+  }
+
+  @override
+  void didUpdateWidget(covariant TabletSessionDock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _notifyOccupiedHeight();
+  }
 
   @override
   void dispose() {
@@ -124,7 +158,10 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
   @override
   Widget build(BuildContext context) {
     final pad = MediaQuery.of(context).padding;
+    final ui = widget.layout.ui;
     final topY = pad.top + 8;
+    final isPcDefault =
+        widget.settings.preferredKeyboardType == PreferredKeyboardType.pcVirtual;
 
     if (_collapsed) {
       return Positioned(
@@ -137,27 +174,28 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
             onTap: () {
               _haptic();
               setState(() => _collapsed = false);
+              _notifyOccupiedHeight();
             },
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               decoration: BoxDecoration(
-                color: const Color(0xCC121620),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+                color: const Color(0xD9121620),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Icon(
                     Icons.tablet_mac_rounded,
-                    size: 13,
+                    size: 17,
                     color: Color(0xFF8AB4FF),
                   ),
-                  const SizedBox(width: 5),
+                  const SizedBox(width: 6),
                   Text(
                     widget.layout.isAppleTablet ? 'iPad 快捷栏' : '大屏快捷栏',
                     style: const TextStyle(
-                      fontSize: 11,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w600,
                       color: Colors.white,
                     ),
@@ -165,7 +203,7 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
                   const SizedBox(width: 4),
                   const Icon(
                     Icons.keyboard_arrow_down_rounded,
-                    size: 15,
+                    size: 19,
                     color: Colors.white70,
                   ),
                 ],
@@ -178,61 +216,65 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
 
     return Positioned(
       top: topY,
-      left: pad.left + 12,
-      right: pad.right + 12,
+      left: pad.left + 14,
+      right: pad.right + 14,
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1080),
+          constraints: const BoxConstraints(maxWidth: 1220),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
                 key: const ValueKey<String>('tabletSessionDockBar'),
-                height: 40,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
+                height: ui.tabletDockHeight,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
                 decoration: BoxDecoration(
-                  color: const Color(0xD9121620),
-                  borderRadius: BorderRadius.circular(14),
+                  color: const Color(0xE0121620),
+                  borderRadius: BorderRadius.circular(16),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.14),
+                    color: Colors.white.withValues(alpha: 0.16),
                   ),
                   boxShadow: const [
                     BoxShadow(
                       color: Color(0x55000000),
-                      blurRadius: 14,
+                      blurRadius: 16,
                       offset: Offset(0, 4),
                     ),
                   ],
                 ),
                 child: Row(
                   children: [
-                    _buildBadge(),
-                    const SizedBox(width: 8),
+                    _buildBadge(ui),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
                         child: Row(
                           children: [
-                            _shortcutBtn('Esc', () => _tapKey(WinKeys.esc)),
-                            _shortcutBtn('Tab', () => _tapKey(WinKeys.tab)),
+                            _shortcutBtn('Esc', () => _tapKey(WinKeys.esc), ui),
+                            _shortcutBtn('Tab', () => _tapKey(WinKeys.tab), ui),
                             _shortcutBtn(
                               'Ctrl',
                               () => _toggleMod('ctrl'),
+                              ui,
                               active: _ctrl,
                             ),
                             _shortcutBtn(
                               'Alt',
                               () => _toggleMod('alt'),
+                              ui,
                               active: _alt,
                             ),
                             _shortcutBtn(
                               'Win',
                               () => _toggleMod('win'),
+                              ui,
                               active: _win,
                             ),
                             _shortcutBtn(
                               'Shift',
                               () => _toggleMod('shift'),
+                              ui,
                               active: _shift,
                             ),
                             _shortcutBtn(
@@ -240,15 +282,30 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
                               () {
                                 _haptic();
                                 setState(() => _showFnKeys = !_showFnKeys);
+                                _notifyOccupiedHeight();
                               },
+                              ui,
                               active: _showFnKeys,
                             ),
-                            _shortcutBtn('←', () => _tapKey(WinKeys.arrowLeft)),
-                            _shortcutBtn('↑', () => _tapKey(WinKeys.arrowUp)),
-                            _shortcutBtn('↓', () => _tapKey(WinKeys.arrowDown)),
+                            _shortcutBtn(
+                              '←',
+                              () => _tapKey(WinKeys.arrowLeft),
+                              ui,
+                            ),
+                            _shortcutBtn(
+                              '↑',
+                              () => _tapKey(WinKeys.arrowUp),
+                              ui,
+                            ),
+                            _shortcutBtn(
+                              '↓',
+                              () => _tapKey(WinKeys.arrowDown),
+                              ui,
+                            ),
                             _shortcutBtn(
                               '→',
                               () => _tapKey(WinKeys.arrowRight),
+                              ui,
                             ),
                             _shortcutBtn(
                               'Alt+Tab',
@@ -259,15 +316,54 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
                                   WinKeys.tab,
                                 ]);
                               },
+                              ui,
                             ),
                           ],
                         ),
                       ),
                     ),
+                    const SizedBox(width: 8),
+                    _divider(ui),
                     const SizedBox(width: 6),
-                    _divider(),
-                    const SizedBox(width: 4),
+                    if (widget.onSwitchPreferredKeyboard != null)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: GestureDetector(
+                          key: const ValueKey<String>('tabletDockKbPrefBtn'),
+                          onTap: () {
+                            _haptic();
+                            widget.onSwitchPreferredKeyboard!();
+                          },
+                          child: Container(
+                            height: ui.tabletDockKeyHeight,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: isPcDefault
+                                  ? const Color(0xFF2B6DF8).withValues(alpha: 0.28)
+                                  : Colors.white.withValues(alpha: 0.10),
+                              borderRadius: BorderRadius.circular(9),
+                              border: Border.all(
+                                color: isPcDefault
+                                    ? const Color(0xFF6BA2FF).withValues(alpha: 0.55)
+                                    : Colors.white.withValues(alpha: 0.14),
+                              ),
+                            ),
+                            child: Text(
+                              isPcDefault ? '默认:电脑' : '默认:手机',
+                              style: TextStyle(
+                                fontSize: ui.isSpaciousTablet ? 12.5 : 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: isPcDefault
+                                    ? const Color(0xFFDCEAFF)
+                                    : Colors.white.withValues(alpha: 0.88),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     _actionIcon(
+                      ui: ui,
                       key: const ValueKey<String>('tabletDockModeBtn'),
                       icon: widget.settings.controlMode == ControlMode.directTouch
                           ? Icons.touch_app_rounded
@@ -279,13 +375,15 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
                       onTap: widget.onToggleControlMode,
                     ),
                     _actionIcon(
+                      ui: ui,
                       key: const ValueKey<String>('tabletDockKeyboardBtn'),
                       icon: Icons.keyboard_rounded,
-                      tooltip: '虚拟键盘',
+                      tooltip: isPcDefault ? '打开电脑键盘' : '打开手机键盘',
                       active: widget.keyboardMode != KeyboardOverlayMode.none,
                       onTap: widget.onToggleKeyboard,
                     ),
                     _actionIcon(
+                      ui: ui,
                       key: const ValueKey<String>('tabletDockSplitBtn'),
                       icon: Icons.view_sidebar_rounded,
                       tooltip: '分屏键鼠底座',
@@ -293,11 +391,13 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
                       onTap: widget.onToggleSplitDock,
                     ),
                     _actionIcon(
+                      ui: ui,
                       icon: Icons.folder_copy_outlined,
                       tooltip: '文件传输',
                       onTap: widget.onOpenFiles,
                     ),
                     _actionIcon(
+                      ui: ui,
                       icon: widget.settings.enableVirtualMic
                           ? Icons.mic_rounded
                           : Icons.mic_off_rounded,
@@ -306,38 +406,42 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
                       onTap: widget.onToggleMic,
                     ),
                     _actionIcon(
+                      ui: ui,
                       icon: Icons.visibility_off_outlined,
                       tooltip: '隐私屏',
                       active: widget.settings.autoPrivacyScreen,
                       onTap: widget.onTogglePrivacyScreen,
                     ),
                     _actionIcon(
+                      ui: ui,
                       icon: Icons.tune_rounded,
                       tooltip: '更多控制',
                       onTap: widget.onOpenControlPanel,
                     ),
                     _actionIcon(
+                      ui: ui,
                       key: const ValueKey<String>('tabletDockCollapseBtn'),
                       icon: Icons.keyboard_arrow_up_rounded,
                       tooltip: '收起快捷栏',
                       onTap: () {
                         _haptic();
                         setState(() => _collapsed = true);
+                        _notifyOccupiedHeight();
                       },
                     ),
                   ],
                 ),
               ),
               if (_showFnKeys) ...[
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Container(
-                  height: 34,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  height: ui.tabletDockFnHeight,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
-                    color: const Color(0xD9121620),
-                    borderRadius: BorderRadius.circular(11),
+                    color: const Color(0xE0121620),
+                    borderRadius: BorderRadius.circular(13),
                     border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.14),
+                      color: Colors.white.withValues(alpha: 0.16),
                     ),
                   ),
                   child: SingleChildScrollView(
@@ -363,7 +467,7 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
                           ('PgUp', WinKeys.pageUp),
                           ('PgDn', WinKeys.pageDown),
                         ])
-                          _shortcutBtn(entry.$1, () => _tapKey(entry.$2)),
+                          _shortcutBtn(entry.$1, () => _tapKey(entry.$2), ui),
                       ],
                     ),
                   ),
@@ -376,7 +480,7 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
     );
   }
 
-  Widget _buildBadge() {
+  Widget _buildBadge(DeviceUiMetrics ui) {
     return ValueListenableBuilder<SessionStatsSnapshot>(
       valueListenable: widget.signals.stats,
       builder: (context, snap, _) {
@@ -385,26 +489,26 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
             : (widget.layout.isTriFold ? '三折全展' : '平板');
         final rttText = snap.rttMs > 0 ? '${snap.rttMs}ms' : '--';
         return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
-            color: const Color(0xFF2B6DF8).withValues(alpha: 0.2),
-            borderRadius: BorderRadius.circular(8),
+            color: const Color(0xFF2B6DF8).withValues(alpha: 0.22),
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(
+              Icon(
                 Icons.tablet_mac_rounded,
-                size: 13,
-                color: Color(0xFF91B8FF),
+                size: ui.isSpaciousTablet ? 16 : 15,
+                color: const Color(0xFF91B8FF),
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 5),
               Text(
                 '$label · $rttText',
-                style: const TextStyle(
-                  fontSize: 11,
+                style: TextStyle(
+                  fontSize: ui.isSpaciousTablet ? 13 : 12,
                   fontWeight: FontWeight.w600,
-                  color: Color(0xFFC5DBFF),
+                  color: const Color(0xFFC5DBFF),
                 ),
               ),
             ],
@@ -416,30 +520,33 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
 
   Widget _shortcutBtn(
     String label,
-    VoidCallback onTap, {
+    VoidCallback onTap,
+    DeviceUiMetrics ui, {
     bool active = false,
   }) {
     return Padding(
-      padding: const EdgeInsets.only(right: 4),
+      padding: const EdgeInsets.only(right: 6),
       child: GestureDetector(
         key: ValueKey<String>('tabletShortcut_$label'),
         onTap: onTap,
         child: Container(
-          height: 26,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          height: ui.tabletDockKeyHeight,
+          padding: EdgeInsets.symmetric(
+            horizontal: ui.isSpaciousTablet ? 12 : 10,
+          ),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: active
                 ? const Color(0xFF2B6DF8)
-                : Colors.white.withValues(alpha: 0.09),
-            borderRadius: BorderRadius.circular(7),
+                : Colors.white.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(9),
           ),
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: ui.isSpaciousTablet ? 13.5 : 12.5,
               fontWeight: FontWeight.w600,
-              color: active ? Colors.white : Colors.white.withValues(alpha: 0.9),
+              color: active ? Colors.white : Colors.white.withValues(alpha: 0.92),
             ),
           ),
         ),
@@ -449,6 +556,7 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
 
   Widget _actionIcon({
     Key? key,
+    required DeviceUiMetrics ui,
     required IconData icon,
     required String tooltip,
     required VoidCallback onTap,
@@ -463,31 +571,31 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
           onTap();
         },
         child: Container(
-          width: 30,
-          height: 28,
-          margin: const EdgeInsets.only(left: 2),
+          width: ui.tabletDockIconBtnWidth,
+          height: ui.tabletDockIconBtnHeight,
+          margin: const EdgeInsets.only(left: 3),
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: active
                 ? const Color(0xFF2B6DF8).withValues(alpha: 0.35)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
+                : Colors.white.withValues(alpha: 0.05),
+            borderRadius: BorderRadius.circular(10),
           ),
           child: Icon(
             icon,
-            size: 16,
-            color: active ? const Color(0xFF9AC0FF) : Colors.white70,
+            size: ui.isSpaciousTablet ? 21 : 19,
+            color: active ? const Color(0xFF9AC0FF) : Colors.white.withValues(alpha: 0.85),
           ),
         ),
       ),
     );
   }
 
-  Widget _divider() {
+  Widget _divider(DeviceUiMetrics ui) {
     return Container(
       width: 1,
-      height: 18,
-      color: Colors.white.withValues(alpha: 0.14),
+      height: ui.isSpaciousTablet ? 24 : 20,
+      color: Colors.white.withValues(alpha: 0.16),
     );
   }
 }

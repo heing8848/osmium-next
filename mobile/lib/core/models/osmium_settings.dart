@@ -21,6 +21,33 @@ enum ThemePreference { system, light, dark, monetSystem }
 
 enum VideoCodecPref { auto, h264, hevc, av1 }
 
+enum PreferredKeyboardType {
+  /// Platform soft keyboard / system IME (Chinese, voice, emojis)
+  systemIme,
+
+  /// Built-in translucent virtual PC keyboard (Esc/Tab/Ctrl/Alt/Win/F1-F12/Arrows)
+  pcVirtual,
+}
+
+extension PreferredKeyboardTypeLabels on PreferredKeyboardType {
+  String get label => switch (this) {
+    PreferredKeyboardType.systemIme => '手机键盘（系统输入法）',
+    PreferredKeyboardType.pcVirtual => '电脑键盘（虚拟 PC 全键盘）',
+  };
+
+  String get shortLabel => switch (this) {
+    PreferredKeyboardType.systemIme => '手机键盘',
+    PreferredKeyboardType.pcVirtual => '电脑键盘',
+  };
+
+  String get description => switch (this) {
+    PreferredKeyboardType.systemIme =>
+      '点击输入框或键盘按钮时默认弹出系统输入法，适合中英文与语音输入',
+    PreferredKeyboardType.pcVirtual =>
+      '点击输入框或键盘按钮时默认弹出虚拟电脑全键盘（Esc/Tab/Ctrl/Alt/Win/Fn/方向键）',
+  };
+}
+
 class ConnectionHistoryEntry {
   const ConnectionHistoryEntry({
     required this.deviceId,
@@ -69,6 +96,7 @@ class OsmiumSettings {
     this.mousePadAlignY = 0.72,
     this.pinchZoomEnabled = true,
     this.autoShowIme = true,
+    this.preferredKeyboardType = PreferredKeyboardType.systemIme,
     this.allowHostTabletKeyboard = false,
     this.enableHaptics = true,
     this.scrollSensitivity = 1.0,
@@ -173,6 +201,10 @@ class OsmiumSettings {
   final double mousePadAlignY;
   final bool pinchZoomEnabled;
   final bool autoShowIme;
+
+  /// Which keyboard opens by default when tapping an editable input box in
+  /// Touch Mode or tapping the quick keyboard action button.
+  final PreferredKeyboardType preferredKeyboardType;
 
   /// Allow Windows to invoke its own tablet touch keyboard during direct-touch
   /// input. Disabled by default so it cannot overlap the user's IME.
@@ -449,6 +481,7 @@ class OsmiumSettings {
     double? mousePadAlignY,
     bool? pinchZoomEnabled,
     bool? autoShowIme,
+    PreferredKeyboardType? preferredKeyboardType,
     bool? allowHostTabletKeyboard,
     bool? enableHaptics,
     double? scrollSensitivity,
@@ -541,6 +574,8 @@ class OsmiumSettings {
       mousePadAlignY: mousePadAlignY ?? this.mousePadAlignY,
       pinchZoomEnabled: pinchZoomEnabled ?? this.pinchZoomEnabled,
       autoShowIme: autoShowIme ?? this.autoShowIme,
+      preferredKeyboardType:
+          preferredKeyboardType ?? this.preferredKeyboardType,
       allowHostTabletKeyboard:
           allowHostTabletKeyboard ?? this.allowHostTabletKeyboard,
       enableHaptics: enableHaptics ?? this.enableHaptics,
@@ -660,6 +695,7 @@ class OsmiumSettings {
     'mousePadAlignY': mousePadAlignY,
     'pinchZoomEnabled': pinchZoomEnabled,
     'autoShowIme': autoShowIme,
+    'preferredKeyboardType': preferredKeyboardType.index,
     'allowHostTabletKeyboard': allowHostTabletKeyboard,
     'enableHaptics': enableHaptics,
     'scrollSensitivity': scrollSensitivity,
@@ -804,6 +840,11 @@ class OsmiumSettings {
           ),
       pinchZoomEnabled: json['pinchZoomEnabled'] != false,
       autoShowIme: resolvedAutoShowIme,
+      preferredKeyboardType: enumAt(
+        PreferredKeyboardType.values,
+        json['preferredKeyboardType'],
+        PreferredKeyboardType.systemIme,
+      ),
       allowHostTabletKeyboard: json['allowHostTabletKeyboard'] == true,
       enableHaptics: json['enableHaptics'] != false,
       scrollSensitivity:

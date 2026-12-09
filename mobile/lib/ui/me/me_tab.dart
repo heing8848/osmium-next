@@ -57,6 +57,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   final TextEditingController _turnPwdCtrl = TextEditingController();
 
   bool _scrolled = false;
+  int _tabletCategoryIndex = 0;
   bool _accountMenuExpanded = false;
   bool _avatarBusy = false;
   String? _accountError;
@@ -1534,10 +1535,1019 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
     final theme = MiuixTheme.of(context);
     final colors = theme.colors;
     final isDark = theme.brightness == Brightness.dark;
+    final layout = DeviceLayoutResolver.of(
+      context,
+      override: s.formFactorOverride,
+      autoTabletopDock: s.foldableAutoTabletopDock,
+      squareBottomDock: s.foldableSquareBottomDock,
+    );
+    final ui = layout.ui;
     final topPad = MediaQuery.paddingOf(context).top;
-    final headerHeight = topPad + OsmiumTopHeader.barHeight;
+    final headerHeight = topPad + ui.topBarHeight;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final scrollBottom = keyboardInset > 0 ? 20.0 : widget.bottomInset + 24;
+
+    final accountHero = _AccountHeroCard(
+      app: app,
+      expanded: _accountMenuExpanded,
+      avatarBusy: _avatarBusy,
+      oauthBindBusy: _oauthBindBusy,
+      errorText: _accountError,
+      successText: _accountSuccess,
+      onLogin: _openLogin,
+      onToggleExpand: _toggleAccountMenu,
+      onPickAvatar: _pickAndUploadAvatar,
+      onClearAvatar: _clearAvatar,
+      onEditNickname: () => _openNicknameDialog(app.account?.username ?? ''),
+      onChangeEmail: _openChangeEmailDialog,
+      onManageRecoveryEmail: _openRecoveryEmailDialog,
+      onSetPassword: _openSetPasswordDialog,
+      onManageLoginKeys: _openLoginKeysDialog,
+      onTapOAuthBinding: _handleOAuthBindingTap,
+    );
+
+    final selfSection = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const OsmiumSectionHeader('本机'),
+        OsmiumSurfaceCard(
+          child: Column(
+            children: [
+              MiuixArrowPreference(
+                title: '本机设备码',
+                startAction: const OsmiumPrefIcon(Icons.tag_rounded),
+                endActions: [
+                  Flexible(
+                    child: Text(
+                      DeviceIdentity.formatDeviceId(app.identity.deviceId),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: OsmiumTheme.monoStyle(
+                        fontSize: 14,
+                        color: colors.onSurfaceVariantSummary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OsmiumCopyMorph(
+                    copied: _copied,
+                    color: _copied
+                        ? colors.primary
+                        : colors.onSurfaceVariantSummary,
+                  ),
+                ],
+                onClick: () => _copyDeviceCode(app.identity.deviceId),
+              ),
+              const OsmiumCardDivider(),
+              MiuixArrowPreference(
+                title: '本机名称',
+                startAction: const OsmiumPrefIcon(Icons.badge_outlined),
+                endActions: [
+                  Flexible(
+                    child: MiuixText(
+                      app.identity.deviceName,
+                      style: theme.textStyles.body2,
+                      color: colors.onSurfaceVariantSummary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+                onClick: () => _editSelfName(app.identity.deviceName),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final formFactorSection = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const OsmiumSectionHeader('设备形态与折叠屏适配'),
+        OsmiumSurfaceCard(
+          child: Column(
+            children: [
+              MiuixOverlayDropdownPreference(
+                title: '工作区形态（手机 / 平板 / 折叠屏）',
+                summary:
+                    '当前生效：${layout.badgeLabel} · ${s.formFactorOverride.description}',
+                startAction: const OsmiumPrefIcon(Icons.devices_fold_rounded),
+                items: FormFactorOverride.values
+                    .map((e) => e.label)
+                    .toList(growable: false),
+                selectedIndex: s.formFactorOverride.index,
+                onSelectedIndexChange: (i) {
+                  _update(
+                    s.copyWith(
+                      formFactorOverride: FormFactorOverride.values[i.clamp(
+                        0,
+                        FormFactorOverride.values.length - 1,
+                      )],
+                    ),
+                  );
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '折叠底座默认面板',
+                summary: '双折下半屏 / 三折 2+1 侧翼默认打开的操控面板（支持一键切换）',
+                startAction: const OsmiumPrefIcon(Icons.keyboard_alt_outlined),
+                items: FoldDockTab.values
+                    .map((e) => e.label)
+                    .toList(growable: false),
+                selectedIndex: s.foldableDefaultDockTab.index,
+                onSelectedIndexChange: (i) {
+                  _update(
+                    s.copyWith(
+                      foldableDefaultDockTab: FoldDockTab.values[i.clamp(
+                        0,
+                        FoldDockTab.values.length - 1,
+                      )],
+                    ),
+                  );
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '半折悬停自动弹出底座',
+                summary: '检测到双折 90° 悬停或三折局部折叠时，自动将折痕下方/侧翼转为键盘触控底座',
+                startAction: const OsmiumPrefIcon(Icons.laptop_mac_rounded),
+                value: s.foldableAutoTabletopDock,
+                onChanged: (v) =>
+                    _update(s.copyWith(foldableAutoTabletopDock: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '双折方屏底部智能底座',
+                summary: '大折叠全展开（近 1:1/4:3 方屏）时，将 16:9 画面下方留白转为可收起键鼠底座',
+                startAction: const OsmiumPrefIcon(Icons.splitscreen_rounded),
+                value: s.foldableSquareBottomDock,
+                onChanged: (v) =>
+                    _update(s.copyWith(foldableSquareBottomDock: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '平板 / iPad 顶部 PC 快捷按键栏',
+                summary: '大屏远控顶部提供可收起的 Esc/Tab/Ctrl/Alt/Win/F1-F12 与常用开关栏',
+                startAction: const OsmiumPrefIcon(Icons.tablet_mac_rounded),
+                value: s.tabletShortcutBarEnabled,
+                onChanged: (v) =>
+                    _update(s.copyWith(tabletShortcutBarEnabled: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: 'iPad / Mac 外接键盘 Cmd 映射为 Ctrl',
+                summary: '连接 Windows 时让妙控键盘 Cmd+C/V/Z/A 直接等同 Ctrl 快捷键',
+                startAction: const OsmiumPrefIcon(
+                  Icons.keyboard_command_key_rounded,
+                ),
+                value: s.mapCmdToCtrlOnRemote,
+                onChanged: (v) =>
+                    _update(s.copyWith(mapCmdToCtrlOnRemote: v)),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final controlSection = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const OsmiumSectionHeader('操控与键盘'),
+        OsmiumSurfaceCard(
+          child: Column(
+            children: [
+              MiuixOverlayDropdownPreference(
+                title: '默认操控方式',
+                startAction: const OsmiumPrefIcon(Icons.touch_app_outlined),
+                items: const ['屏幕点控', '精细鼠标', '游戏视角'],
+                selectedIndex: s.controlMode.index.clamp(0, 2),
+                onSelectedIndexChange: (i) {
+                  _update(
+                    s.copyWith(controlMode: ControlMode.values[i.clamp(0, 2)]),
+                  );
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                key: const ValueKey<String>('settingsPreferredKeyboardPref'),
+                title: '默认弹出键盘（手机 / 电脑）',
+                summary: s.preferredKeyboardType.description,
+                startAction: const OsmiumPrefIcon(Icons.keyboard_rounded),
+                items: PreferredKeyboardType.values
+                    .map((e) => e.label)
+                    .toList(growable: false),
+                selectedIndex: s.preferredKeyboardType.index,
+                onSelectedIndexChange: (i) {
+                  _update(
+                    s.copyWith(
+                      preferredKeyboardType: PreferredKeyboardType
+                          .values[i.clamp(0, PreferredKeyboardType.values.length - 1)],
+                    ),
+                  );
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '触控自动弹收键盘',
+                summary:
+                    '触控模式下点输入框自动弹起「${s.preferredKeyboardType.shortLabel}」，点外部自动收起',
+                startAction: const OsmiumPrefIcon(Icons.keyboard_alt_outlined),
+                value: s.autoShowIme,
+                onChanged: (v) => _update(s.copyWith(autoShowIme: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '单指滑屏直接拖拽',
+                summary: '默认关闭（单指上下滑滚动页面、长按后拖动）；卡牌/RTS 游戏可开启',
+                startAction: const OsmiumPrefIcon(Icons.drag_indicator_rounded),
+                value: s.directTouchDragMode,
+                onChanged: (v) => _update(s.copyWith(directTouchDragMode: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: 'Windows 原生触屏',
+                summary: '默认关闭（硬件鼠标直触兼容游戏与滚动）；开启后发送系统触摸屏信号',
+                startAction: const OsmiumPrefIcon(Icons.pan_tool_alt_outlined),
+                value: s.nativeWindowsTouch,
+                onChanged: (v) => _update(s.copyWith(nativeWindowsTouch: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '3D 游戏自动切相对视角',
+                summary: '检测到电脑游戏隐藏/锁定光标时自动启用 360° 转向',
+                startAction: const OsmiumPrefIcon(Icons.sports_esports_outlined),
+                value: s.autoGameRelativeMouse,
+                onChanged: (v) =>
+                    _update(s.copyWith(autoGameRelativeMouse: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '精细放大镜',
+                startAction: const OsmiumPrefIcon(Icons.zoom_in_rounded),
+                value: s.precisionMagnifierEnabled,
+                onChanged: (v) =>
+                    _update(s.copyWith(precisionMagnifierEnabled: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '双指缩放',
+                startAction: const OsmiumPrefIcon(Icons.pinch_outlined),
+                value: s.pinchZoomEnabled,
+                onChanged: (v) => _update(s.copyWith(pinchZoomEnabled: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '滚轮灵敏度',
+                startAction: const OsmiumPrefIcon(Icons.swap_vert_rounded),
+                items: const [
+                  '0.6x（精细）',
+                  '1.0x（默认）',
+                  '1.5x（较快）',
+                  '2.0x（极速）',
+                ],
+                selectedIndex: s.scrollSensitivity <= 0.75
+                    ? 0
+                    : (s.scrollSensitivity <= 1.25
+                          ? 1
+                          : (s.scrollSensitivity <= 1.75 ? 2 : 3)),
+                onSelectedIndexChange: (i) {
+                  const vals = [0.6, 1.0, 1.5, 2.0];
+                  _update(s.copyWith(scrollSensitivity: vals[i]));
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '反转滚轮方向',
+                startAction: const OsmiumPrefIcon(Icons.sync_alt_rounded),
+                value: s.reverseScrollDirection,
+                onChanged: (v) =>
+                    _update(s.copyWith(reverseScrollDirection: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '虚拟键盘透明度',
+                startAction: const OsmiumPrefIcon(Icons.opacity_rounded),
+                items: const ['55%', '70%', '78%（默认）', '90%', '100%'],
+                selectedIndex: s.keyboardOpacity <= 0.62
+                    ? 0
+                    : (s.keyboardOpacity <= 0.74
+                          ? 1
+                          : (s.keyboardOpacity <= 0.84
+                                ? 2
+                                : (s.keyboardOpacity <= 0.95 ? 3 : 4))),
+                onSelectedIndexChange: (i) {
+                  const vals = [0.55, 0.70, 0.78, 0.90, 1.0];
+                  _update(s.copyWith(keyboardOpacity: vals[i]));
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '触觉反馈',
+                startAction: const OsmiumPrefIcon(Icons.vibration_rounded),
+                value: s.enableHaptics,
+                onChanged: (v) => _update(s.copyWith(enableHaptics: v)),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final videoSection = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const OsmiumSectionHeader('画面与性能'),
+        OsmiumSurfaceCard(
+          child: Column(
+            children: [
+              MiuixOverlayDropdownPreference(
+                title: '分辨率',
+                startAction: const OsmiumPrefIcon(Icons.aspect_ratio_rounded),
+                items: _resolutions.map((r) => r.$1).toList(),
+                selectedIndex: _resolutionIndex(s),
+                onSelectedIndexChange: (i) {
+                  final res = _resolutions[i];
+                  _update(
+                    s.copyWith(desiredWidth: res.$2, desiredHeight: res.$3),
+                  );
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '帧率',
+                startAction: const OsmiumPrefIcon(Icons.speed_rounded),
+                items: _fpsList.map((f) => '$f FPS').toList(),
+                selectedIndex: _fpsList
+                    .indexOf(s.desiredFps)
+                    .clamp(0, _fpsList.length - 1),
+                onSelectedIndexChange: (i) {
+                  _update(s.copyWith(desiredFps: _fpsList[i]));
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '码率',
+                startAction: const OsmiumPrefIcon(Icons.data_usage_rounded),
+                items: ['自动', ..._bitrates.map((b) => '${b ~/ 1000} Mbps')],
+                selectedIndex: s.autoBitrate
+                    ? 0
+                    : _bitrates
+                              .indexOf(s.desiredBitrateKbps)
+                              .clamp(0, _bitrates.length - 1) +
+                          1,
+                onSelectedIndexChange: (i) {
+                  _update(
+                    i == 0
+                        ? s.copyWith(autoBitrate: true)
+                        : s.copyWith(
+                            autoBitrate: false,
+                            desiredBitrateKbps: _bitrates[i - 1],
+                          ),
+                  );
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '编码格式',
+                startAction: const OsmiumPrefIcon(Icons.memory_rounded),
+                items: const ['自动', 'H.264', 'HEVC', 'AV1'],
+                selectedIndex: s.codecPref.index,
+                onSelectedIndexChange: (i) {
+                  _update(s.copyWith(codecPref: VideoCodecPref.values[i]));
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: 'HDR',
+                startAction: const OsmiumPrefIcon(Icons.brightness_high_rounded),
+                value: s.enableHdr,
+                onChanged: (v) => _update(s.copyWith(enableHdr: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: 'YUV 4:4:4',
+                startAction: const OsmiumPrefIcon(Icons.gradient_rounded),
+                value: s.enableYuv444,
+                onChanged: (v) => _update(s.copyWith(enableYuv444: v)),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final audioTransferSection = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const OsmiumSectionHeader('音频与传输'),
+        OsmiumSurfaceCard(
+          child: Column(
+            children: [
+              MiuixSwitchPreference(
+                title: '远程音频',
+                startAction: const OsmiumPrefIcon(Icons.volume_up_rounded),
+                value: s.enableAudio,
+                onChanged: (v) => _update(s.copyWith(enableAudio: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '麦克风穿透（自动记忆）',
+                summary: '重连远控时自动恢复上次麦克风开关状态',
+                startAction: const OsmiumPrefIcon(Icons.mic_rounded),
+                value: s.enableVirtualMic,
+                onChanged: (v) => _update(s.copyWith(enableVirtualMic: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '被控端静音（虚拟声卡）',
+                startAction: const OsmiumPrefIcon(Icons.headset_mic_outlined),
+                value: s.muteHostSpeakers,
+                onChanged: (v) => _update(s.copyWith(muteHostSpeakers: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '仅使用云端中继',
+                startAction: const OsmiumPrefIcon(Icons.cloud_outlined),
+                value: s.relayOnly,
+                onChanged: (v) => _update(s.copyWith(relayOnly: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '剪贴板同步',
+                startAction: const OsmiumPrefIcon(Icons.content_paste_rounded),
+                value: s.sharedClipboardEnabled,
+                onChanged: (v) =>
+                    _update(s.copyWith(sharedClipboardEnabled: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '启用文件传输',
+                startAction: const OsmiumPrefIcon(Icons.folder_copy_outlined),
+                value: s.fileTransferEnabled,
+                onChanged: (v) => _update(s.copyWith(fileTransferEnabled: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '下载/传输并发线程数',
+                startAction: const OsmiumPrefIcon(Icons.tune_rounded),
+                items: const [
+                  '自动（独立6 / 远控3）',
+                  '2 线程（低占用）',
+                  '4 线程',
+                  '6 线程',
+                  '8 线程（高速）',
+                  '10 线程',
+                  '12 线程（满速）',
+                ],
+                selectedIndex: const [0, 2, 4, 6, 8, 10, 12]
+                    .indexOf(s.fileTransferThreads)
+                    .clamp(0, 6),
+                onSelectedIndexChange: (i) {
+                  const vals = [0, 2, 4, 6, 8, 10, 12];
+                  _update(s.copyWith(fileTransferThreads: vals[i]));
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '传输带宽策略',
+                startAction: const OsmiumPrefIcon(Icons.speed_rounded),
+                items: const ['自动（按场景切换）', '全速优先', '远控画面流畅优先'],
+                selectedIndex: s.fileTransferBandwidthProfileMode.clamp(0, 2),
+                onSelectedIndexChange: (i) =>
+                    _update(s.copyWith(fileTransferBandwidthProfileMode: i)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '文件读写缓冲区',
+                startAction: const OsmiumPrefIcon(Icons.memory_rounded),
+                items: const [
+                  '64 KB（省内存）',
+                  '128 KB',
+                  '256 KB（默认）',
+                  '512 KB',
+                  '1024 KB（大文件优化）',
+                ],
+                selectedIndex: const [64, 128, 256, 512, 1024]
+                    .indexOf(s.fileTransferBufferSizeKb)
+                    .clamp(0, 4),
+                onSelectedIndexChange: (i) {
+                  const vals = [64, 128, 256, 512, 1024];
+                  _update(s.copyWith(fileTransferBufferSizeKb: vals[i]));
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '传输滑动窗口规模',
+                startAction: const OsmiumPrefIcon(Icons.network_check_rounded),
+                items: const [
+                  '均衡 1.0x（推荐）',
+                  '稳健省内存 0.5x',
+                  '高吞吐 2.0x（高速局域网）',
+                ],
+                selectedIndex: s.fileTransferWindowScale.clamp(0, 2),
+                onSelectedIndexChange: (i) =>
+                    _update(s.copyWith(fileTransferWindowScale: i)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '多线程分片阈值',
+                startAction: const OsmiumPrefIcon(Icons.splitscreen_rounded),
+                items: const ['自动（2 MB）', '1 MB', '4 MB', '8 MB', '16 MB'],
+                selectedIndex: const [0, 1, 4, 8, 16]
+                    .indexOf(s.fileTransferMultiThreadMinMb)
+                    .clamp(0, 4),
+                onSelectedIndexChange: (i) {
+                  const vals = [0, 1, 4, 8, 16];
+                  _update(s.copyWith(fileTransferMultiThreadMinMb: vals[i]));
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '单次传输大小上限',
+                startAction: const OsmiumPrefIcon(Icons.data_saver_off_rounded),
+                items: const ['无上限', '500 MB', '2 GB', '10 GB'],
+                selectedIndex: const [0, 500, 2048, 10240]
+                    .indexOf(s.fileTransferMaxSizeMb)
+                    .clamp(0, 3),
+                onSelectedIndexChange: (i) {
+                  const vals = [0, 500, 2048, 10240];
+                  _update(s.copyWith(fileTransferMaxSizeMb: vals[i]));
+                },
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final networkDisplaySection = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const OsmiumSectionHeader('网络与超级虚拟屏'),
+        OsmiumSurfaceCard(
+          child: Column(
+            children: [
+              MiuixArrowPreference(
+                title: '自建信令与 STUN/TURN 服务',
+                startAction: const OsmiumPrefIcon(Icons.dns_outlined),
+                endActions: [
+                  Flexible(
+                    child: MiuixText(
+                      s.isCustomSignalingServer ||
+                              s.stunServerUrls.isNotEmpty ||
+                              s.turnServerUrls.isNotEmpty
+                          ? '已自定义'
+                          : '官方默认',
+                      style: theme.textStyles.body2,
+                      color: s.isCustomSignalingServer
+                          ? colors.primary
+                          : colors.onSurfaceVariantSummary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+                onClick: () => _openNetworkConfigDialog(s),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '绕过本地系统代理',
+                startAction: const OsmiumPrefIcon(Icons.alt_route_rounded),
+                value: s.bypassLocalProxy,
+                onChanged: (v) => _update(s.copyWith(bypassLocalProxy: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: 'Tailscale 优先直连',
+                startAction: const OsmiumPrefIcon(Icons.hub_outlined),
+                value: s.preferTailscale,
+                onChanged: (v) => _update(s.copyWith(preferTailscale: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '连接阶段诊断',
+                startAction: const OsmiumPrefIcon(Icons.troubleshoot_rounded),
+                value: s.enableConnectionDiagnostics,
+                onChanged: (v) =>
+                    _update(s.copyWith(enableConnectionDiagnostics: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '连接时自动开启超级虚拟主屏',
+                startAction: const OsmiumPrefIcon(
+                  Icons.screenshot_monitor_rounded,
+                ),
+                value: s.enableVirtualDisplay,
+                onChanged: (v) => _update(s.copyWith(enableVirtualDisplay: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '虚拟主屏匹配本机屏幕比例',
+                startAction: const OsmiumPrefIcon(Icons.fit_screen_rounded),
+                value: s.virtualDisplayMatchDeviceScreen,
+                onChanged: (v) =>
+                    _update(s.copyWith(virtualDisplayMatchDeviceScreen: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '虚拟主屏跟随设备方向旋转',
+                startAction: const OsmiumPrefIcon(
+                  Icons.screen_rotation_alt_rounded,
+                ),
+                value: s.virtualDisplayAutoOrientation,
+                onChanged: (v) =>
+                    _update(s.copyWith(virtualDisplayAutoOrientation: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '虚拟主屏默认缩放',
+                startAction: const OsmiumPrefIcon(
+                  Icons.photo_size_select_large_rounded,
+                ),
+                items: _virtualDpiPresets.map((d) => '$d%').toList(),
+                selectedIndex: _virtualDpiPresets
+                    .indexOf(s.virtualDisplayDpiPercent)
+                    .clamp(0, _virtualDpiPresets.length - 1),
+                onSelectedIndexChange: (i) {
+                  _update(
+                    s.copyWith(virtualDisplayDpiPercent: _virtualDpiPresets[i]),
+                  );
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '虚拟主屏默认方向',
+                startAction: const OsmiumPrefIcon(
+                  Icons.rotate_90_degrees_cw_rounded,
+                ),
+                items: _virtualOrientLabels,
+                selectedIndex: s.virtualDisplayOrientation.clamp(
+                  0,
+                  _virtualOrientLabels.length - 1,
+                ),
+                onSelectedIndexChange: (i) {
+                  _update(s.copyWith(virtualDisplayOrientation: i));
+                },
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final notificationHostSection = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const OsmiumSectionHeader('跨设备通知与被控模式'),
+        OsmiumSurfaceCard(
+          child: Column(
+            children: [
+              MiuixSwitchPreference(
+                title: '跨设备通知同步（直连常驻）',
+                summary: '同一 Wi-Fi / Tailscale 下双向直传通知与验证码，免登录可用',
+                startAction: const OsmiumPrefIcon(
+                  Icons.notifications_active_outlined,
+                ),
+                value: s.enableNotificationMirroring,
+                onChanged: (v) async {
+                  _update(s.copyWith(enableNotificationMirroring: v));
+                  if (v) {
+                    await ref
+                        .read(platformBridgeProvider)
+                        .requestPostNotificationsPermission();
+                    await _refreshNativePermissionStates();
+                  }
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixArrowPreference(
+                title: '通知弹出权限（接收电脑通知）',
+                startAction: const OsmiumPrefIcon(
+                  Icons.notifications_none_rounded,
+                ),
+                endActions: [
+                  MiuixText(
+                    _postNotifGranted ? '已授权' : '点击授权',
+                    style: theme.textStyles.body2,
+                    color: _postNotifGranted
+                        ? const Color(0xFF10B981)
+                        : colors.primary,
+                  ),
+                ],
+                onClick: () async {
+                  OsmiumHaptics.selection();
+                  await ref
+                      .read(platformBridgeProvider)
+                      .requestPostNotificationsPermission();
+                  await _refreshNativePermissionStates();
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixArrowPreference(
+                title: '通知读取权限（同步设备通知到电脑）',
+                summary: '若 Android 13+ 灰显，请在应用信息右上角点「允许受限设置」',
+                startAction: const OsmiumPrefIcon(
+                  Icons.mark_chat_unread_outlined,
+                ),
+                endActions: [
+                  MiuixText(
+                    _notifListenerEnabled ? '已授权' : '去开启',
+                    style: theme.textStyles.body2,
+                    color: _notifListenerEnabled
+                        ? const Color(0xFF10B981)
+                        : colors.primary,
+                  ),
+                ],
+                onClick: () async {
+                  OsmiumHaptics.selection();
+                  await ref
+                      .read(platformBridgeProvider)
+                      .openNotificationListenerSettings();
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixArrowPreference(
+                title: '发送测试通知到其他设备',
+                summary: _notifyTestFeedback,
+                startAction: const OsmiumPrefIcon(
+                  Icons.send_to_mobile_outlined,
+                ),
+                onClick: () async {
+                  OsmiumHaptics.confirm();
+                  setState(() {
+                    _notifyTestFeedback = '正在直连探测并发送...';
+                  });
+                  final res = await app.broadcastLocalNotificationDetailed(
+                    appName: 'Osmium Next',
+                    title: '跨设备通知测试',
+                    body:
+                        '来自「${app.identity.deviceName}」的直连推送（验证码示例 849201）',
+                    kind: 'test',
+                    force: true,
+                  );
+                  if (!mounted) return;
+                  setState(() {
+                    _notifyTestFeedback = res.summary;
+                  });
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixArrowPreference(
+                title: '信息传递助手（发消息到电脑）',
+                summary: '一键推送文字、链接或验证码到同网段电脑弹窗',
+                startAction: const OsmiumPrefIcon(
+                  Icons.chat_bubble_outline_rounded,
+                ),
+                onClick: () => _showQuickMessageDialog(app),
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '通知历史保留上限',
+                startAction: const OsmiumPrefIcon(Icons.history_rounded),
+                items: const ['50 条', '100 条', '200 条', '500 条'],
+                selectedIndex: const [50, 100, 200, 500]
+                    .indexOf(s.notificationHistoryLimit)
+                    .clamp(0, 3),
+                onSelectedIndexChange: (i) {
+                  const vals = [50, 100, 200, 500];
+                  _update(s.copyWith(notificationHistoryLimit: vals[i]));
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '自动识别并提取验证码',
+                startAction: const OsmiumPrefIcon(Icons.key_rounded),
+                value: s.autoExtractOtp,
+                onChanged: (v) => _update(s.copyWith(autoExtractOtp: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixSwitchPreference(
+                title: '允许本机被远程控制（Android 被控）',
+                startAction: const OsmiumPrefIcon(Icons.phonelink_setup_rounded),
+                value: s.allowRemoteControl,
+                onChanged: (v) async {
+                  _update(s.copyWith(allowRemoteControl: v));
+                  if (v && !_screenCaptureReady) {
+                    await ref
+                        .read(platformBridgeProvider)
+                        .requestScreenCapturePermission();
+                    await _refreshNativePermissionStates();
+                  }
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixArrowPreference(
+                title: '屏幕共享授权（MediaProjection）',
+                startAction: const OsmiumPrefIcon(Icons.cast_connected_rounded),
+                endActions: [
+                  MiuixText(
+                    _screenCaptureReady ? '已就绪' : '点击授权',
+                    style: theme.textStyles.body2,
+                    color: _screenCaptureReady
+                        ? const Color(0xFF10B981)
+                        : colors.primary,
+                  ),
+                ],
+                onClick: () async {
+                  OsmiumHaptics.selection();
+                  await ref
+                      .read(platformBridgeProvider)
+                      .requestScreenCapturePermission();
+                  await _refreshNativePermissionStates();
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixArrowPreference(
+                title: '远程触控权限（无障碍服务）',
+                startAction: const OsmiumPrefIcon(Icons.touch_app_outlined),
+                endActions: [
+                  MiuixText(
+                    _accessibilityEnabled ? '已开启' : '去开启',
+                    style: theme.textStyles.body2,
+                    color: _accessibilityEnabled
+                        ? const Color(0xFF10B981)
+                        : colors.primary,
+                  ),
+                ],
+                onClick: () async {
+                  OsmiumHaptics.selection();
+                  await ref
+                      .read(platformBridgeProvider)
+                      .openAccessibilitySettings();
+                },
+              ),
+              if (s.allowRemoteControl || app.hostController.isActive) ...[
+                const OsmiumCardDivider(),
+                MiuixBasicComponent(
+                  title: '本机被控状态',
+                  startAction: const OsmiumPrefIcon(Icons.sensors_rounded),
+                  endActions: [
+                    Flexible(
+                      child: MiuixText(
+                        app.hostController.statusText,
+                        style: theme.textStyles.body2,
+                        color: app.hostController.isStreaming
+                            ? const Color(0xFF10B981)
+                            : colors.onSurfaceVariantSummary,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (app.hostController.isActive) ...[
+                const OsmiumCardDivider(),
+                MiuixArrowPreference(
+                  title: '断开当前远程控制',
+                  startAction: const OsmiumPrefIcon(Icons.link_off_rounded),
+                  titleColor: MiuixBasicComponentColors(
+                    color: OsmiumColors.dangerFg(isDark),
+                    disabledColor: colors.disabledOnSecondaryVariant,
+                  ),
+                  onClick: () {
+                    OsmiumHaptics.confirm();
+                    unawaited(
+                      app.hostController.stopActiveSession(
+                        notifyPeer: true,
+                        reason: 'Android host user disconnected',
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final securityAppearanceSection = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const OsmiumSectionHeader('安全与外观'),
+        OsmiumSurfaceCard(
+          child: Column(
+            children: [
+              MiuixSwitchPreference(
+                title: '端到端加密',
+                startAction: const OsmiumPrefIcon(Icons.lock_rounded),
+                value: s.enableEncryption,
+                onChanged: (v) => _update(s.copyWith(enableEncryption: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '性能浮窗',
+                startAction: const OsmiumPrefIcon(Icons.monitor_heart_outlined),
+                items: const ['关闭', '精简', '标准', '详细'],
+                selectedIndex: s.osdLevel.index,
+                onSelectedIndexChange: (i) {
+                  _update(s.copyWith(osdLevel: OsdLevel.values[i]));
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '外观',
+                startAction: const OsmiumPrefIcon(Icons.palette_outlined),
+                items: const ['跟随系统', '浅色', '深色'],
+                selectedIndex: s.themePreference == ThemePreference.light
+                    ? 1
+                    : (s.themePreference == ThemePreference.dark ? 2 : 0),
+                onSelectedIndexChange: (i) {
+                  final pref = switch (i) {
+                    1 => ThemePreference.light,
+                    2 => ThemePreference.dark,
+                    _ => ThemePreference.system,
+                  };
+                  _update(s.copyWith(themePreference: pref));
+                },
+              ),
+              const OsmiumCardDivider(),
+              MiuixBasicComponent(
+                title: '当前版本',
+                startAction: const OsmiumPrefIcon(Icons.info_outline_rounded),
+                endActions: [
+                  MiuixText(
+                    'Osmium ${OsmiumConstants.displayVersion}',
+                    style: theme.textStyles.body2,
+                    color: colors.onSurfaceVariantSummary,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final logoutButton = app.isLoggedIn
+        ? Padding(
+            padding: const EdgeInsets.only(top: 18),
+            child: MiuixTextButton(
+              '退出登录',
+              onPressed: _confirmLogout,
+              minHeight: ui.primaryButtonHeight,
+              colors: MiuixButtonColors(
+                color: OsmiumColors.dangerBg(isDark),
+                disabledColor: colors.disabledSecondaryVariant,
+                contentColor: OsmiumColors.dangerFg(isDark),
+                disabledContentColor: colors.disabledOnSecondaryVariant,
+              ),
+            ),
+          )
+        : const SizedBox.shrink();
+
+    final tabletCategories = <(IconData, String, String, List<Widget>)>[
+      (
+        Icons.keyboard_rounded,
+        '操控与键盘',
+        '默认键盘 · 操控方式 · 滚轮',
+        [controlSection],
+      ),
+      (
+        Icons.devices_fold_rounded,
+        '平板与折叠屏',
+        layout.badgeLabel,
+        [formFactorSection],
+      ),
+      (
+        Icons.person_outline_rounded,
+        '账号与本机',
+        app.isLoggedIn ? (app.account?.username ?? '已登录') : '登录与设备码',
+        [accountHero, selfSection, logoutButton],
+      ),
+      (
+        Icons.high_quality_rounded,
+        '画面与性能',
+        '${s.desiredWidth}×${s.desiredHeight} · ${s.desiredFps}fps',
+        [videoSection],
+      ),
+      (
+        Icons.folder_copy_outlined,
+        '音频与文件传输',
+        '麦克风 · 多线程传输 · 剪贴板',
+        [audioTransferSection],
+      ),
+      (
+        Icons.dns_outlined,
+        '网络与虚拟屏',
+        'Tailscale · 自建信令 · 虚拟屏',
+        [networkDisplaySection],
+      ),
+      (
+        Icons.notifications_active_outlined,
+        '通知、被控与外观',
+        '跨设备通知 · 安全 · 关于',
+        [notificationHostSection, securityAppearanceSection],
+      ),
+    ];
+    final safeCatIdx = _tabletCategoryIndex.clamp(
+      0,
+      tabletCategories.length - 1,
+    );
 
     return MiuixScaffold(
       content: (_) {
@@ -1568,1176 +2578,185 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                   child: Center(
                     child: ConstrainedBox(
                       constraints: BoxConstraints(
-                        maxWidth: DeviceLayoutResolver.of(
-                          context,
-                          override: s.formFactorOverride,
-                        ).contentMaxWidth,
+                        maxWidth: layout.contentMaxWidth,
                       ),
-                      child: ListView(
-                        keyboardDismissBehavior:
-                            ScrollViewKeyboardDismissBehavior.onDrag,
-                        physics: const AlwaysScrollableScrollPhysics(
-                          parent: BouncingScrollPhysics(),
-                        ),
-                        padding: EdgeInsets.fromLTRB(
-                          16,
-                          headerHeight + 8,
-                          16,
-                          scrollBottom,
-                        ),
-                        children: [
-                          _AccountHeroCard(
-                            app: app,
-                            expanded: _accountMenuExpanded,
-                            avatarBusy: _avatarBusy,
-                            oauthBindBusy: _oauthBindBusy,
-                            errorText: _accountError,
-                            successText: _accountSuccess,
-                            onLogin: _openLogin,
-                            onToggleExpand: _toggleAccountMenu,
-                            onPickAvatar: _pickAndUploadAvatar,
-                            onClearAvatar: _clearAvatar,
-                            onEditNickname: () => _openNicknameDialog(
-                              app.account?.username ?? '',
-                            ),
-                            onChangeEmail: _openChangeEmailDialog,
-                            onManageRecoveryEmail: _openRecoveryEmailDialog,
-                            onSetPassword: _openSetPasswordDialog,
-                            onManageLoginKeys: _openLoginKeysDialog,
-                            onTapOAuthBinding: _handleOAuthBindingTap,
-                          ),
-                          const OsmiumSectionHeader('本机'),
-                          OsmiumSurfaceCard(
-                            child: Column(
+                      child: layout.useTwoPaneDetail
+                          ? Row(
+                              key: const ValueKey<String>('meTabletTwoPane'),
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                MiuixArrowPreference(
-                                  title: '本机设备码',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.tag_rounded,
-                                  ),
-                                  endActions: [
-                                    Flexible(
-                                      child: Text(
-                                        DeviceIdentity.formatDeviceId(
-                                          app.identity.deviceId,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: OsmiumTheme.monoStyle(
-                                          fontSize: 14,
-                                          color: colors.onSurfaceVariantSummary,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    OsmiumCopyMorph(
-                                      copied: _copied,
-                                      color: _copied
-                                          ? colors.primary
-                                          : colors.onSurfaceVariantSummary,
-                                    ),
-                                  ],
-                                  onClick: () =>
-                                      _copyDeviceCode(app.identity.deviceId),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixArrowPreference(
-                                  title: '本机名称',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.badge_outlined,
-                                  ),
-                                  endActions: [
-                                    Flexible(
-                                      child: MiuixText(
-                                        app.identity.deviceName,
-                                        style: theme.textStyles.body2,
-                                        color: colors.onSurfaceVariantSummary,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ],
-                                  onClick: () =>
-                                      _editSelfName(app.identity.deviceName),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const OsmiumSectionHeader('设备形态与折叠屏适配'),
-                          OsmiumSurfaceCard(
-                            child: Builder(
-                              builder: (context) {
-                                final detectedLayout = DeviceLayoutResolver.of(
-                                  context,
-                                  override: s.formFactorOverride,
-                                  autoTabletopDock: s.foldableAutoTabletopDock,
-                                  squareBottomDock: s.foldableSquareBottomDock,
-                                );
-                                return Column(
-                                  children: [
-                                    MiuixOverlayDropdownPreference(
-                                      title: '工作区形态（手机 / 平板 / 折叠屏）',
-                                      summary:
-                                          '当前生效：${detectedLayout.badgeLabel} · ${s.formFactorOverride.description}',
-                                      startAction: const OsmiumPrefIcon(
-                                        Icons.devices_fold_rounded,
-                                      ),
-                                      items: FormFactorOverride.values
-                                          .map((e) => e.label)
-                                          .toList(growable: false),
-                                      selectedIndex: s.formFactorOverride.index,
-                                      onSelectedIndexChange: (i) {
-                                        _update(
-                                          s.copyWith(
-                                            formFactorOverride:
-                                                FormFactorOverride.values[i
-                                                    .clamp(
-                                                      0,
-                                                      FormFactorOverride
-                                                              .values
-                                                              .length -
-                                                          1,
-                                                    )],
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                    const OsmiumCardDivider(),
-                                    MiuixOverlayDropdownPreference(
-                                      title: '折叠底座默认面板',
-                                      summary:
-                                          '双折下半屏 / 三折 2+1 侧翼默认打开的操控面板（支持一键切换）',
-                                      startAction: const OsmiumPrefIcon(
-                                        Icons.keyboard_alt_outlined,
-                                      ),
-                                      items: FoldDockTab.values
-                                          .map((e) => e.label)
-                                          .toList(growable: false),
-                                      selectedIndex:
-                                          s.foldableDefaultDockTab.index,
-                                      onSelectedIndexChange: (i) {
-                                        _update(
-                                          s.copyWith(
-                                            foldableDefaultDockTab:
-                                                FoldDockTab.values[i.clamp(
-                                                  0,
-                                                  FoldDockTab.values.length - 1,
-                                                )],
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                    const OsmiumCardDivider(),
-                                    MiuixSwitchPreference(
-                                      title: '半折悬停自动弹出底座',
-                                      summary:
-                                          '检测到双折 90° 悬停或三折局部折叠时，自动将折痕下方/侧翼转为键盘触控底座',
-                                      startAction: const OsmiumPrefIcon(
-                                        Icons.laptop_mac_rounded,
-                                      ),
-                                      value: s.foldableAutoTabletopDock,
-                                      onChanged: (v) => _update(
-                                        s.copyWith(foldableAutoTabletopDock: v),
-                                      ),
-                                    ),
-                                    const OsmiumCardDivider(),
-                                    MiuixSwitchPreference(
-                                      title: '双折方屏底部智能底座',
-                                      summary:
-                                          '大折叠全展开（近 1:1/4:3 方屏）时，将 16:9 画面下方留白转为可收起键鼠底座',
-                                      startAction: const OsmiumPrefIcon(
-                                        Icons.splitscreen_rounded,
-                                      ),
-                                      value: s.foldableSquareBottomDock,
-                                      onChanged: (v) => _update(
-                                        s.copyWith(foldableSquareBottomDock: v),
-                                      ),
-                                    ),
-                                    const OsmiumCardDivider(),
-                                    MiuixSwitchPreference(
-                                      title: '平板 / iPad 顶部 PC 快捷按键栏',
-                                      summary:
-                                          '大屏远控顶部提供可收起的 Esc/Tab/Ctrl/Alt/Win/F1-F12 与常用开关栏',
-                                      startAction: const OsmiumPrefIcon(
-                                        Icons.tablet_mac_rounded,
-                                      ),
-                                      value: s.tabletShortcutBarEnabled,
-                                      onChanged: (v) => _update(
-                                        s.copyWith(tabletShortcutBarEnabled: v),
-                                      ),
-                                    ),
-                                    const OsmiumCardDivider(),
-                                    MiuixSwitchPreference(
-                                      title: 'iPad / Mac 外接键盘 Cmd 映射为 Ctrl',
-                                      summary:
-                                          '连接 Windows 时让妙控键盘 Cmd+C/V/Z/A 直接等同 Ctrl 快捷键',
-                                      startAction: const OsmiumPrefIcon(
-                                        Icons.keyboard_command_key_rounded,
-                                      ),
-                                      value: s.mapCmdToCtrlOnRemote,
-                                      onChanged: (v) => _update(
-                                        s.copyWith(mapCmdToCtrlOnRemote: v),
-                                      ),
-                                    ),
-                                  ],
-                                );
-                              },
-                            ),
-                          ),
-                          const OsmiumSectionHeader('操控'),
-                          OsmiumSurfaceCard(
-                            child: Column(
-                              children: [
-                                MiuixOverlayDropdownPreference(
-                                  title: '默认操控方式',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.touch_app_outlined,
-                                  ),
-                                  items: const ['屏幕点控', '精细鼠标', '游戏视角'],
-                                  selectedIndex: s.controlMode.index.clamp(0, 2),
-                                  onSelectedIndexChange: (i) {
-                                    _update(
-                                      s.copyWith(
-                                        controlMode: ControlMode
-                                            .values[i.clamp(0, 2)],
-                                      ),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '单指滑屏直接拖拽',
-                                  summary: '默认关闭（单指上下滑滚动页面、长按后拖动）；卡牌/RTS 游戏可开启',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.drag_indicator_rounded,
-                                  ),
-                                  value: s.directTouchDragMode,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(directTouchDragMode: v),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: 'Windows 原生触屏',
-                                  summary: '默认关闭（硬件鼠标直触兼容游戏与滚动）；开启后发送系统触摸屏信号',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.pan_tool_alt_outlined,
-                                  ),
-                                  value: s.nativeWindowsTouch,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(nativeWindowsTouch: v),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '3D 游戏自动切相对视角',
-                                  summary: '检测到电脑游戏隐藏/锁定光标时自动启用 360° 转向',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.sports_esports_outlined,
-                                  ),
-                                  value: s.autoGameRelativeMouse,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(autoGameRelativeMouse: v),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '精细放大镜',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.zoom_in_rounded,
-                                  ),
-                                  value: s.precisionMagnifierEnabled,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(precisionMagnifierEnabled: v),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '双指缩放',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.pinch_outlined,
-                                  ),
-                                  value: s.pinchZoomEnabled,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(pinchZoomEnabled: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '触控自动弹收键盘',
-                                  summary: '触控模式下点输入框自动弹起，点外部自动收起',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.keyboard_alt_outlined,
-                                  ),
-                                  value: s.autoShowIme,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(autoShowIme: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '滚轮灵敏度',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.swap_vert_rounded,
-                                  ),
-                                  items: const [
-                                    '0.6x（精细）',
-                                    '1.0x（默认）',
-                                    '1.5x（较快）',
-                                    '2.0x（极速）',
-                                  ],
-                                  selectedIndex: s.scrollSensitivity <= 0.75
-                                      ? 0
-                                      : (s.scrollSensitivity <= 1.25
-                                            ? 1
-                                            : (s.scrollSensitivity <= 1.75
-                                                  ? 2
-                                                  : 3)),
-                                  onSelectedIndexChange: (i) {
-                                    const vals = [0.6, 1.0, 1.5, 2.0];
-                                    _update(
-                                      s.copyWith(scrollSensitivity: vals[i]),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '反转滚轮方向',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.sync_alt_rounded,
-                                  ),
-                                  value: s.reverseScrollDirection,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(reverseScrollDirection: v),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '虚拟键盘透明度',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.opacity_rounded,
-                                  ),
-                                  items: const [
-                                    '55%',
-                                    '70%',
-                                    '78%（默认）',
-                                    '90%',
-                                    '100%',
-                                  ],
-                                  selectedIndex: s.keyboardOpacity <= 0.62
-                                      ? 0
-                                      : (s.keyboardOpacity <= 0.74
-                                            ? 1
-                                            : (s.keyboardOpacity <= 0.84
-                                                  ? 2
-                                                  : (s.keyboardOpacity <= 0.95
-                                                        ? 3
-                                                        : 4))),
-                                  onSelectedIndexChange: (i) {
-                                    const vals = [0.55, 0.70, 0.78, 0.90, 1.0];
-                                    _update(
-                                      s.copyWith(keyboardOpacity: vals[i]),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '触觉反馈',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.vibration_rounded,
-                                  ),
-                                  value: s.enableHaptics,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(enableHaptics: v)),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const OsmiumSectionHeader('画面与性能'),
-                          OsmiumSurfaceCard(
-                            child: Column(
-                              children: [
-                                MiuixOverlayDropdownPreference(
-                                  title: '分辨率',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.aspect_ratio_rounded,
-                                  ),
-                                  items: _resolutions.map((r) => r.$1).toList(),
-                                  selectedIndex: _resolutionIndex(s),
-                                  onSelectedIndexChange: (i) {
-                                    final res = _resolutions[i];
-                                    _update(
-                                      s.copyWith(
-                                        desiredWidth: res.$2,
-                                        desiredHeight: res.$3,
-                                      ),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '帧率',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.speed_rounded,
-                                  ),
-                                  items: _fpsList.map((f) => '$f FPS').toList(),
-                                  selectedIndex: _fpsList
-                                      .indexOf(s.desiredFps)
-                                      .clamp(0, _fpsList.length - 1),
-                                  onSelectedIndexChange: (i) {
-                                    _update(
-                                      s.copyWith(desiredFps: _fpsList[i]),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '码率',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.data_usage_rounded,
-                                  ),
-                                  items: [
-                                    '自动',
-                                    ..._bitrates.map((b) => '${b ~/ 1000} Mbps'),
-                                  ],
-                                  selectedIndex: s.autoBitrate
-                                      ? 0
-                                      : _bitrates
-                                                .indexOf(s.desiredBitrateKbps)
-                                                .clamp(0, _bitrates.length - 1) +
-                                            1,
-                                  onSelectedIndexChange: (i) {
-                                    _update(
-                                      i == 0
-                                          ? s.copyWith(autoBitrate: true)
-                                          : s.copyWith(
-                                              autoBitrate: false,
-                                              desiredBitrateKbps:
-                                                  _bitrates[i - 1],
-                                            ),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '编码格式',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.memory_rounded,
-                                  ),
-                                  items: const ['自动', 'H.264', 'HEVC', 'AV1'],
-                                  selectedIndex: s.codecPref.index,
-                                  onSelectedIndexChange: (i) {
-                                    _update(
-                                      s.copyWith(
-                                        codecPref: VideoCodecPref.values[i],
-                                      ),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: 'HDR',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.brightness_high_rounded,
-                                  ),
-                                  value: s.enableHdr,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(enableHdr: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: 'YUV 4:4:4',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.gradient_rounded,
-                                  ),
-                                  value: s.enableYuv444,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(enableYuv444: v)),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const OsmiumSectionHeader('音频与传输'),
-                          OsmiumSurfaceCard(
-                            child: Column(
-                              children: [
-                                MiuixSwitchPreference(
-                                  title: '远程音频',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.volume_up_rounded,
-                                  ),
-                                  value: s.enableAudio,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(enableAudio: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '麦克风穿透（自动记忆）',
-                                  summary: '重连远控时自动恢复上次麦克风开关状态',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.mic_rounded,
-                                  ),
-                                  value: s.enableVirtualMic,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(enableVirtualMic: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '被控端静音（虚拟声卡）',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.headset_mic_outlined,
-                                  ),
-                                  value: s.muteHostSpeakers,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(muteHostSpeakers: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '仅使用云端中继',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.cloud_outlined,
-                                  ),
-                                  value: s.relayOnly,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(relayOnly: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '剪贴板同步',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.content_paste_rounded,
-                                  ),
-                                  value: s.sharedClipboardEnabled,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(sharedClipboardEnabled: v),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '启用文件传输',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.folder_copy_outlined,
-                                  ),
-                                  value: s.fileTransferEnabled,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(fileTransferEnabled: v),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '下载/传输并发线程数',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.tune_rounded,
-                                  ),
-                                  items: const [
-                                    '自动（独立6 / 远控3）',
-                                    '2 线程（低占用）',
-                                    '4 线程',
-                                    '6 线程',
-                                    '8 线程（高速）',
-                                    '10 线程',
-                                    '12 线程（满速）',
-                                  ],
-                                  selectedIndex: const [
-                                    0,
-                                    2,
-                                    4,
-                                    6,
-                                    8,
-                                    10,
+                                Container(
+                                  width: ui.isSpaciousTablet ? 296 : 264,
+                                  padding: EdgeInsets.fromLTRB(
+                                    ui.pageHorizontalPadding,
+                                    headerHeight + 12,
                                     12,
-                                  ].indexOf(s.fileTransferThreads).clamp(0, 6),
-                                  onSelectedIndexChange: (i) {
-                                    const vals = [0, 2, 4, 6, 8, 10, 12];
-                                    _update(
-                                      s.copyWith(fileTransferThreads: vals[i]),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '传输带宽策略',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.speed_rounded,
+                                    scrollBottom,
                                   ),
-                                  items: const [
-                                    '自动（按场景切换）',
-                                    '全速优先',
-                                    '远控画面流畅优先',
-                                  ],
-                                  selectedIndex:
-                                      s.fileTransferBandwidthProfileMode
-                                          .clamp(0, 2),
-                                  onSelectedIndexChange: (i) => _update(
-                                    s.copyWith(
-                                      fileTransferBandwidthProfileMode: i,
-                                    ),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '文件读写缓冲区',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.memory_rounded,
-                                  ),
-                                  items: const [
-                                    '64 KB（省内存）',
-                                    '128 KB',
-                                    '256 KB（默认）',
-                                    '512 KB',
-                                    '1024 KB（大文件优化）',
-                                  ],
-                                  selectedIndex: const [
-                                    64,
-                                    128,
-                                    256,
-                                    512,
-                                    1024,
-                                  ]
-                                      .indexOf(s.fileTransferBufferSizeKb)
-                                      .clamp(0, 4),
-                                  onSelectedIndexChange: (i) {
-                                    const vals = [64, 128, 256, 512, 1024];
-                                    _update(
-                                      s.copyWith(
-                                        fileTransferBufferSizeKb: vals[i],
-                                      ),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '传输滑动窗口规模',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.network_check_rounded,
-                                  ),
-                                  items: const [
-                                    '均衡 1.0x（推荐）',
-                                    '稳健省内存 0.5x',
-                                    '高吞吐 2.0x（高速局域网）',
-                                  ],
-                                  selectedIndex:
-                                      s.fileTransferWindowScale.clamp(0, 2),
-                                  onSelectedIndexChange: (i) => _update(
-                                    s.copyWith(fileTransferWindowScale: i),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '多线程分片阈值',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.splitscreen_rounded,
-                                  ),
-                                  items: const [
-                                    '自动（2 MB）',
-                                    '1 MB',
-                                    '4 MB',
-                                    '8 MB',
-                                    '16 MB',
-                                  ],
-                                  selectedIndex: const [0, 1, 4, 8, 16]
-                                      .indexOf(s.fileTransferMultiThreadMinMb)
-                                      .clamp(0, 4),
-                                  onSelectedIndexChange: (i) {
-                                    const vals = [0, 1, 4, 8, 16];
-                                    _update(
-                                      s.copyWith(
-                                        fileTransferMultiThreadMinMb: vals[i],
-                                      ),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '单次传输大小上限',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.data_saver_off_rounded,
-                                  ),
-                                  items: const [
-                                    '无上限',
-                                    '500 MB',
-                                    '2 GB',
-                                    '10 GB',
-                                  ],
-                                  selectedIndex: const [0, 500, 2048, 10240]
-                                      .indexOf(s.fileTransferMaxSizeMb)
-                                      .clamp(0, 3),
-                                  onSelectedIndexChange: (i) {
-                                    const vals = [0, 500, 2048, 10240];
-                                    _update(
-                                      s.copyWith(
-                                        fileTransferMaxSizeMb: vals[i],
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ],
-                            ),
-                          ),
-                          const OsmiumSectionHeader('网络与超级虚拟屏'),
-                          OsmiumSurfaceCard(
-                            child: Column(
-                              children: [
-                                MiuixArrowPreference(
-                                  title: '自建信令与 STUN/TURN 服务',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.dns_outlined,
-                                  ),
-                                  endActions: [
-                                    Flexible(
-                                      child: MiuixText(
-                                        s.isCustomSignalingServer ||
-                                                s.stunServerUrls.isNotEmpty ||
-                                                s.turnServerUrls.isNotEmpty
-                                            ? '已自定义'
-                                            : '官方默认',
-                                        style: theme.textStyles.body2,
-                                        color: s.isCustomSignalingServer
-                                            ? colors.primary
-                                            : colors.onSurfaceVariantSummary,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ],
-                                  onClick: () => _openNetworkConfigDialog(s),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '绕过本地系统代理',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.alt_route_rounded,
-                                  ),
-                                  value: s.bypassLocalProxy,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(bypassLocalProxy: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: 'Tailscale 优先直连',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.hub_outlined,
-                                  ),
-                                  value: s.preferTailscale,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(preferTailscale: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '连接阶段诊断',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.troubleshoot_rounded,
-                                  ),
-                                  value: s.enableConnectionDiagnostics,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(enableConnectionDiagnostics: v),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '连接时自动开启超级虚拟主屏',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.screenshot_monitor_rounded,
-                                  ),
-                                  value: s.enableVirtualDisplay,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(enableVirtualDisplay: v),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '虚拟主屏匹配本机屏幕比例',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.fit_screen_rounded,
-                                  ),
-                                  value: s.virtualDisplayMatchDeviceScreen,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(
-                                      virtualDisplayMatchDeviceScreen: v,
-                                    ),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '虚拟主屏跟随手机方向旋转',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.screen_rotation_alt_rounded,
-                                  ),
-                                  value: s.virtualDisplayAutoOrientation,
-                                  onChanged: (v) => _update(
-                                    s.copyWith(
-                                      virtualDisplayAutoOrientation: v,
-                                    ),
-                                  ),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '虚拟主屏默认缩放',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.photo_size_select_large_rounded,
-                                  ),
-                                  items: _virtualDpiPresets
-                                      .map((d) => '$d%')
-                                      .toList(),
-                                  selectedIndex: _virtualDpiPresets
-                                      .indexOf(s.virtualDisplayDpiPercent)
-                                      .clamp(0, _virtualDpiPresets.length - 1),
-                                  onSelectedIndexChange: (i) {
-                                    _update(
-                                      s.copyWith(
-                                        virtualDisplayDpiPercent:
-                                            _virtualDpiPresets[i],
-                                      ),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '虚拟主屏默认方向',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.rotate_90_degrees_cw_rounded,
-                                  ),
-                                  items: _virtualOrientLabels,
-                                  selectedIndex: s.virtualDisplayOrientation
-                                      .clamp(0, _virtualOrientLabels.length - 1),
-                                  onSelectedIndexChange: (i) {
-                                    _update(
-                                      s.copyWith(virtualDisplayOrientation: i),
-                                    );
-                                  },
-                                ),
-                              ],
-                            ),
-                          ),
-                          const OsmiumSectionHeader('跨设备通知与被控模式'),
-                          OsmiumSurfaceCard(
-                            child: Column(
-                              children: [
-                                MiuixSwitchPreference(
-                                  title: '跨设备通知同步（直连常驻）',
-                                  summary: '同一 Wi-Fi / Tailscale 下双向直传通知与验证码，免登录可用',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.notifications_active_outlined,
-                                  ),
-                                  value: s.enableNotificationMirroring,
-                                  onChanged: (v) async {
-                                    _update(
-                                      s.copyWith(
-                                        enableNotificationMirroring: v,
-                                      ),
-                                    );
-                                    if (v) {
-                                      await ref
-                                          .read(platformBridgeProvider)
-                                          .requestPostNotificationsPermission();
-                                      await _refreshNativePermissionStates();
-                                    }
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixArrowPreference(
-                                  title: '通知弹出权限（接收电脑通知）',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.notifications_none_rounded,
-                                  ),
-                                  endActions: [
-                                    MiuixText(
-                                      _postNotifGranted ? '已授权' : '点击授权',
-                                      style: theme.textStyles.body2,
-                                      color: _postNotifGranted
-                                          ? const Color(0xFF10B981)
-                                          : colors.primary,
-                                    ),
-                                  ],
-                                  onClick: () async {
-                                    OsmiumHaptics.selection();
-                                    await ref
-                                        .read(platformBridgeProvider)
-                                        .requestPostNotificationsPermission();
-                                    await _refreshNativePermissionStates();
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixArrowPreference(
-                                  title: '通知读取权限（同步手机通知到电脑）',
-                                  summary: '若 Android 13+ 灰显，请在应用信息右上角点「允许受限设置」',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.mark_chat_unread_outlined,
-                                  ),
-                                  endActions: [
-                                    MiuixText(
-                                      _notifListenerEnabled ? '已授权' : '去开启',
-                                      style: theme.textStyles.body2,
-                                      color: _notifListenerEnabled
-                                          ? const Color(0xFF10B981)
-                                          : colors.primary,
-                                    ),
-                                  ],
-                                  onClick: () async {
-                                    OsmiumHaptics.selection();
-                                    await ref
-                                        .read(platformBridgeProvider)
-                                        .openNotificationListenerSettings();
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixArrowPreference(
-                                  title: '发送测试通知到其他设备',
-                                  summary: _notifyTestFeedback,
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.send_to_mobile_outlined,
-                                  ),
-                                  onClick: () async {
-                                    OsmiumHaptics.confirm();
-                                    setState(() {
-                                      _notifyTestFeedback = '正在直连探测并发送...';
-                                    });
-                                    final res = await app
-                                        .broadcastLocalNotificationDetailed(
-                                          appName: 'Osmium Next',
-                                          title: '跨设备通知测试',
-                                          body:
-                                              '来自「${app.identity.deviceName}」的直连推送（验证码示例 849201）',
-                                          kind: 'test',
-                                          force: true,
-                                        );
-                                    if (!mounted) return;
-                                    setState(() {
-                                      _notifyTestFeedback = res.summary;
-                                    });
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixArrowPreference(
-                                  title: '信息传递助手（发消息到电脑）',
-                                  summary: '一键推送文字、链接或验证码到同网段电脑弹窗',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.chat_bubble_outline_rounded,
-                                  ),
-                                  onClick: () => _showQuickMessageDialog(app),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '通知历史保留上限',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.history_rounded,
-                                  ),
-                                  items: const ['50 条', '100 条', '200 条', '500 条'],
-                                  selectedIndex: const [50, 100, 200, 500]
-                                      .indexOf(s.notificationHistoryLimit)
-                                      .clamp(0, 3),
-                                  onSelectedIndexChange: (i) {
-                                    const vals = [50, 100, 200, 500];
-                                    _update(
-                                      s.copyWith(
-                                        notificationHistoryLimit: vals[i],
-                                      ),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '自动识别并提取验证码',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.key_rounded,
-                                  ),
-                                  value: s.autoExtractOtp,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(autoExtractOtp: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixSwitchPreference(
-                                  title: '允许本机被远程控制（Android 被控）',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.phonelink_setup_rounded,
-                                  ),
-                                  value: s.allowRemoteControl,
-                                  onChanged: (v) async {
-                                    _update(s.copyWith(allowRemoteControl: v));
-                                    if (v && !_screenCaptureReady) {
-                                      await ref
-                                          .read(platformBridgeProvider)
-                                          .requestScreenCapturePermission();
-                                      await _refreshNativePermissionStates();
-                                    }
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixArrowPreference(
-                                  title: '屏幕共享授权（MediaProjection）',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.cast_connected_rounded,
-                                  ),
-                                  endActions: [
-                                    MiuixText(
-                                      _screenCaptureReady ? '已就绪' : '点击授权',
-                                      style: theme.textStyles.body2,
-                                      color: _screenCaptureReady
-                                          ? const Color(0xFF10B981)
-                                          : colors.primary,
-                                    ),
-                                  ],
-                                  onClick: () async {
-                                    OsmiumHaptics.selection();
-                                    await ref
-                                        .read(platformBridgeProvider)
-                                        .requestScreenCapturePermission();
-                                    await _refreshNativePermissionStates();
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixArrowPreference(
-                                  title: '远程触控权限（无障碍服务）',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.touch_app_outlined,
-                                  ),
-                                  endActions: [
-                                    MiuixText(
-                                      _accessibilityEnabled ? '已开启' : '去开启',
-                                      style: theme.textStyles.body2,
-                                      color: _accessibilityEnabled
-                                          ? const Color(0xFF10B981)
-                                          : colors.primary,
-                                    ),
-                                  ],
-                                  onClick: () async {
-                                    OsmiumHaptics.selection();
-                                    await ref
-                                        .read(platformBridgeProvider)
-                                        .openAccessibilitySettings();
-                                  },
-                                ),
-                                if (s.allowRemoteControl ||
-                                    app.hostController.isActive) ...[
-                                  const OsmiumCardDivider(),
-                                  MiuixBasicComponent(
-                                    title: '本机被控状态',
-                                    startAction: const OsmiumPrefIcon(
-                                      Icons.sensors_rounded,
-                                    ),
-                                    endActions: [
-                                      Flexible(
-                                        child: MiuixText(
-                                          app.hostController.statusText,
-                                          style: theme.textStyles.body2,
-                                          color: app.hostController.isStreaming
-                                              ? const Color(0xFF10B981)
-                                              : colors.onSurfaceVariantSummary,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
+                                  child: ListView(
+                                    physics: const BouncingScrollPhysics(),
+                                    children: [
+                                      for (
+                                        var i = 0;
+                                        i < tabletCategories.length;
+                                        i++
+                                      ) ...[
+                                        GestureDetector(
+                                          key: ValueKey<String>(
+                                            'settingsTabletCat_$i',
+                                          ),
+                                          behavior: HitTestBehavior.opaque,
+                                          onTap: () {
+                                            OsmiumHaptics.selection();
+                                            setState(
+                                              () => _tabletCategoryIndex = i,
+                                            );
+                                          },
+                                          child: AnimatedContainer(
+                                            duration: const Duration(
+                                              milliseconds: 140,
+                                            ),
+                                            margin: const EdgeInsets.only(
+                                              bottom: 8,
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 13,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: safeCatIdx == i
+                                                  ? colors.primary.withValues(
+                                                      alpha: 0.16,
+                                                    )
+                                                  : colors.surfaceContainer
+                                                      .withValues(alpha: 0.55),
+                                              borderRadius:
+                                                  BorderRadius.circular(15),
+                                              border: Border.all(
+                                                color: safeCatIdx == i
+                                                    ? colors.primary.withValues(
+                                                        alpha: 0.5,
+                                                      )
+                                                    : Colors.transparent,
+                                              ),
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Icon(
+                                                  tabletCategories[i].$1,
+                                                  size: 22,
+                                                  color: safeCatIdx == i
+                                                      ? colors.primary
+                                                      : colors
+                                                          .onSurfaceVariantSummary,
+                                                ),
+                                                const SizedBox(width: 12),
+                                                Expanded(
+                                                  child: Column(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .start,
+                                                    children: [
+                                                      Text(
+                                                        tabletCategories[i].$2,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          fontFamily:
+                                                              OsmiumTheme
+                                                                  .fontFamily,
+                                                          fontSize: 15,
+                                                          fontWeight:
+                                                              safeCatIdx == i
+                                                              ? FontWeight.w700
+                                                              : FontWeight.w600,
+                                                          color: safeCatIdx == i
+                                                              ? colors.primary
+                                                              : colors
+                                                                  .onSurface,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(height: 2),
+                                                      Text(
+                                                        tabletCategories[i].$3,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: TextStyle(
+                                                          fontFamily:
+                                                              OsmiumTheme
+                                                                  .fontFamily,
+                                                          fontSize: 12,
+                                                          color: colors
+                                                              .onSurfaceVariantSummary,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
                                         ),
-                                      ),
+                                      ],
                                     ],
                                   ),
-                                ],
-                                if (app.hostController.isActive) ...[
-                                  const OsmiumCardDivider(),
-                                  MiuixArrowPreference(
-                                    title: '断开当前远程控制',
-                                    startAction: const OsmiumPrefIcon(
-                                      Icons.link_off_rounded,
-                                    ),
-                                    titleColor: MiuixBasicComponentColors(
-                                      color: OsmiumColors.dangerFg(isDark),
-                                      disabledColor:
-                                          colors.disabledOnSecondaryVariant,
-                                    ),
-                                    onClick: () {
-                                      OsmiumHaptics.confirm();
-                                      unawaited(
-                                        app.hostController.stopActiveSession(
-                                          notifyPeer: true,
-                                          reason: 'Android host user disconnected',
+                                ),
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.topLeft,
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 780,
+                                      ),
+                                      child: ListView(
+                                        keyboardDismissBehavior:
+                                            ScrollViewKeyboardDismissBehavior
+                                                .onDrag,
+                                        physics:
+                                            const AlwaysScrollableScrollPhysics(
+                                              parent: BouncingScrollPhysics(),
+                                            ),
+                                        padding: EdgeInsets.fromLTRB(
+                                          12,
+                                          headerHeight + 10,
+                                          ui.pageHorizontalPadding,
+                                          scrollBottom,
                                         ),
-                                      );
-                                    },
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                          const OsmiumSectionHeader('安全与外观'),
-                          OsmiumSurfaceCard(
-                            child: Column(
-                              children: [
-                                MiuixSwitchPreference(
-                                  title: '端到端加密',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.lock_rounded,
-                                  ),
-                                  value: s.enableEncryption,
-                                  onChanged: (v) =>
-                                      _update(s.copyWith(enableEncryption: v)),
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '性能浮窗',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.monitor_heart_outlined,
-                                  ),
-                                  items: const ['关闭', '精简', '标准', '详细'],
-                                  selectedIndex: s.osdLevel.index,
-                                  onSelectedIndexChange: (i) {
-                                    _update(
-                                      s.copyWith(osdLevel: OsdLevel.values[i]),
-                                    );
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixOverlayDropdownPreference(
-                                  title: '外观',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.palette_outlined,
-                                  ),
-                                  items: const ['跟随系统', '浅色', '深色'],
-                                  selectedIndex:
-                                      s.themePreference == ThemePreference.light
-                                      ? 1
-                                      : (s.themePreference ==
-                                                ThemePreference.dark
-                                            ? 2
-                                            : 0),
-                                  onSelectedIndexChange: (i) {
-                                    final pref = switch (i) {
-                                      1 => ThemePreference.light,
-                                      2 => ThemePreference.dark,
-                                      _ => ThemePreference.system,
-                                    };
-                                    _update(s.copyWith(themePreference: pref));
-                                  },
-                                ),
-                                const OsmiumCardDivider(),
-                                MiuixBasicComponent(
-                                  title: '当前版本',
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.info_outline_rounded,
-                                  ),
-                                  endActions: [
-                                    MiuixText(
-                                      'Osmium ${OsmiumConstants.displayVersion}',
-                                      style: theme.textStyles.body2,
-                                      color: colors.onSurfaceVariantSummary,
+                                        children:
+                                            tabletCategories[safeCatIdx].$4,
+                                      ),
                                     ),
-                                  ],
+                                  ),
                                 ),
                               ],
-                            ),
-                          ),
-                          if (app.isLoggedIn) ...[
-                            const SizedBox(height: 18),
-                            MiuixTextButton(
-                              '退出登录',
-                              onPressed: _confirmLogout,
-                              minHeight: 44,
-                              colors: MiuixButtonColors(
-                                color: OsmiumColors.dangerBg(isDark),
-                                disabledColor: colors.disabledSecondaryVariant,
-                                contentColor: OsmiumColors.dangerFg(isDark),
-                                disabledContentColor:
-                                    colors.disabledOnSecondaryVariant,
+                            )
+                          : ListView(
+                              keyboardDismissBehavior:
+                                  ScrollViewKeyboardDismissBehavior.onDrag,
+                              physics: const AlwaysScrollableScrollPhysics(
+                                parent: BouncingScrollPhysics(),
                               ),
+                              padding: EdgeInsets.fromLTRB(
+                                ui.pageHorizontalPadding,
+                                headerHeight + 8,
+                                ui.pageHorizontalPadding,
+                                scrollBottom,
+                              ),
+                              children: [
+                                accountHero,
+                                selfSection,
+                                formFactorSection,
+                                controlSection,
+                                videoSection,
+                                audioTransferSection,
+                                networkDisplaySection,
+                                notificationHostSection,
+                                securityAppearanceSection,
+                                logoutButton,
+                              ],
                             ),
-                          ],
-                        ],
-                      ),
                     ),
                   ),
                 ),
@@ -2750,6 +2769,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               child: OsmiumTopHeader(
                 title: '设置',
                 scrolled: _scrolled,
+                layout: layout,
                 actions: [
                   if (app.isLoggedIn)
                     MiuixIconButton(
@@ -2761,11 +2781,11 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                           ),
                         );
                       },
-                      minWidth: 40,
-                      minHeight: 40,
+                      minWidth: ui.topBarButtonSize,
+                      minHeight: ui.topBarButtonSize,
                       child: Icon(
                         Icons.qr_code_scanner_rounded,
-                        size: 21,
+                        size: ui.topBarIconSize + 1,
                         color: colors.onSurface,
                         semanticLabel: '扫码登录',
                       ),

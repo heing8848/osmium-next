@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../../core/layout/device_form_factor.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
 import '../../core/theme/osmium_motion.dart';
@@ -38,6 +39,7 @@ class _StandaloneFileTransferPageState
     extends ConsumerState<StandaloneFileTransferPage> {
   RemoteSessionController? _controller;
   int _tabIndex = 0; // 0 = Remote PC, 1 = Phone, 2 = Transfers
+  bool _tabletTransfersExpanded = false;
   bool _initialSendTriggered = false;
 
   // Remote PC browser state
@@ -553,6 +555,15 @@ class _StandaloneFileTransferPageState
     final theme = MiuixTheme.of(context);
     final colors = theme.colors;
     final isDark = theme.brightness == Brightness.dark;
+    final appSettings = ref.watch(
+      appControllerProvider.select((app) => app.settings),
+    );
+    final layout = DeviceLayoutResolver.of(
+      context,
+      override: appSettings.formFactorOverride,
+    );
+    final ui = layout.ui;
+    final useDualPane = layout.useTwoPaneDetail;
     final ctrl = _controller;
     final phase = ctrl?.phase ?? SessionPhase.idle;
     final connected = phase == SessionPhase.streaming;
@@ -579,8 +590,12 @@ class _StandaloneFileTransferPageState
                     isDark: isDark,
                     connected: connected,
                     routeLabel: routeLabel,
+                    ui: ui,
+                    useDualPane: useDualPane,
+                    transferCount: transfers.length,
+                    activeCount: activeCount,
                   ),
-                  if (connected)
+                  if (connected && !useDualPane)
                     _buildTabBar(
                       colors: colors,
                       isDark: isDark,
@@ -595,6 +610,80 @@ class _StandaloneFileTransferPageState
                             phase: phase,
                             statusText: ctrl?.statusText ?? '正在连接…',
                             errorMessage: ctrl?.errorMessage,
+                          )
+                        : useDualPane
+                        ? Column(
+                            key: const ValueKey<String>(
+                              'standaloneFileTransferDualPane',
+                            ),
+                            children: [
+                              Expanded(
+                                child: Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        children: [
+                                          _dualPaneHeader(
+                                            colors: colors,
+                                            icon: Icons.computer_rounded,
+                                            title: '远程电脑',
+                                          ),
+                                          Expanded(
+                                            child: _buildRemoteBrowserTab(
+                                              colors,
+                                              isDark,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Container(
+                                      width: 1,
+                                      color: colors.outline.withValues(
+                                        alpha: 0.28,
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Column(
+                                        children: [
+                                          _dualPaneHeader(
+                                            colors: colors,
+                                            icon: Icons.tablet_mac_rounded,
+                                            title: '本机存储',
+                                          ),
+                                          Expanded(
+                                            child: _buildLocalBrowserTab(
+                                              colors,
+                                              isDark,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (_tabletTransfersExpanded || activeCount > 0)
+                                Container(
+                                  height: 210,
+                                  decoration: BoxDecoration(
+                                    border: Border(
+                                      top: BorderSide(
+                                        color: colors.outline.withValues(
+                                          alpha: 0.35,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  child: _buildTransfersTab(
+                                    colors,
+                                    isDark,
+                                    transfers,
+                                  ),
+                                ),
+                            ],
                           )
                         : IndexedStack(
                             index: _tabIndex,
@@ -696,11 +785,46 @@ class _StandaloneFileTransferPageState
     );
   }
 
+  Widget _dualPaneHeader({
+    required MiuixColors colors,
+    required IconData icon,
+    required String title,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainer.withValues(alpha: 0.45),
+        border: Border(
+          bottom: BorderSide(color: colors.outline.withValues(alpha: 0.22)),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: colors.primary),
+          const SizedBox(width: 8),
+          Text(
+            title,
+            style: TextStyle(
+              fontFamily: OsmiumTheme.fontFamily,
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+              color: colors.onSurface,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTopBar({
     required MiuixColors colors,
     required bool isDark,
     required bool connected,
     required String routeLabel,
+    required DeviceUiMetrics ui,
+    required bool useDualPane,
+    required int transferCount,
+    required int activeCount,
   }) {
     final hostTitle = _remoteHostName.isNotEmpty
         ? _remoteHostName
@@ -708,9 +832,15 @@ class _StandaloneFileTransferPageState
     final subtitle = connected
         ? '${routeLabel.isNotEmpty ? "$routeLabel · " : ""}高速多线程 · 无大小上限'
         : DeviceIdentity.formatDeviceId(widget.device.deviceId);
+    final isLarge = ui.isLargeUi;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
+      padding: EdgeInsets.fromLTRB(
+        isLarge ? 14 : 8,
+        isLarge ? 10 : 8,
+        isLarge ? 16 : 12,
+        isLarge ? 10 : 8,
+      ),
       decoration: BoxDecoration(
         border: Border(
           bottom: BorderSide(
@@ -723,15 +853,15 @@ class _StandaloneFileTransferPageState
         children: [
           MiuixIconButton(
             onPressed: () => Navigator.of(context).pop(),
-            minWidth: 40,
-            minHeight: 40,
+            minWidth: ui.topBarButtonSize,
+            minHeight: ui.topBarButtonSize,
             child: Icon(
               Icons.arrow_back_ios_new_rounded,
-              size: 19,
+              size: isLarge ? 22 : 19,
               color: colors.onSurface,
             ),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 6),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -745,7 +875,7 @@ class _StandaloneFileTransferPageState
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontFamily: OsmiumTheme.fontFamily,
-                          fontSize: 16,
+                          fontSize: isLarge ? 18 : 16,
                           fontWeight: FontWeight.w600,
                           color: colors.onSurface,
                         ),
@@ -770,28 +900,48 @@ class _StandaloneFileTransferPageState
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontFamily: OsmiumTheme.fontFamily,
-                    fontSize: 11.5,
+                    fontSize: isLarge ? 13 : 11.5,
                     color: colors.onSurfaceVariantSummary,
                   ),
                 ),
               ],
             ),
           ),
+          if (connected && useDualPane) ...[
+            _SmallPillBtn(
+              icon: Icons.swap_vert_rounded,
+              label: activeCount > 0
+                  ? '传输中 ($activeCount)'
+                  : '传输列表 ($transferCount)',
+              colors: colors,
+              accent: _tabletTransfersExpanded || activeCount > 0,
+              onTap: () {
+                OsmiumHaptics.selection();
+                setState(
+                  () => _tabletTransfersExpanded = !_tabletTransfersExpanded,
+                );
+              },
+            ),
+            const SizedBox(width: 8),
+          ],
           if (connected)
             MiuixIconButton(
               onPressed: () {
                 OsmiumHaptics.selection();
-                if (_tabIndex == 0) {
+                if (useDualPane) {
+                  unawaited(_loadRemoteDirectory(_remotePath));
+                  unawaited(_loadLocalDirectory(_localPath));
+                } else if (_tabIndex == 0) {
                   unawaited(_loadRemoteDirectory(_remotePath));
                 } else if (_tabIndex == 1) {
                   unawaited(_loadLocalDirectory(_localPath));
                 }
               },
-              minWidth: 38,
-              minHeight: 38,
+              minWidth: ui.topBarButtonSize,
+              minHeight: ui.topBarButtonSize,
               child: Icon(
                 Icons.refresh_rounded,
-                size: 20,
+                size: isLarge ? 23 : 20,
                 color: colors.onSurface,
               ),
             ),
@@ -1879,31 +2029,35 @@ class _SmallPillBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isLarge = DeviceLayoutResolver.of(context).ui.isLargeUi;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: EdgeInsets.symmetric(
+          horizontal: isLarge ? 14 : 10,
+          vertical: isLarge ? 9 : 6,
+        ),
         decoration: BoxDecoration(
           color: accent
               ? colors.primary.withValues(alpha: 0.14)
               : colors.surfaceContainer,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(isLarge ? 12 : 10),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
               icon,
-              size: 14,
+              size: isLarge ? 17 : 14,
               color: accent ? colors.primary : colors.onSurface,
             ),
-            const SizedBox(width: 4),
+            SizedBox(width: isLarge ? 6 : 4),
             Text(
               label,
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
-                fontSize: 12,
+                fontSize: isLarge ? 13.5 : 12,
                 fontWeight: FontWeight.w600,
                 color: accent ? colors.primary : colors.onSurface,
               ),
@@ -1932,21 +2086,22 @@ class _SmallIconCircle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ui = DeviceLayoutResolver.of(context).ui;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Container(
-        width: 28,
-        height: 28,
+        width: ui.miniActionBtnSize,
+        height: ui.miniActionBtnSize,
         decoration: BoxDecoration(
           color: danger
               ? OsmiumColors.dangerFg(isDark).withValues(alpha: 0.14)
               : colors.onSurface.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(ui.isLargeUi ? 10 : 8),
         ),
         child: Icon(
           icon,
-          size: 16,
+          size: ui.isLargeUi ? 20 : 16,
           color: danger ? OsmiumColors.dangerFg(isDark) : colors.onSurface,
         ),
       ),

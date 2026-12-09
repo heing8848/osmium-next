@@ -154,8 +154,14 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
     final theme = MiuixTheme.of(context);
     final colors = theme.colors;
     final isDark = theme.brightness == Brightness.dark;
+    final layout = DeviceLayoutResolver.of(
+      context,
+      override: app.settings.formFactorOverride,
+    );
+    final ui = layout.ui;
+    final isLarge = ui.isLargeUi;
     final topPad = MediaQuery.paddingOf(context).top;
-    final headerHeight = topPad + OsmiumTopHeader.barHeight;
+    final headerHeight = topPad + ui.topBarHeight;
     final localId = DeviceIdentity.normalizeDeviceId(app.identity.deviceId);
     final onlinePeers = app.accountDevices
         .where(
@@ -187,6 +193,398 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
         : colors.surfaceContainer;
     final borderColor = colors.outline.withValues(alpha: isDark ? 0.16 : 0.12);
 
+    final syncCard = Container(
+      padding: EdgeInsets.all(isLarge ? 18 : 14),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: isLarge ? 44 : 36,
+                height: isLarge ? 44 : 36,
+                decoration: BoxDecoration(
+                  color: colors.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  Icons.notifications_active_rounded,
+                  color: colors.primary,
+                  size: isLarge ? 24 : 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '跨设备通知双向同步',
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: isLarge ? 16.5 : 15,
+                        fontWeight: FontWeight.w600,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      app.settings.enableNotificationMirroring
+                          ? (app.signaling.activeDirectPeerPort > 0
+                                ? 'TCP ${app.signaling.activeDirectPeerPort} 后台监听中 · 划掉后仍可接收通知${app.pendingNotificationRetryCount > 0 ? ' · 待补发 ${app.pendingNotificationRetryCount} 条' : ''}'
+                                : '局域网 / Tailscale 直连优先 · 自动识别验证码')
+                          : '已暂停系统通知自动镜像（仍可使用信息传递助手）',
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: isLarge ? 13 : 12,
+                        color: colors.onSurface.withValues(alpha: 0.62),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: app.settings.enableNotificationMirroring,
+                onChanged: (v) async {
+                  OsmiumHaptics.selection();
+                  await app.updateSettings(
+                    app.settings.copyWith(enableNotificationMirroring: v),
+                  );
+                  if (v && !_postNotifGranted) {
+                    await ref
+                        .read(platformBridgeProvider)
+                        .requestPostNotificationsPermission();
+                  }
+                  await _refreshPermissions();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: isLarge ? 10 : 8,
+            runSpacing: isLarge ? 10 : 8,
+            children: [
+              _PermChip(
+                label: _postNotifGranted ? '系统弹窗已授权' : '点此允许系统弹窗',
+                ok: _postNotifGranted,
+                large: isLarge,
+                onTap: () async {
+                  await ref
+                      .read(platformBridgeProvider)
+                      .requestPostNotificationsPermission();
+                  await _refreshPermissions();
+                },
+              ),
+              if (Platform.isAndroid)
+                _PermChip(
+                  label: _listenerEnabled
+                      ? (_listenerConnected ? '通知读取运行中' : '通知读取已开(重连中)')
+                      : '点此开启通知读取',
+                  ok: _listenerEnabled,
+                  large: isLarge,
+                  onTap: () async {
+                    await ref
+                        .read(platformBridgeProvider)
+                        .openNotificationListenerSettings();
+                  },
+                ),
+              if (Platform.isAndroid)
+                _PermChip(
+                  label: _batteryIgnored ? '后台常驻已放行' : '点此允许后台常驻',
+                  ok: _batteryIgnored,
+                  large: isLarge,
+                  onTap: () async {
+                    await ref
+                        .read(platformBridgeProvider)
+                        .requestIgnoreBatteryOptimizations();
+                    await _refreshPermissions();
+                  },
+                ),
+              _ActionPill(
+                icon: Icons.send_to_mobile_rounded,
+                label: '发测试通知',
+                large: isLarge,
+                onTap: () => unawaited(_sendTest(app)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    final composerCard = Container(
+      padding: EdgeInsets.all(isLarge ? 18 : 14),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.bolt_rounded,
+                size: isLarge ? 20 : 16,
+                color: colors.primary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '信息传递助手',
+                style: TextStyle(
+                  fontFamily: OsmiumTheme.fontFamily,
+                  fontSize: isLarge ? 16 : 14,
+                  fontWeight: FontWeight.w600,
+                  color: colors.onSurface,
+                ),
+              ),
+              const Spacer(),
+              if (_statusBanner.isNotEmpty)
+                Flexible(
+                  child: Text(
+                    _statusBanner,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: isLarge ? 12.5 : 11.5,
+                      color: colors.primary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (onlinePeers.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _SelectPill(
+                    label: '全部在线设备 (${onlinePeers.length})',
+                    selected: _selectedTargetId.isEmpty,
+                    large: isLarge,
+                    onTap: () => setState(() => _selectedTargetId = ''),
+                  ),
+                  const SizedBox(width: 8),
+                  for (final dev in onlinePeers) ...[
+                    _SelectPill(
+                      label: dev.displayName,
+                      selected:
+                          _selectedTargetId ==
+                          DeviceIdentity.normalizeDeviceId(dev.deviceId),
+                      large: isLarge,
+                      onTap: () => setState(
+                        () => _selectedTargetId =
+                            DeviceIdentity.normalizeDeviceId(dev.deviceId),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _msgCtrl,
+                  minLines: isLarge ? 2 : 1,
+                  maxLines: 4,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => unawaited(_sendQuickMessage(app)),
+                  style: TextStyle(
+                    fontFamily: OsmiumTheme.fontFamily,
+                    fontSize: isLarge ? 15 : 14,
+                    color: colors.onSurface,
+                  ),
+                  decoration: InputDecoration(
+                    hintText: '输入文字、链接或验证码，秒传至电脑…',
+                    hintStyle: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: isLarge ? 14.5 : 13.5,
+                      color: colors.onSurface.withValues(alpha: 0.45),
+                    ),
+                    filled: true,
+                    fillColor: isDark
+                        ? Colors.white.withValues(alpha: 0.06)
+                        : colors.surface,
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: isLarge ? 14 : 12,
+                      vertical: isLarge ? 12 : 10,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: borderColor),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: borderColor),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              FilledButton(
+                onPressed: _sending
+                    ? null
+                    : () => unawaited(_sendQuickMessage(app)),
+                style: FilledButton.styleFrom(
+                  minimumSize: Size(isLarge ? 62 : 52, isLarge ? 50 : 44),
+                  padding: EdgeInsets.symmetric(horizontal: isLarge ? 18 : 14),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                child: _sending
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : Icon(Icons.send_rounded, size: isLarge ? 21 : 18),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    final filterBar = Row(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _SelectPill(
+                  label: '全部 (${allItems.length})',
+                  selected: _filter == 'all',
+                  large: isLarge,
+                  onTap: () => setState(() => _filter = 'all'),
+                ),
+                const SizedBox(width: 8),
+                _SelectPill(
+                  label: '验证码',
+                  selected: _filter == 'otp',
+                  large: isLarge,
+                  onTap: () => setState(() => _filter = 'otp'),
+                ),
+                const SizedBox(width: 8),
+                _SelectPill(
+                  label: '快捷消息',
+                  selected: _filter == 'message',
+                  large: isLarge,
+                  onTap: () => setState(() => _filter = 'message'),
+                ),
+                const SizedBox(width: 8),
+                _SelectPill(
+                  label: '系统通知',
+                  selected: _filter == 'notification',
+                  large: isLarge,
+                  onTap: () => setState(() => _filter = 'notification'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (allItems.isNotEmpty)
+          TextButton(
+            onPressed: () {
+              OsmiumHaptics.selection();
+              app.clearNotifications();
+            },
+            child: Text(
+              '清空',
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: isLarge ? 14 : 12.5,
+                color: colors.onSurface.withValues(alpha: 0.65),
+              ),
+            ),
+          ),
+      ],
+    );
+
+    final List<Widget> timelineWidgets = filtered.isEmpty
+        ? [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 44),
+              decoration: BoxDecoration(
+                color: cardColor,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: borderColor),
+              ),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.mark_chat_read_outlined,
+                    size: isLarge ? 44 : 38,
+                    color: colors.onSurface.withValues(alpha: 0.35),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '暂无跨设备通知记录',
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: isLarge ? 16.5 : 15,
+                      fontWeight: FontWeight.w600,
+                      color: colors.onSurface.withValues(alpha: 0.78),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '电脑与平板/手机在同一局域网或 Tailscale 下即可直连秒达，支持一键复制验证码。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: isLarge ? 13.5 : 12.5,
+                      color: colors.onSurface.withValues(alpha: 0.54),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ]
+        : [
+            for (final item in filtered) ...[
+              _NotificationCard(
+                item: item,
+                timeText: _formatTime(item.timestampMs),
+                cardColor: cardColor,
+                borderColor: borderColor,
+                large: isLarge,
+                onCopyOtp: item.hasOtp
+                    ? () {
+                        Clipboard.setData(ClipboardData(text: item.otpCode));
+                        OsmiumHaptics.confirm();
+                        _toast('已复制验证码 ${item.otpCode}');
+                      }
+                    : null,
+                onCopyBody: () {
+                  final txt = item.body.isNotEmpty ? item.body : item.title;
+                  Clipboard.setData(ClipboardData(text: txt));
+                  OsmiumHaptics.selection();
+                  _toast('已复制内容');
+                },
+                onDelete: () => app.deleteNotification(item.id),
+              ),
+              SizedBox(height: isLarge ? 12 : 10),
+            ],
+          ];
+
     return MiuixScaffold(
       content: (_) => Stack(
         children: [
@@ -200,478 +598,79 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
             },
             child: Center(
               child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: DeviceLayoutResolver.of(
-                    context,
-                    override: app.settings.formFactorOverride,
-                  ).contentMaxWidth,
-                ),
-                child: CustomScrollView(
-                  physics: const AlwaysScrollableScrollPhysics(
-                    parent: BouncingScrollPhysics(),
-                  ),
-                  slivers: [
-                    SliverPadding(
-                      padding: EdgeInsets.fromLTRB(
-                        16,
-                        headerHeight + 10,
-                        16,
-                        widget.bottomInset + 24,
-                      ),
-                      sliver: SliverList(
-                        delegate: SliverChildListDelegate([
-                          // 1. Sync toggle + permissions strip
-                          Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: cardColor,
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(color: borderColor),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                constraints: BoxConstraints(maxWidth: layout.contentMaxWidth),
+                child: layout.useTwoPaneDetail
+                    ? Row(
+                        key: const ValueKey<String>(
+                          'notificationsTabletTwoPane',
+                        ),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SizedBox(
+                            width: ui.isSpaciousTablet ? 400 : 350,
+                            child: ListView(
+                              physics: const AlwaysScrollableScrollPhysics(
+                                parent: BouncingScrollPhysics(),
+                              ),
+                              padding: EdgeInsets.fromLTRB(
+                                ui.pageHorizontalPadding,
+                                headerHeight + 14,
+                                12,
+                                widget.bottomInset + 24,
+                              ),
                               children: [
-                                Row(
-                                  children: [
-                                    Container(
-                                      width: 36,
-                                      height: 36,
-                                      decoration: BoxDecoration(
-                                        color: colors.primary.withValues(
-                                          alpha: 0.14,
-                                        ),
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Icon(
-                                        Icons.notifications_active_rounded,
-                                        color: colors.primary,
-                                        size: 20,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 11),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            '跨设备通知双向同步',
-                                            style: TextStyle(
-                                              fontFamily: OsmiumTheme.fontFamily,
-                                              fontSize: 15,
-                                              fontWeight: FontWeight.w600,
-                                              color: colors.onSurface,
-                                            ),
-                                          ),
-                                          Text(
-                                            app.settings.enableNotificationMirroring
-                                                ? (app.signaling.activeDirectPeerPort > 0
-                                                      ? 'TCP ${app.signaling.activeDirectPeerPort} 后台监听中 · 划掉后仍可接收通知${app.pendingNotificationRetryCount > 0 ? ' · 待补发 ${app.pendingNotificationRetryCount} 条' : ''}'
-                                                      : '局域网 / Tailscale 直连优先 · 自动识别验证码')
-                                                : '已暂停系统通知自动镜像（仍可使用下方信息传递助手）',
-                                            style: TextStyle(
-                                              fontFamily: OsmiumTheme.fontFamily,
-                                              fontSize: 12,
-                                              color: colors.onSurface
-                                                  .withValues(alpha: 0.62),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    Switch(
-                                      value: app
-                                          .settings
-                                          .enableNotificationMirroring,
-                                      onChanged: (v) async {
-                                        OsmiumHaptics.selection();
-                                        await app.updateSettings(
-                                          app.settings.copyWith(
-                                            enableNotificationMirroring: v,
-                                          ),
-                                        );
-                                        if (v && !_postNotifGranted) {
-                                          await ref
-                                              .read(platformBridgeProvider)
-                                              .requestPostNotificationsPermission();
-                                        }
-                                        await _refreshPermissions();
-                                      },
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 10),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    _PermChip(
-                                      label: _postNotifGranted
-                                          ? '系统弹窗已授权'
-                                          : '点此允许系统弹窗',
-                                      ok: _postNotifGranted,
-                                      onTap: () async {
-                                        await ref
-                                            .read(platformBridgeProvider)
-                                            .requestPostNotificationsPermission();
-                                        await _refreshPermissions();
-                                      },
-                                    ),
-                                    if (Platform.isAndroid)
-                                      _PermChip(
-                                        label: _listenerEnabled
-                                            ? (_listenerConnected
-                                                  ? '通知读取运行中'
-                                                  : '通知读取已开(重连中)')
-                                            : '点此开启通知读取',
-                                        ok: _listenerEnabled,
-                                        onTap: () async {
-                                          await ref
-                                              .read(platformBridgeProvider)
-                                              .openNotificationListenerSettings();
-                                        },
-                                      ),
-                                    if (Platform.isAndroid)
-                                      _PermChip(
-                                        label: _batteryIgnored
-                                            ? '后台常驻已放行'
-                                            : '点此允许后台常驻',
-                                        ok: _batteryIgnored,
-                                        onTap: () async {
-                                          await ref
-                                              .read(platformBridgeProvider)
-                                              .requestIgnoreBatteryOptimizations();
-                                          await _refreshPermissions();
-                                        },
-                                      ),
-                                    _ActionPill(
-                                      icon: Icons.send_to_mobile_rounded,
-                                      label: '发测试通知',
-                                      onTap: () => unawaited(_sendTest(app)),
-                                    ),
-                                  ],
-                                ),
+                                syncCard,
+                                const SizedBox(height: 14),
+                                composerCard,
                               ],
                             ),
                           ),
-                          const SizedBox(height: 12),
-
-                          // 2. Quick Message Helper Composer ("信息传递助手")
-                          Container(
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: cardColor,
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(color: borderColor),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                          Expanded(
+                            child: ListView(
+                              physics: const AlwaysScrollableScrollPhysics(
+                                parent: BouncingScrollPhysics(),
+                              ),
+                              padding: EdgeInsets.fromLTRB(
+                                12,
+                                headerHeight + 14,
+                                ui.pageHorizontalPadding,
+                                widget.bottomInset + 24,
+                              ),
                               children: [
-                                Row(
-                                  children: [
-                                    Icon(
-                                      Icons.bolt_rounded,
-                                      size: 16,
-                                      color: colors.primary,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      '信息传递助手',
-                                      style: TextStyle(
-                                        fontFamily: OsmiumTheme.fontFamily,
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: colors.onSurface,
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    if (_statusBanner.isNotEmpty)
-                                      Flexible(
-                                        child: Text(
-                                          _statusBanner,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontFamily: OsmiumTheme.fontFamily,
-                                            fontSize: 11.5,
-                                            color: colors.primary,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                                if (onlinePeers.isNotEmpty) ...[
-                                  const SizedBox(height: 10),
-                                  SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    child: Row(
-                                      children: [
-                                        _SelectPill(
-                                          label:
-                                              '全部在线设备 (${onlinePeers.length})',
-                                          selected: _selectedTargetId.isEmpty,
-                                          onTap: () => setState(
-                                            () => _selectedTargetId = '',
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        for (final dev in onlinePeers) ...[
-                                          _SelectPill(
-                                            label: dev.displayName,
-                                            selected:
-                                                _selectedTargetId ==
-                                                DeviceIdentity.normalizeDeviceId(
-                                                  dev.deviceId,
-                                                ),
-                                            onTap: () => setState(
-                                              () => _selectedTargetId =
-                                                  DeviceIdentity.normalizeDeviceId(
-                                                    dev.deviceId,
-                                                  ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                                const SizedBox(height: 10),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: TextField(
-                                        controller: _msgCtrl,
-                                        minLines: 1,
-                                        maxLines: 3,
-                                        textInputAction: TextInputAction.send,
-                                        onSubmitted: (_) =>
-                                            unawaited(_sendQuickMessage(app)),
-                                        style: TextStyle(
-                                          fontFamily: OsmiumTheme.fontFamily,
-                                          fontSize: 14,
-                                          color: colors.onSurface,
-                                        ),
-                                        decoration: InputDecoration(
-                                          hintText: '输入文字、链接或验证码，秒传至电脑…',
-                                          hintStyle: TextStyle(
-                                            fontFamily: OsmiumTheme.fontFamily,
-                                            fontSize: 13.5,
-                                            color: colors.onSurface.withValues(
-                                              alpha: 0.45,
-                                            ),
-                                          ),
-                                          filled: true,
-                                          fillColor: isDark
-                                              ? Colors.white.withValues(
-                                                  alpha: 0.06,
-                                                )
-                                              : colors.surface,
-                                          contentPadding:
-                                              const EdgeInsets.symmetric(
-                                                horizontal: 12,
-                                                vertical: 10,
-                                              ),
-                                          border: OutlineInputBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              12,
-                                            ),
-                                            borderSide: BorderSide(
-                                              color: borderColor,
-                                            ),
-                                          ),
-                                          enabledBorder: OutlineInputBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              12,
-                                            ),
-                                            borderSide: BorderSide(
-                                              color: borderColor,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    FilledButton(
-                                      onPressed: _sending
-                                          ? null
-                                          : () => unawaited(
-                                              _sendQuickMessage(app),
-                                            ),
-                                      style: FilledButton.styleFrom(
-                                        minimumSize: const Size(52, 44),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 14,
-                                        ),
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            12,
-                                          ),
-                                        ),
-                                      ),
-                                      child: _sending
-                                          ? const SizedBox(
-                                              width: 16,
-                                              height: 16,
-                                              child: CircularProgressIndicator(
-                                                strokeWidth: 2,
-                                                color: Colors.white,
-                                              ),
-                                            )
-                                          : const Icon(
-                                              Icons.send_rounded,
-                                              size: 18,
-                                            ),
-                                    ),
-                                  ],
-                                ),
+                                filterBar,
+                                const SizedBox(height: 14),
+                                ...timelineWidgets,
                               ],
                             ),
                           ),
-                          const SizedBox(height: 14),
-
-                          // 3. Filter chips + Clear
-                          Row(
-                            children: [
-                              Expanded(
-                                child: SingleChildScrollView(
-                                  scrollDirection: Axis.horizontal,
-                                  child: Row(
-                                    children: [
-                                      _SelectPill(
-                                        label: '全部 (${allItems.length})',
-                                        selected: _filter == 'all',
-                                        onTap: () =>
-                                            setState(() => _filter = 'all'),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      _SelectPill(
-                                        label: '验证码',
-                                        selected: _filter == 'otp',
-                                        onTap: () =>
-                                            setState(() => _filter = 'otp'),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      _SelectPill(
-                                        label: '快捷消息',
-                                        selected: _filter == 'message',
-                                        onTap: () =>
-                                            setState(() => _filter = 'message'),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      _SelectPill(
-                                        label: '系统通知',
-                                        selected: _filter == 'notification',
-                                        onTap: () => setState(
-                                          () => _filter = 'notification',
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              if (allItems.isNotEmpty)
-                                TextButton(
-                                  onPressed: () {
-                                    OsmiumHaptics.selection();
-                                    app.clearNotifications();
-                                  },
-                                  child: Text(
-                                    '清空',
-                                    style: TextStyle(
-                                      fontFamily: OsmiumTheme.fontFamily,
-                                      fontSize: 12.5,
-                                      color: colors.onSurface.withValues(
-                                        alpha: 0.6,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
+                        ],
+                      )
+                    : CustomScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(
+                          parent: BouncingScrollPhysics(),
+                        ),
+                        slivers: [
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(
+                              ui.pageHorizontalPadding,
+                              headerHeight + 10,
+                              ui.pageHorizontalPadding,
+                              widget.bottomInset + 24,
+                            ),
+                            sliver: SliverList(
+                              delegate: SliverChildListDelegate([
+                                syncCard,
+                                const SizedBox(height: 12),
+                                composerCard,
+                                const SizedBox(height: 14),
+                                filterBar,
+                                const SizedBox(height: 10),
+                                ...timelineWidgets,
+                              ]),
+                            ),
                           ),
-                          const SizedBox(height: 10),
-
-                          // 4. Notification timeline
-                          if (filtered.isEmpty)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 20,
-                                vertical: 38,
-                              ),
-                              decoration: BoxDecoration(
-                                color: cardColor,
-                                borderRadius: BorderRadius.circular(18),
-                                border: Border.all(color: borderColor),
-                              ),
-                              child: Column(
-                                children: [
-                                  Icon(
-                                    Icons.mark_chat_read_outlined,
-                                    size: 38,
-                                    color: colors.onSurface.withValues(
-                                      alpha: 0.35,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    '暂无跨设备通知记录',
-                                    style: TextStyle(
-                                      fontFamily: OsmiumTheme.fontFamily,
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                      color: colors.onSurface.withValues(
-                                        alpha: 0.78,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    '电脑与手机在同一局域网或 Tailscale 下即可直连秒达，支持一键复制验证码。',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      fontFamily: OsmiumTheme.fontFamily,
-                                      fontSize: 12.5,
-                                      color: colors.onSurface.withValues(
-                                        alpha: 0.54,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            )
-                          else
-                            for (final item in filtered) ...[
-                              _NotificationCard(
-                                item: item,
-                                timeText: _formatTime(item.timestampMs),
-                                cardColor: cardColor,
-                                borderColor: borderColor,
-                                onCopyOtp: item.hasOtp
-                                    ? () {
-                                        Clipboard.setData(
-                                          ClipboardData(text: item.otpCode),
-                                        );
-                                        OsmiumHaptics.confirm();
-                                        _toast('已复制验证码 ${item.otpCode}');
-                                      }
-                                    : null,
-                                onCopyBody: () {
-                                  final txt = item.body.isNotEmpty
-                                      ? item.body
-                                      : item.title;
-                                  Clipboard.setData(ClipboardData(text: txt));
-                                  OsmiumHaptics.selection();
-                                  _toast('已复制内容');
-                                },
-                                onDelete: () => app.deleteNotification(item.id),
-                              ),
-                              const SizedBox(height: 10),
-                            ],
-                        ]),
+                        ],
                       ),
-                    ),
-                  ],
-                ),
               ),
             ),
           ),
@@ -682,6 +681,7 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
             child: OsmiumTopHeader(
               title: '跨设备通知',
               scrolled: _scrolled,
+              layout: layout,
               actions: [
                 IconButton(
                   onPressed: () {
@@ -692,7 +692,7 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
                   icon: Icon(
                     Icons.done_all_rounded,
                     color: colors.onSurface,
-                    size: 21,
+                    size: ui.topBarIconSize + 1,
                   ),
                 ),
               ],
@@ -705,11 +705,17 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
 }
 
 class _PermChip extends StatelessWidget {
-  const _PermChip({required this.label, required this.ok, required this.onTap});
+  const _PermChip({
+    required this.label,
+    required this.ok,
+    required this.onTap,
+    this.large = false,
+  });
 
   final String label;
   final bool ok;
   final VoidCallback onTap;
+  final bool large;
 
   @override
   Widget build(BuildContext context) {
@@ -717,10 +723,13 @@ class _PermChip extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: EdgeInsets.symmetric(
+          horizontal: large ? 13 : 10,
+          vertical: large ? 8 : 5,
+        ),
         decoration: BoxDecoration(
           color: accent.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(large ? 12 : 10),
           border: Border.all(color: accent.withValues(alpha: 0.4)),
         ),
         child: Row(
@@ -728,15 +737,15 @@ class _PermChip extends StatelessWidget {
           children: [
             Icon(
               ok ? Icons.check_circle_rounded : Icons.warning_amber_rounded,
-              size: 13.5,
+              size: large ? 16 : 13.5,
               color: accent,
             ),
-            const SizedBox(width: 4),
+            const SizedBox(width: 5),
             Text(
               label,
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
-                fontSize: 11.5,
+                fontSize: large ? 13 : 11.5,
                 fontWeight: FontWeight.w600,
                 color: accent,
               ),
@@ -753,11 +762,13 @@ class _ActionPill extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.large = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final bool large;
 
   @override
   Widget build(BuildContext context) {
@@ -765,21 +776,24 @@ class _ActionPill extends StatelessWidget {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        padding: EdgeInsets.symmetric(
+          horizontal: large ? 13 : 10,
+          vertical: large ? 8 : 5,
+        ),
         decoration: BoxDecoration(
           color: colors.primary.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(large ? 12 : 10),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 13.5, color: colors.primary),
-            const SizedBox(width: 4),
+            Icon(icon, size: large ? 16 : 13.5, color: colors.primary),
+            const SizedBox(width: 5),
             Text(
               label,
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
-                fontSize: 11.5,
+                fontSize: large ? 13 : 11.5,
                 fontWeight: FontWeight.w600,
                 color: colors.primary,
               ),
@@ -796,11 +810,13 @@ class _SelectPill extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.large = false,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final bool large;
 
   @override
   Widget build(BuildContext context) {
@@ -809,12 +825,15 @@ class _SelectPill extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        padding: EdgeInsets.symmetric(
+          horizontal: large ? 15 : 11,
+          vertical: large ? 9 : 6,
+        ),
         decoration: BoxDecoration(
           color: selected
               ? colors.primary.withValues(alpha: 0.18)
               : colors.onSurface.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(large ? 13 : 12),
           border: Border.all(
             color: selected
                 ? colors.primary.withValues(alpha: 0.55)
@@ -825,7 +844,7 @@ class _SelectPill extends StatelessWidget {
           label,
           style: TextStyle(
             fontFamily: OsmiumTheme.fontFamily,
-            fontSize: 12,
+            fontSize: large ? 13.5 : 12,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             color: selected
                 ? colors.primary
@@ -843,6 +862,7 @@ class _NotificationCard extends StatelessWidget {
     required this.timeText,
     required this.cardColor,
     required this.borderColor,
+    this.large = false,
     this.onCopyOtp,
     required this.onCopyBody,
     required this.onDelete,
@@ -852,6 +872,7 @@ class _NotificationCard extends StatelessWidget {
   final String timeText;
   final Color cardColor;
   final Color borderColor;
+  final bool large;
   final VoidCallback? onCopyOtp;
   final VoidCallback onCopyBody;
   final VoidCallback onDelete;
@@ -863,7 +884,7 @@ class _NotificationCard extends StatelessWidget {
         ? const Color(0xFF38BDF8)
         : const Color(0xFF22C55E);
     return Container(
-      padding: const EdgeInsets.all(13),
+      padding: EdgeInsets.all(large ? 16 : 13),
       decoration: BoxDecoration(
         color: cardColor,
         borderRadius: BorderRadius.circular(16),
@@ -875,10 +896,13 @@ class _NotificationCard extends StatelessWidget {
           Row(
             children: [
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                padding: EdgeInsets.symmetric(
+                  horizontal: large ? 9 : 7,
+                  vertical: large ? 3.5 : 2,
+                ),
                 decoration: BoxDecoration(
                   color: dirColor.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(7),
                 ),
                 child: Text(
                   item.isOutgoing
@@ -886,13 +910,13 @@ class _NotificationCard extends StatelessWidget {
                       : '来自 ${item.sourceDeviceName}',
                   style: TextStyle(
                     fontFamily: OsmiumTheme.fontFamily,
-                    fontSize: 11,
+                    fontSize: large ? 12.5 : 11,
                     fontWeight: FontWeight.w600,
                     color: dirColor,
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               if (item.appName.isNotEmpty)
                 Flexible(
                   child: Text(
@@ -901,7 +925,7 @@ class _NotificationCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontFamily: OsmiumTheme.fontFamily,
-                      fontSize: 11.5,
+                      fontSize: large ? 13 : 11.5,
                       color: colors.onSurface.withValues(alpha: 0.56),
                     ),
                   ),
@@ -911,64 +935,64 @@ class _NotificationCard extends StatelessWidget {
                 timeText,
                 style: TextStyle(
                   fontFamily: OsmiumTheme.fontFamily,
-                  fontSize: 11,
+                  fontSize: large ? 12.5 : 11,
                   color: colors.onSurface.withValues(alpha: 0.45),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 7),
+          SizedBox(height: large ? 10 : 7),
           if (item.title.isNotEmpty)
             Text(
               item.title,
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
-                fontSize: 14.5,
+                fontSize: large ? 16 : 14.5,
                 fontWeight: FontWeight.w600,
                 color: colors.onSurface,
               ),
             ),
           if (item.body.isNotEmpty && item.body != item.title) ...[
-            const SizedBox(height: 3),
+            const SizedBox(height: 4),
             Text(
               item.body,
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
-                fontSize: 13.5,
-                height: 1.4,
+                fontSize: large ? 14.5 : 13.5,
+                height: 1.45,
                 color: colors.onSurface.withValues(alpha: 0.78),
               ),
             ),
           ],
-          const SizedBox(height: 9),
+          SizedBox(height: large ? 12 : 9),
           Row(
             children: [
               if (onCopyOtp != null) ...[
                 GestureDetector(
                   onTap: onCopyOtp,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: large ? 14 : 10,
+                      vertical: large ? 8 : 5,
                     ),
                     decoration: BoxDecoration(
                       color: colors.primary,
-                      borderRadius: BorderRadius.circular(9),
+                      borderRadius: BorderRadius.circular(10),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.key_rounded,
-                          size: 13.5,
+                          size: large ? 16 : 13.5,
                           color: Colors.white,
                         ),
-                        const SizedBox(width: 5),
+                        const SizedBox(width: 6),
                         Text(
                           '复制验证码 ${item.otpCode}',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontFamily: OsmiumTheme.fontFamily,
-                            fontSize: 12,
+                            fontSize: large ? 13.5 : 12,
                             fontWeight: FontWeight.w600,
                             color: Colors.white,
                           ),
@@ -977,25 +1001,25 @@ class _NotificationCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
               ],
               GestureDetector(
                 onTap: onCopyBody,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 5,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: large ? 13 : 9,
+                    vertical: large ? 8 : 5,
                   ),
                   decoration: BoxDecoration(
                     color: colors.onSurface.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(9),
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
                     '复制全文',
                     style: TextStyle(
                       fontFamily: OsmiumTheme.fontFamily,
-                      fontSize: 11.5,
-                      color: colors.onSurface.withValues(alpha: 0.8),
+                      fontSize: large ? 13 : 11.5,
+                      color: colors.onSurface.withValues(alpha: 0.82),
                     ),
                   ),
                 ),
@@ -1006,17 +1030,21 @@ class _NotificationCard extends StatelessWidget {
                   item.transportLabel,
                   style: TextStyle(
                     fontFamily: OsmiumTheme.fontFamily,
-                    fontSize: 10.5,
-                    color: colors.onSurface.withValues(alpha: 0.42),
+                    fontSize: large ? 12 : 10.5,
+                    color: colors.onSurface.withValues(alpha: 0.45),
                   ),
                 ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onTap: onDelete,
-                child: Icon(
-                  Icons.delete_outline_rounded,
-                  size: 17,
-                  color: colors.onSurface.withValues(alpha: 0.45),
+                child: Padding(
+                  padding: EdgeInsets.all(large ? 8 : 4),
+                  child: Icon(
+                    Icons.delete_outline_rounded,
+                    size: large ? 21 : 17,
+                    color: colors.onSurface.withValues(alpha: 0.50),
+                  ),
                 ),
               ),
             ],

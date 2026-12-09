@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/layout/device_form_factor.dart';
 import '../../core/models/device_identity.dart';
 import '../../core/models/osmium_settings.dart';
 import '../../core/theme/osmium_motion.dart';
@@ -170,8 +171,14 @@ class _ConnectTabState extends ConsumerState<ConnectTab> {
     final theme = MiuixTheme.of(context);
     final colors = theme.colors;
     final isDark = theme.brightness == Brightness.dark;
+    final layout = DeviceLayoutResolver.of(
+      context,
+      override: app.settings.formFactorOverride,
+    );
+    final ui = layout.ui;
+    final isLarge = ui.isLargeUi;
     final topPad = MediaQuery.paddingOf(context).top;
-    final headerHeight = topPad + OsmiumTopHeader.barHeight;
+    final headerHeight = topPad + ui.topBarHeight;
     final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
     final scrollBottom = keyboardInset > 0 ? 20.0 : widget.bottomInset + 24;
 
@@ -184,6 +191,277 @@ class _ConnectTabState extends ConsumerState<ConnectTab> {
     ).isEmpty;
     final sameAccount = matched != null && accessCodeEmpty;
     final encryptionOn = app.settings.enableEncryption;
+
+    final iconBtnSize = isLarge ? 42.0 : 34.0;
+    final formCard = OsmiumSurfaceCard(
+      padding: EdgeInsets.all(isLarge ? 20 : 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          OsmiumShake(
+            key: _deviceIdShake,
+            child: MiuixTextField(
+              cornerRadius: OsmiumFieldDefaults.cornerRadius,
+              controller: _deviceIdCtrl,
+              label: '9位设备码',
+              singleLine: true,
+              keyboardType: TextInputType.number,
+              textInputAction: TextInputAction.next,
+              insideMargin: EdgeInsets.symmetric(
+                horizontal: isLarge ? 14 : 12,
+                vertical: isLarge ? 13 : 11,
+              ),
+              textStyle: OsmiumTheme.monoStyle(
+                fontSize: isLarge ? 22 : 20,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 1.8,
+                color: colors.onSurface,
+              ),
+              trailingIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  MiuixIconButton(
+                    onPressed: _pasteDeviceId,
+                    minWidth: iconBtnSize,
+                    minHeight: iconBtnSize,
+                    child: Icon(
+                      Icons.content_paste_rounded,
+                      size: isLarge ? 21 : 18,
+                      color: colors.onSurfaceVariantSummary,
+                    ),
+                  ),
+                  if (_deviceIdCtrl.text.isNotEmpty)
+                    MiuixIconButton(
+                      onPressed: () {
+                        _deviceIdCtrl.clear();
+                        OsmiumHaptics.selection();
+                      },
+                      minWidth: iconBtnSize,
+                      minHeight: iconBtnSize,
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: isLarge ? 21 : 18,
+                        color: colors.onSurfaceVariantSummary,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          MiuixTextField(
+            cornerRadius: OsmiumFieldDefaults.cornerRadius,
+            insideMargin: OsmiumFieldDefaults.floatingMargin,
+            controller: _accessCodeCtrl,
+            label: '访问密码',
+            singleLine: true,
+            obscureText: _obscureAccess,
+            textCapitalization: TextCapitalization.characters,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _connectNow(),
+            textStyle: OsmiumTheme.monoStyle(
+              fontSize: isLarge ? 17.5 : 16,
+              fontWeight: FontWeight.w500,
+              letterSpacing: 1.2,
+              color: colors.onSurface,
+            ),
+            trailingIcon: MiuixIconButton(
+              onPressed: () {
+                setState(() => _obscureAccess = !_obscureAccess);
+                OsmiumHaptics.selection();
+              },
+              minWidth: iconBtnSize,
+              minHeight: iconBtnSize,
+              child: Icon(
+                _obscureAccess
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+                size: isLarge ? 21 : 18,
+                color: colors.onSurfaceVariantSummary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              _ViewOnlyChip(
+                selected: _viewOnly,
+                large: isLarge,
+                onTap: () {
+                  OsmiumHaptics.selection();
+                  setState(() => _viewOnly = !_viewOnly);
+                },
+              ),
+              const Spacer(),
+              if (sameAccount) ...[
+                OsmiumStatusPill(
+                  label: '免密',
+                  icon: Icons.lock_open_rounded,
+                  background: colors.tertiaryContainer,
+                  foreground: colors.onTertiaryContainer,
+                ),
+                const SizedBox(width: 8),
+              ],
+              Tooltip(
+                message: encryptionOn ? '端到端加密已开启' : '端到端加密已关闭',
+                child: OsmiumIconTile(
+                  icon: encryptionOn
+                      ? Icons.lock_rounded
+                      : Icons.lock_open_rounded,
+                  size: isLarge ? 40 : 34,
+                  radius: 11,
+                  background: encryptionOn
+                      ? colors.tertiaryContainer
+                      : OsmiumColors.warnBg(isDark),
+                  foreground: encryptionOn
+                      ? colors.onTertiaryContainer
+                      : OsmiumColors.warnFg(isDark),
+                ),
+              ),
+            ],
+          ),
+          OsmiumAnimatedReveal(
+            visible: _error != null,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: OsmiumColors.dangerBg(isDark),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: MiuixText(
+                  _error ?? '请输入9位设备码',
+                  style: theme.textStyles.body2,
+                  color: OsmiumColors.dangerFg(isDark),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          SizedBox(
+            key: _connectButtonKey,
+            width: double.infinity,
+            child: MiuixButton(
+              onPressed: _connectNow,
+              colors: MiuixButtonDefaults.buttonColorsPrimary(context),
+              minWidth: 0,
+              minHeight: ui.primaryButtonHeight,
+              child: AnimatedSwitcher(
+                duration: OsmiumMotion.durationOr(context, OsmiumMotion.small),
+                switchInCurve: MiuixMotion.standardDecelerate,
+                switchOutCurve: MiuixMotion.standardAccelerate,
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: ScaleTransition(
+                    scale: Tween<double>(begin: 0.9, end: 1).animate(animation),
+                    child: child,
+                  ),
+                ),
+                child: _launching
+                    ? SizedBox(
+                        key: const ValueKey('launching'),
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: colors.onPrimary,
+                        ),
+                      )
+                    : Row(
+                        key: const ValueKey('idle'),
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.bolt_rounded,
+                            size: isLarge ? 22 : 19,
+                            color: colors.onPrimary,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '立即连接',
+                            style: TextStyle(
+                              fontSize: isLarge ? 17 : 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final historySection = app.history.isNotEmpty
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const OsmiumSectionHeader('最近连接'),
+              OsmiumSurfaceCard(
+                child: Column(
+                  children: [
+                    for (int i = 0; i < app.history.length; i++) ...[
+                      if (i > 0) const OsmiumCardDivider(),
+                      Builder(
+                        builder: (_) {
+                          final entry = app.history[i];
+                          final matched = app.accountDevices
+                              .where((d) => d.deviceId == entry.deviceId)
+                              .firstOrNull;
+                          return _HistoryRow(
+                            key: _historyKey(entry.deviceId),
+                            entry: entry,
+                            wallpaperPath: app.wallpaperPathFor(entry.deviceId),
+                            offline: matched != null && !matched.isOnline,
+                            onTap: () => _connectHistory(entry),
+                            onDelete: () =>
+                                app.removeHistoryEntry(entry.deviceId),
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          )
+        : OsmiumSurfaceCard(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 34),
+            child: Column(
+              children: [
+                Icon(
+                  Icons.history_rounded,
+                  size: 38,
+                  color: colors.onSurfaceVariantSummary.withValues(alpha: 0.45),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  '暂无最近连接记录',
+                  style: TextStyle(
+                    fontFamily: OsmiumTheme.fontFamily,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface.withValues(alpha: 0.8),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '在左侧输入 9 位设备码连接后，会自动记住设备便于一键重连。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontFamily: OsmiumTheme.fontFamily,
+                    fontSize: 13,
+                    color: colors.onSurfaceVariantSummary,
+                  ),
+                ),
+              ],
+            ),
+          );
 
     return MiuixScaffold(
       content: (_) {
@@ -203,285 +481,69 @@ class _ConnectTabState extends ConsumerState<ConnectTab> {
                 },
                 child: Center(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 720),
-                    child: ListView(
-                      keyboardDismissBehavior:
-                          ScrollViewKeyboardDismissBehavior.onDrag,
-                      physics: const AlwaysScrollableScrollPhysics(
-                        parent: BouncingScrollPhysics(),
-                      ),
-                      padding: EdgeInsets.fromLTRB(
-                        16,
-                        headerHeight + 8,
-                        16,
-                        scrollBottom,
-                      ),
-                      children: [
-                        OsmiumSurfaceCard(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
+                    constraints: BoxConstraints(
+                      maxWidth: layout.useTwoPaneDetail
+                          ? layout.contentMaxWidth
+                          : 720,
+                    ),
+                    child: layout.useTwoPaneDetail
+                        ? Row(
+                            key: const ValueKey<String>('connectTabletTwoPane'),
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              OsmiumShake(
-                                key: _deviceIdShake,
-                                child: MiuixTextField(
-                                  cornerRadius:
-                                      OsmiumFieldDefaults.cornerRadius,
-                                  controller: _deviceIdCtrl,
-                                  label: '9位设备码',
-                                  singleLine: true,
-                                  keyboardType: TextInputType.number,
-                                  textInputAction: TextInputAction.next,
-                                  insideMargin: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 11,
+                              Expanded(
+                                flex: 5,
+                                child: ListView(
+                                  keyboardDismissBehavior:
+                                      ScrollViewKeyboardDismissBehavior.onDrag,
+                                  physics: const AlwaysScrollableScrollPhysics(
+                                    parent: BouncingScrollPhysics(),
                                   ),
-                                  textStyle: OsmiumTheme.monoStyle(
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.w600,
-                                    letterSpacing: 1.8,
-                                    color: colors.onSurface,
+                                  padding: EdgeInsets.fromLTRB(
+                                    ui.pageHorizontalPadding,
+                                    headerHeight + 14,
+                                    12,
+                                    scrollBottom,
                                   ),
-                                  trailingIcon: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      MiuixIconButton(
-                                        onPressed: _pasteDeviceId,
-                                        minWidth: 34,
-                                        minHeight: 34,
-                                        child: Icon(
-                                          Icons.content_paste_rounded,
-                                          size: 18,
-                                          color: colors.onSurfaceVariantSummary,
-                                        ),
-                                      ),
-                                      if (_deviceIdCtrl.text.isNotEmpty)
-                                        MiuixIconButton(
-                                          onPressed: () {
-                                            _deviceIdCtrl.clear();
-                                            OsmiumHaptics.selection();
-                                          },
-                                          minWidth: 34,
-                                          minHeight: 34,
-                                          child: Icon(
-                                            Icons.close_rounded,
-                                            size: 18,
-                                            color:
-                                                colors.onSurfaceVariantSummary,
-                                          ),
-                                        ),
-                                    ],
-                                  ),
+                                  children: [formCard],
                                 ),
                               ),
-                              const SizedBox(height: 12),
-                              MiuixTextField(
-                                cornerRadius: OsmiumFieldDefaults.cornerRadius,
-                                insideMargin:
-                                    OsmiumFieldDefaults.floatingMargin,
-                                controller: _accessCodeCtrl,
-                                label: '访问密码',
-                                singleLine: true,
-                                obscureText: _obscureAccess,
-                                textCapitalization:
-                                    TextCapitalization.characters,
-                                textInputAction: TextInputAction.done,
-                                onSubmitted: (_) => _connectNow(),
-                                textStyle: OsmiumTheme.monoStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w500,
-                                  letterSpacing: 1.2,
-                                  color: colors.onSurface,
-                                ),
-                                trailingIcon: MiuixIconButton(
-                                  onPressed: () {
-                                    setState(
-                                      () => _obscureAccess = !_obscureAccess,
-                                    );
-                                    OsmiumHaptics.selection();
-                                  },
-                                  minWidth: 34,
-                                  minHeight: 34,
-                                  child: Icon(
-                                    _obscureAccess
-                                        ? Icons.visibility_off_outlined
-                                        : Icons.visibility_outlined,
-                                    size: 18,
-                                    color: colors.onSurfaceVariantSummary,
+                              Expanded(
+                                flex: 6,
+                                child: ListView(
+                                  keyboardDismissBehavior:
+                                      ScrollViewKeyboardDismissBehavior.onDrag,
+                                  physics: const AlwaysScrollableScrollPhysics(
+                                    parent: BouncingScrollPhysics(),
                                   ),
-                                ),
-                              ),
-                              const SizedBox(height: 14),
-                              Row(
-                                children: [
-                                  _ViewOnlyChip(
-                                    selected: _viewOnly,
-                                    onTap: () {
-                                      OsmiumHaptics.selection();
-                                      setState(() => _viewOnly = !_viewOnly);
-                                    },
+                                  padding: EdgeInsets.fromLTRB(
+                                    12,
+                                    headerHeight + 14,
+                                    ui.pageHorizontalPadding,
+                                    scrollBottom,
                                   ),
-                                  const Spacer(),
-                                  if (sameAccount) ...[
-                                    OsmiumStatusPill(
-                                      label: '免密',
-                                      icon: Icons.lock_open_rounded,
-                                      background: colors.tertiaryContainer,
-                                      foreground: colors.onTertiaryContainer,
-                                    ),
-                                    const SizedBox(width: 8),
-                                  ],
-                                  Tooltip(
-                                    message: encryptionOn
-                                        ? '端到端加密已开启'
-                                        : '端到端加密已关闭',
-                                    child: OsmiumIconTile(
-                                      icon: encryptionOn
-                                          ? Icons.lock_rounded
-                                          : Icons.lock_open_rounded,
-                                      size: 34,
-                                      radius: 11,
-                                      background: encryptionOn
-                                          ? colors.tertiaryContainer
-                                          : OsmiumColors.warnBg(isDark),
-                                      foreground: encryptionOn
-                                          ? colors.onTertiaryContainer
-                                          : OsmiumColors.warnFg(isDark),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              OsmiumAnimatedReveal(
-                                visible: _error != null,
-                                child: Padding(
-                                  padding: const EdgeInsets.only(top: 12),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 8,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: OsmiumColors.dangerBg(isDark),
-                                      borderRadius: BorderRadius.circular(12),
-                                    ),
-                                    child: MiuixText(
-                                      _error ?? '请输入9位设备码',
-                                      style: theme.textStyles.body2,
-                                      color: OsmiumColors.dangerFg(isDark),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 16),
-                              SizedBox(
-                                key: _connectButtonKey,
-                                width: double.infinity,
-                                child: MiuixButton(
-                                  onPressed: _connectNow,
-                                  colors:
-                                      MiuixButtonDefaults.buttonColorsPrimary(
-                                        context,
-                                      ),
-                                  minWidth: 0,
-                                  minHeight: 44,
-                                  child: AnimatedSwitcher(
-                                    duration: OsmiumMotion.durationOr(
-                                      context,
-                                      OsmiumMotion.small,
-                                    ),
-                                    switchInCurve:
-                                        MiuixMotion.standardDecelerate,
-                                    switchOutCurve:
-                                        MiuixMotion.standardAccelerate,
-                                    transitionBuilder: (child, animation) =>
-                                        FadeTransition(
-                                          opacity: animation,
-                                          child: ScaleTransition(
-                                            scale: Tween<double>(
-                                              begin: 0.9,
-                                              end: 1,
-                                            ).animate(animation),
-                                            child: child,
-                                          ),
-                                        ),
-                                    child: _launching
-                                        ? SizedBox(
-                                            key: const ValueKey('launching'),
-                                            width: 20,
-                                            height: 20,
-                                            child: CircularProgressIndicator(
-                                              strokeWidth: 2.2,
-                                              color: colors.onPrimary,
-                                            ),
-                                          )
-                                        : Row(
-                                            key: const ValueKey('idle'),
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(
-                                                Icons.bolt_rounded,
-                                                size: 19,
-                                                color: colors.onPrimary,
-                                              ),
-                                              const SizedBox(width: 6),
-                                              const Text(
-                                                '立即连接',
-                                                style: TextStyle(
-                                                  fontSize: 16,
-                                                  fontWeight: FontWeight.w600,
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                  ),
+                                  children: [historySection],
                                 ),
                               ),
                             ],
-                          ),
-                        ),
-                        if (app.history.isNotEmpty) ...[
-                          const OsmiumSectionHeader('最近连接'),
-                          OsmiumSurfaceCard(
-                            child: Column(
-                              children: [
-                                for (
-                                  int i = 0;
-                                  i < app.history.length;
-                                  i++
-                                ) ...[
-                                  if (i > 0) const OsmiumCardDivider(),
-                                  Builder(
-                                    builder: (_) {
-                                      final entry = app.history[i];
-                                      final matched = app.accountDevices
-                                          .where(
-                                            (d) =>
-                                                d.deviceId == entry.deviceId,
-                                          )
-                                          .firstOrNull;
-                                      return _HistoryRow(
-                                        key: _historyKey(entry.deviceId),
-                                        entry: entry,
-                                        wallpaperPath: app.wallpaperPathFor(
-                                          entry.deviceId,
-                                        ),
-                                        offline:
-                                            matched != null &&
-                                            !matched.isOnline,
-                                        onTap: () => _connectHistory(entry),
-                                        onDelete: () => app.removeHistoryEntry(
-                                          entry.deviceId,
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ],
-                              ],
+                          )
+                        : ListView(
+                            keyboardDismissBehavior:
+                                ScrollViewKeyboardDismissBehavior.onDrag,
+                            physics: const AlwaysScrollableScrollPhysics(
+                              parent: BouncingScrollPhysics(),
                             ),
+                            padding: EdgeInsets.fromLTRB(
+                              ui.pageHorizontalPadding,
+                              headerHeight + 8,
+                              ui.pageHorizontalPadding,
+                              scrollBottom,
+                            ),
+                            children: [
+                              formCard,
+                              if (app.history.isNotEmpty) historySection,
+                            ],
                           ),
-                        ],
-                      ],
-                    ),
                   ),
                 ),
               ),
@@ -490,7 +552,11 @@ class _ConnectTabState extends ConsumerState<ConnectTab> {
               top: 0,
               left: 0,
               right: 0,
-              child: OsmiumTopHeader(title: '连接', scrolled: _scrolled),
+              child: OsmiumTopHeader(
+                title: '连接',
+                scrolled: _scrolled,
+                layout: layout,
+              ),
             ),
           ],
         );
@@ -500,10 +566,15 @@ class _ConnectTabState extends ConsumerState<ConnectTab> {
 }
 
 class _ViewOnlyChip extends StatelessWidget {
-  const _ViewOnlyChip({required this.selected, required this.onTap});
+  const _ViewOnlyChip({
+    required this.selected,
+    required this.onTap,
+    this.large = false,
+  });
 
   final bool selected;
   final VoidCallback onTap;
+  final bool large;
 
   @override
   Widget build(BuildContext context) {
@@ -529,7 +600,10 @@ class _ViewOnlyChip extends StatelessWidget {
         child: AnimatedContainer(
           duration: OsmiumMotion.durationOr(context, OsmiumMotion.small),
           curve: MiuixMotion.standardDecelerate,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: EdgeInsets.symmetric(
+            horizontal: large ? 16 : 12,
+            vertical: large ? 10 : 8,
+          ),
           decoration: ShapeDecoration(
             color: background,
             shape: const StadiumBorder(),
@@ -539,7 +613,7 @@ class _ViewOnlyChip extends StatelessWidget {
             children: [
               Icon(
                 selected ? Icons.visibility_rounded : Icons.visibility_outlined,
-                size: 16,
+                size: large ? 19 : 16,
                 color: foreground,
               ),
               const SizedBox(width: 6),
@@ -547,7 +621,7 @@ class _ViewOnlyChip extends StatelessWidget {
                 '仅观看',
                 style: TextStyle(
                   fontFamily: OsmiumTheme.fontFamily,
-                  fontSize: 13,
+                  fontSize: large ? 14.5 : 13,
                   fontWeight: FontWeight.w600,
                   color: foreground,
                 ),

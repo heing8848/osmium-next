@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/osmium_constants.dart';
+import '../../../core/layout/device_form_factor.dart';
 import '../../../core/models/host_status.dart';
 import '../../../core/models/osmium_settings.dart';
 import '../../../core/models/session_scenarios.dart';
@@ -211,7 +212,12 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
           _expanded = false;
           _customizing = false;
         });
-        widget.onOpenKeyboard(KeyboardOverlayMode.systemIme);
+        widget.onOpenKeyboard(
+          widget.settings.preferredKeyboardType ==
+                  PreferredKeyboardType.pcVirtual
+              ? KeyboardOverlayMode.pcFull
+              : KeyboardOverlayMode.systemIme,
+        );
       case 'files':
         setState(() {
           _expanded = false;
@@ -551,41 +557,55 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
           ClipOval(
             child: BackdropFilter(
               filter: OsmiumGlass.filter(16),
-              child: Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: OsmiumColors.sessionGlassFill.withValues(alpha: 0.88),
-                  border: Border.all(
-                    color: _dragLocked
-                        ? const Color(0xFFF59E0B)
-                        : scenario.accent.withValues(alpha: 0.85),
-                    width: 1.6,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.42),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(scenario.icon, size: 20, color: scenario.accent),
-                    Text(
-                      scenario.shortLabel,
-                      style: const TextStyle(
-                        fontSize: 8.5,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                        height: 1.15,
+              child: Builder(
+                builder: (context) {
+                  final ui = DeviceLayoutResolver.of(
+                    context,
+                    override: widget.settings.formFactorOverride,
+                  ).ui;
+                  return Container(
+                    width: ui.floatingOrbSize,
+                    height: ui.floatingOrbSize,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: OsmiumColors.sessionGlassFill.withValues(
+                        alpha: 0.88,
                       ),
+                      border: Border.all(
+                        color: _dragLocked
+                            ? const Color(0xFFF59E0B)
+                            : scenario.accent.withValues(alpha: 0.85),
+                        width: ui.isLargeUi ? 1.8 : 1.6,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.42),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          scenario.icon,
+                          size: ui.floatingOrbIconSize,
+                          color: scenario.accent,
+                        ),
+                        Text(
+                          scenario.shortLabel,
+                          style: TextStyle(
+                            fontSize: ui.isLargeUi ? 10.5 : 8.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                            height: 1.15,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
             ),
           ),
@@ -617,15 +637,23 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
 
   Widget _buildFloatingPill(SessionScenario scenario, List<String> actionIds) {
     final topActions = actionIds.take(4).toList(growable: false);
+    final ui = DeviceLayoutResolver.of(
+      context,
+      override: widget.settings.formFactorOverride,
+    ).ui;
+    final large = ui.isLargeUi;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(24),
+      borderRadius: BorderRadius.circular(large ? 28 : 24),
       child: BackdropFilter(
         filter: OsmiumGlass.filter(16),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+          padding: EdgeInsets.symmetric(
+            horizontal: large ? 10 : 6,
+            vertical: large ? 8 : 5,
+          ),
           decoration: BoxDecoration(
             color: OsmiumColors.sessionGlassFill.withValues(alpha: 0.88),
-            borderRadius: BorderRadius.circular(24),
+            borderRadius: BorderRadius.circular(large ? 28 : 24),
             border: Border.all(
               color: scenario.accent.withValues(alpha: 0.55),
               width: 1.1,
@@ -648,23 +676,27 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                   setState(() => _expanded = true);
                 },
                 child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 5,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: large ? 12 : 8,
+                    vertical: large ? 8 : 5,
                   ),
                   decoration: BoxDecoration(
                     color: scenario.accent.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(large ? 18 : 16),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(scenario.icon, size: 14, color: scenario.accent),
-                      const SizedBox(width: 4),
+                      Icon(
+                        scenario.icon,
+                        size: large ? 18 : 14,
+                        color: scenario.accent,
+                      ),
+                      const SizedBox(width: 5),
                       Text(
                         scenario.shortLabel,
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: large ? 12.5 : 10.5,
                           fontWeight: FontWeight.w700,
                           color: scenario.accent,
                         ),
@@ -673,18 +705,18 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                   ),
                 ),
               ),
-              const SizedBox(width: 4),
+              SizedBox(width: large ? 6 : 4),
               for (final id in topActions)
                 if (SessionActionCatalog.byId[id] case final def?)
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    padding: EdgeInsets.symmetric(horizontal: large ? 3 : 2),
                     child: InkWell(
                       borderRadius: BorderRadius.circular(14),
                       onTap: () => _executeAction(def.id),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 5,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: large ? 11 : 7,
+                          vertical: large ? 7 : 5,
                         ),
                         decoration: BoxDecoration(
                           color: _isActionHighlighted(def.id)
@@ -695,12 +727,16 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(_iconForAction(def), size: 15, color: Colors.white),
-                            const SizedBox(height: 1),
+                            Icon(
+                              _iconForAction(def),
+                              size: ui.floatingPillIconSize,
+                              color: Colors.white,
+                            ),
+                            SizedBox(height: large ? 2 : 1),
                             Text(
                               _labelForAction(def),
-                              style: const TextStyle(
-                                fontSize: 9,
+                              style: TextStyle(
+                                fontSize: large ? 11 : 9,
                                 color: Colors.white70,
                                 height: 1.05,
                               ),
@@ -724,10 +760,20 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
     required HostAppContext appCtx,
   }) {
     final screen = MediaQuery.sizeOf(context);
-    final panelWidth = math.min(screen.width - 36, _customizing ? 310.0 : 268.0);
+    final ui = DeviceLayoutResolver.of(
+      context,
+      override: widget.settings.formFactorOverride,
+    ).ui;
+    final large = ui.isLargeUi;
+    final panelWidth = math.min(
+      screen.width - 36,
+      _customizing
+          ? (large ? ui.floatingPanelWidth + 36 : 310.0)
+          : ui.floatingPanelWidth,
+    );
     final maxPanelHeight = math.min(
-      screen.height * 0.76,
-      _customizing ? 430.0 : 300.0,
+      screen.height * 0.78,
+      _customizing ? (large ? 520.0 : 430.0) : (large ? 400.0 : 300.0),
     );
     final exe = appCtx.normalizedExe;
     final boundScenarioId = exe.isNotEmpty
@@ -907,19 +953,18 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                   ),
                   const SizedBox(height: 8),
 
-                  // Slim 3-column Action Grid OR Customization Drawer
+                  // Responsive Action Grid (3-col phone / 4-col tablet) OR Customization Drawer
                   if (!_customizing) ...[
                     GridView.builder(
                       shrinkWrap: true,
                       physics: const NeverScrollableScrollPhysics(),
                       itemCount: actionIds.length,
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 3,
-                            mainAxisSpacing: 6,
-                            crossAxisSpacing: 6,
-                            childAspectRatio: 1.52,
-                          ),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: large ? 4 : 3,
+                        mainAxisSpacing: large ? 8 : 6,
+                        crossAxisSpacing: large ? 8 : 6,
+                        childAspectRatio: large ? 1.38 : 1.52,
+                      ),
                       itemBuilder: (context, idx) {
                         final def = SessionActionCatalog.byId[actionIds[idx]];
                         if (def == null) return const SizedBox.shrink();
@@ -927,7 +972,7 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                         return Material(
                           color: Colors.transparent,
                           child: InkWell(
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(large ? 12 : 10),
                             onTap: () => _executeAction(def.id),
                             child: Container(
                               decoration: BoxDecoration(
@@ -936,7 +981,9 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                                         alpha: 0.26,
                                       )
                                     : Colors.white.withValues(alpha: 0.08),
-                                borderRadius: BorderRadius.circular(10),
+                                borderRadius: BorderRadius.circular(
+                                  large ? 12 : 10,
+                                ),
                                 border: Border.all(
                                   color: active
                                       ? activeScenario.accent.withValues(
@@ -951,16 +998,16 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
                                 children: [
                                   Icon(
                                     _iconForAction(def),
-                                    size: 17,
+                                    size: large ? 22 : 17,
                                     color: active
                                         ? activeScenario.accent
                                         : Colors.white,
                                   ),
-                                  const SizedBox(height: 2),
+                                  SizedBox(height: large ? 4 : 2),
                                   Text(
                                     _labelForAction(def),
                                     style: TextStyle(
-                                      fontSize: 10.5,
+                                      fontSize: large ? 12.5 : 10.5,
                                       fontWeight: active
                                           ? FontWeight.w700
                                           : FontWeight.w500,
@@ -1272,22 +1319,23 @@ class _SmallHeaderIconBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ui = DeviceLayoutResolver.of(context).ui;
     return Tooltip(
       message: tooltip,
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          width: 28,
-          height: 28,
+          width: ui.floatingHeaderBtnSize,
+          height: ui.floatingHeaderBtnSize,
           decoration: BoxDecoration(
             color: active
                 ? accent.withValues(alpha: 0.30)
                 : Colors.white.withValues(alpha: 0.10),
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(ui.isLargeUi ? 10 : 8),
           ),
           child: Icon(
             icon,
-            size: 16,
+            size: ui.isLargeUi ? 20 : 16,
             color: active ? accent : Colors.white,
           ),
         ),
@@ -1313,10 +1361,14 @@ class _ScenarioChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final large = DeviceLayoutResolver.of(context).ui.isLargeUi;
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        padding: EdgeInsets.symmetric(
+          horizontal: large ? 13 : 9,
+          vertical: large ? 7 : 5,
+        ),
         decoration: BoxDecoration(
           color: selected
               ? accent.withValues(alpha: 0.28)
@@ -1330,12 +1382,16 @@ class _ScenarioChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 13, color: selected ? accent : Colors.white70),
-            const SizedBox(width: 4),
+            Icon(
+              icon,
+              size: large ? 16 : 13,
+              color: selected ? accent : Colors.white70,
+            ),
+            const SizedBox(width: 5),
             Text(
               label,
               style: TextStyle(
-                fontSize: 11,
+                fontSize: large ? 13 : 11,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                 color: selected ? Colors.white : Colors.white70,
               ),

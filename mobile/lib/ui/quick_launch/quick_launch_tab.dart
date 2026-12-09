@@ -199,8 +199,14 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
     final theme = MiuixTheme.of(context);
     final colors = theme.colors;
     final isDark = theme.brightness == Brightness.dark;
+    final layout = DeviceLayoutResolver.of(
+      context,
+      override: app.settings.formFactorOverride,
+    );
+    final ui = layout.ui;
+    final isLarge = ui.isLargeUi;
     final topPad = MediaQuery.paddingOf(context).top;
-    final headerHeight = topPad + OsmiumTopHeader.barHeight;
+    final headerHeight = topPad + ui.topBarHeight;
     final allApps = app.quickLaunchApps;
     // Build unique device filter pills across all configured devices (Device A, Device B, ...)
     final deviceMap = <String, ({String id, String name, bool online, int count})>{};
@@ -268,73 +274,41 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                 refreshTexts: const ['下拉刷新', '松开刷新', '刷新中…', '已刷新'],
                 child: Center(
                   child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: DeviceLayoutResolver.of(
-                        context,
-                        override: app.settings.formFactorOverride,
-                      ).contentMaxWidth,
-                    ),
-                    child: CustomScrollView(
-                      physics: const AlwaysScrollableScrollPhysics(
-                        parent: BouncingScrollPhysics(),
-                      ),
-                      slivers: [
-                        if (app.isLoggedIn && allApps.isNotEmpty)
-                          SliverPadding(
-                            padding: EdgeInsets.fromLTRB(
-                              16,
-                              headerHeight + 8,
-                              16,
-                              10,
+                    constraints: BoxConstraints(maxWidth: layout.contentMaxWidth),
+                    child: (layout.useTwoPaneDetail &&
+                            app.isLoggedIn &&
+                            allApps.isNotEmpty)
+                        ? Row(
+                            key: const ValueKey<String>(
+                              'quickLaunchTabletTwoPane',
                             ),
-                            sliver: SliverToBoxAdapter(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  // Multi-device filter bar (All / Device A / Device B ...)
-                                  SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    child: Row(
-                                      children: [
-                                        _DeviceFilterChip(
-                                          label: '全部设备 (${allApps.length})',
-                                          online: null,
-                                          selected: _selectedDeviceId.isEmpty,
-                                          onTap: () => setState(
-                                            () => _selectedDeviceId = '',
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        for (final df in deviceFilters) ...[
-                                          _DeviceFilterChip(
-                                            label: '${df.name} (${df.count})',
-                                            online: df.online,
-                                            selected:
-                                                _selectedDeviceId == df.id,
-                                            onTap: () => setState(
-                                              () => _selectedDeviceId = df.id,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                  if (allApps.length > 6) ...[
-                                    const SizedBox(height: 10),
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Container(
+                                width: ui.isSpaciousTablet ? 268 : 236,
+                                padding: EdgeInsets.fromLTRB(
+                                  ui.pageHorizontalPadding,
+                                  headerHeight + 14,
+                                  12,
+                                  widget.bottomInset + 24,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
                                     TextField(
                                       controller: _searchCtrl,
                                       onChanged: (v) =>
                                           setState(() => _searchQuery = v),
                                       style: TextStyle(
                                         fontFamily: OsmiumTheme.fontFamily,
-                                        fontSize: 13.5,
+                                        fontSize: 14.5,
                                         color: colors.onSurface,
                                       ),
                                       decoration: InputDecoration(
                                         prefixIcon: Icon(
                                           Icons.search_rounded,
-                                          size: 18,
+                                          size: 20,
                                           color: colors.onSurface.withValues(
                                             alpha: 0.5,
                                           ),
@@ -349,11 +323,11 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                                                 },
                                                 icon: const Icon(
                                                   Icons.close_rounded,
-                                                  size: 16,
+                                                  size: 18,
                                                 ),
                                               )
                                             : null,
-                                        hintText: '搜索任意设备上的快捷程序…',
+                                        hintText: '搜索快捷程序…',
                                         isDense: true,
                                         filled: true,
                                         fillColor: isDark
@@ -363,143 +337,443 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                                             : colors.surfaceContainer,
                                         border: OutlineInputBorder(
                                           borderRadius: BorderRadius.circular(
-                                            12,
+                                            13,
                                           ),
                                           borderSide: BorderSide.none,
                                         ),
                                       ),
                                     ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          ),
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(
-                            16,
-                            (app.isLoggedIn && allApps.isNotEmpty)
-                                ? 4
-                                : headerHeight + 10,
-                            16,
-                            widget.bottomInset + 24,
-                          ),
-                          sliver: !app.isLoggedIn
-                              ? SliverToBoxAdapter(
-                                  child: _EmptyPromptCard(
-                                    icon: Icons.apps_rounded,
-                                    title: '登录账号以聚合多设备快速启动',
-                                    subtitle:
-                                        '登录同一账户后，可把多台电脑上的常用游戏与应用集合在同一面板，一键直达目标设备。',
-                                    actionLabel: '前往登录',
-                                    onAction: _openLogin,
-                                  ),
-                                )
-                              : allApps.isEmpty && app.refreshingQuickLaunch
-                              ? SliverToBoxAdapter(
-                                  child: Padding(
-                                    padding: const EdgeInsets.only(top: 72),
-                                    child: Center(
-                                      child: SizedBox(
-                                        width: 28,
-                                        height: 28,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2.5,
-                                          color: colors.primary,
-                                        ),
+                                    const SizedBox(height: 14),
+                                    Text(
+                                      '按设备筛选',
+                                      style: TextStyle(
+                                        fontFamily: OsmiumTheme.fontFamily,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.onSurfaceVariantSummary,
                                       ),
                                     ),
-                                  ),
-                                )
-                              : allApps.isEmpty
-                              ? SliverToBoxAdapter(
-                                  child: _EmptyPromptCard(
-                                    icon: Icons.rocket_launch_rounded,
-                                    title: '暂无快速启动程序',
-                                    subtitle:
-                                        '点击右上角「+」即可直接选择任意在线电脑并浏览添加程序，所有设备的应用都会汇总于此。',
-                                    actionLabel: '添加程序',
-                                    onAction: () =>
-                                        unawaited(_openAddQuickAppSheet(app)),
-                                  ),
-                                )
-                              : apps.isEmpty
-                              ? SliverToBoxAdapter(
-                                  child: _EmptyPromptCard(
-                                    icon: Icons.filter_list_off_rounded,
-                                    title: '当前筛选下无匹配程序',
-                                    subtitle: '可切换「全部设备」或清空关键词查看所有已配置的快捷启动项。',
-                                    actionLabel: '显示全部',
-                                    onAction: () {
-                                      _searchCtrl.clear();
-                                      setState(() {
-                                        _selectedDeviceId = '';
-                                        _searchQuery = '';
-                                      });
-                                    },
-                                  ),
-                                )
-                              : SliverLayoutBuilder(
-                                  builder: (context, constraints) {
-                                    final w = constraints.crossAxisExtent;
-                                    final cols = DeviceLayoutResolver.of(
-                                      context,
-                                      override: app.settings.formFactorOverride,
-                                    ).quickLaunchColumns(w);
-                                    return SliverGrid(
-                                      gridDelegate:
-                                          SliverGridDelegateWithFixedCrossAxisCount(
-                                            crossAxisCount: cols,
-                                            mainAxisSpacing: 18,
-                                            crossAxisSpacing: 10,
-                                            childAspectRatio: 0.72,
+                                    const SizedBox(height: 8),
+                                    Expanded(
+                                      child: ListView(
+                                        physics: const BouncingScrollPhysics(),
+                                        children: [
+                                          _TabletDeviceFilterTile(
+                                            label: '全部设备',
+                                            count: allApps.length,
+                                            online: null,
+                                            selected: _selectedDeviceId.isEmpty,
+                                            onTap: () => setState(
+                                              () => _selectedDeviceId = '',
+                                            ),
                                           ),
-                                      delegate: SliverChildBuilderDelegate((
-                                        context,
-                                        index,
-                                      ) {
-                                        final item = apps[index];
-                                        final liveDev = app.findAccountDevice(
-                                          item.deviceId,
-                                        );
-                                        final isCached =
-                                            liveDev != null ||
-                                            (app.refreshingDevices &&
-                                                item.deviceCached);
-                                        final online =
-                                            liveDev?.isOnline ??
-                                            (isCached && item.deviceOnline);
-                                        final enabled =
-                                            liveDev?.allowQuickLaunch ??
-                                            (isCached && item.allowQuickLaunch);
-                                        final allowRemote =
-                                            liveDev?.allowRemote ??
-                                            (isCached && item.allowRemote);
-                                        final busy =
-                                            liveDev?.isBeingControlled ?? false;
-                                        final deviceName =
-                                            liveDev?.displayName ??
-                                            item.deviceName;
-                                        return _LauncherIconTile(
-                                          key: _tileKey(item.id),
-                                          app: item,
-                                          deviceName: deviceName,
-                                          isCached: isCached,
-                                          isOnline: online,
-                                          isEnabled: enabled,
-                                          allowRemote: allowRemote,
-                                          isBusy: busy,
-                                          isDark: isDark,
-                                          onTap: () => _handleAppTap(item),
-                                          onLongPress: () =>
-                                              _confirmDeleteApp(app, item),
-                                        );
-                                      }, childCount: apps.length),
-                                    );
-                                  },
+                                          for (final df in deviceFilters)
+                                            _TabletDeviceFilterTile(
+                                              label: df.name,
+                                              count: df.count,
+                                              online: df.online,
+                                              selected:
+                                                  _selectedDeviceId == df.id,
+                                              onTap: () => setState(
+                                                () => _selectedDeviceId = df.id,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    SizedBox(
+                                      height: ui.primaryButtonHeight,
+                                      child: MiuixTextButton(
+                                        '+ 添加快捷程序',
+                                        onPressed: () => unawaited(
+                                          _openAddQuickAppSheet(app),
+                                        ),
+                                        colors: MiuixButtonDefaults
+                                            .buttonColorsPrimary(context),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                        ),
-                      ],
-                    ),
+                              ),
+                              Expanded(
+                                child: CustomScrollView(
+                                  physics: const AlwaysScrollableScrollPhysics(
+                                    parent: BouncingScrollPhysics(),
+                                  ),
+                                  slivers: [
+                                    SliverPadding(
+                                      padding: EdgeInsets.fromLTRB(
+                                        12,
+                                        headerHeight + 14,
+                                        ui.pageHorizontalPadding,
+                                        widget.bottomInset + 24,
+                                      ),
+                                      sliver: apps.isEmpty
+                                          ? SliverToBoxAdapter(
+                                              child: _EmptyPromptCard(
+                                                icon: Icons
+                                                    .filter_list_off_rounded,
+                                                title: '当前筛选下无匹配程序',
+                                                subtitle:
+                                                    '可切换「全部设备」或清空关键词查看所有已配置的快捷启动项。',
+                                                actionLabel: '显示全部',
+                                                onAction: () {
+                                                  _searchCtrl.clear();
+                                                  setState(() {
+                                                    _selectedDeviceId = '';
+                                                    _searchQuery = '';
+                                                  });
+                                                },
+                                              ),
+                                            )
+                                          : SliverLayoutBuilder(
+                                              builder: (context, constraints) {
+                                                final w =
+                                                    constraints.crossAxisExtent;
+                                                final cols = (w / 128)
+                                                    .floor()
+                                                    .clamp(3, 7);
+                                                return SliverGrid(
+                                                  gridDelegate:
+                                                      SliverGridDelegateWithFixedCrossAxisCount(
+                                                        crossAxisCount: cols,
+                                                        mainAxisSpacing: 22,
+                                                        crossAxisSpacing: 16,
+                                                        childAspectRatio: 0.84,
+                                                      ),
+                                                  delegate:
+                                                      SliverChildBuilderDelegate(
+                                                        (context, index) {
+                                                          final item =
+                                                              apps[index];
+                                                          final liveDev = app
+                                                              .findAccountDevice(
+                                                                item.deviceId,
+                                                              );
+                                                          final isCached =
+                                                              liveDev != null ||
+                                                              (app.refreshingDevices &&
+                                                                  item.deviceCached);
+                                                          final online =
+                                                              liveDev
+                                                                  ?.isOnline ??
+                                                              (isCached &&
+                                                                  item.deviceOnline);
+                                                          final enabled =
+                                                              liveDev
+                                                                  ?.allowQuickLaunch ??
+                                                              (isCached &&
+                                                                  item.allowQuickLaunch);
+                                                          final allowRemote =
+                                                              liveDev
+                                                                  ?.allowRemote ??
+                                                              (isCached &&
+                                                                  item.allowRemote);
+                                                          final busy =
+                                                              liveDev
+                                                                  ?.isBeingControlled ??
+                                                              false;
+                                                          final deviceName =
+                                                              liveDev
+                                                                  ?.displayName ??
+                                                              item.deviceName;
+                                                          return _LauncherIconTile(
+                                                            key: _tileKey(
+                                                              item.id,
+                                                            ),
+                                                            app: item,
+                                                            ui: ui,
+                                                            deviceName:
+                                                                deviceName,
+                                                            isCached: isCached,
+                                                            isOnline: online,
+                                                            isEnabled: enabled,
+                                                            allowRemote:
+                                                                allowRemote,
+                                                            isBusy: busy,
+                                                            isDark: isDark,
+                                                            onTap: () =>
+                                                                _handleAppTap(
+                                                                  item,
+                                                                ),
+                                                            onLongPress: () =>
+                                                                _confirmDeleteApp(
+                                                                  app,
+                                                                  item,
+                                                                ),
+                                                          );
+                                                        },
+                                                        childCount: apps.length,
+                                                      ),
+                                                );
+                                              },
+                                            ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          )
+                        : CustomScrollView(
+                            physics: const AlwaysScrollableScrollPhysics(
+                              parent: BouncingScrollPhysics(),
+                            ),
+                            slivers: [
+                              if (app.isLoggedIn && allApps.isNotEmpty)
+                                SliverPadding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    ui.pageHorizontalPadding,
+                                    headerHeight + 8,
+                                    ui.pageHorizontalPadding,
+                                    10,
+                                  ),
+                                  sliver: SliverToBoxAdapter(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        SingleChildScrollView(
+                                          scrollDirection: Axis.horizontal,
+                                          child: Row(
+                                            children: [
+                                              _DeviceFilterChip(
+                                                label:
+                                                    '全部设备 (${allApps.length})',
+                                                online: null,
+                                                selected:
+                                                    _selectedDeviceId.isEmpty,
+                                                large: isLarge,
+                                                onTap: () => setState(
+                                                  () => _selectedDeviceId = '',
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              for (final df
+                                                  in deviceFilters) ...[
+                                                _DeviceFilterChip(
+                                                  label:
+                                                      '${df.name} (${df.count})',
+                                                  online: df.online,
+                                                  selected:
+                                                      _selectedDeviceId ==
+                                                      df.id,
+                                                  large: isLarge,
+                                                  onTap: () => setState(
+                                                    () => _selectedDeviceId =
+                                                        df.id,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                              ],
+                                            ],
+                                          ),
+                                        ),
+                                        if (allApps.length > 6) ...[
+                                          const SizedBox(height: 10),
+                                          TextField(
+                                            controller: _searchCtrl,
+                                            onChanged: (v) => setState(
+                                              () => _searchQuery = v,
+                                            ),
+                                            style: TextStyle(
+                                              fontFamily:
+                                                  OsmiumTheme.fontFamily,
+                                              fontSize: isLarge ? 14.5 : 13.5,
+                                              color: colors.onSurface,
+                                            ),
+                                            decoration: InputDecoration(
+                                              prefixIcon: Icon(
+                                                Icons.search_rounded,
+                                                size: isLarge ? 20 : 18,
+                                                color: colors.onSurface
+                                                    .withValues(alpha: 0.5),
+                                              ),
+                                              suffixIcon:
+                                                  _searchQuery.isNotEmpty
+                                                  ? IconButton(
+                                                      onPressed: () {
+                                                        _searchCtrl.clear();
+                                                        setState(
+                                                          () =>
+                                                              _searchQuery = '',
+                                                        );
+                                                      },
+                                                      icon: const Icon(
+                                                        Icons.close_rounded,
+                                                        size: 16,
+                                                      ),
+                                                    )
+                                                  : null,
+                                              hintText: '搜索任意设备上的快捷程序…',
+                                              isDense: true,
+                                              filled: true,
+                                              fillColor: isDark
+                                                  ? Colors.white.withValues(
+                                                      alpha: 0.06,
+                                                    )
+                                                  : colors.surfaceContainer,
+                                              border: OutlineInputBorder(
+                                                borderRadius:
+                                                    BorderRadius.circular(12),
+                                                borderSide: BorderSide.none,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              SliverPadding(
+                                padding: EdgeInsets.fromLTRB(
+                                  ui.pageHorizontalPadding,
+                                  (app.isLoggedIn && allApps.isNotEmpty)
+                                      ? 4
+                                      : headerHeight + 10,
+                                  ui.pageHorizontalPadding,
+                                  widget.bottomInset + 24,
+                                ),
+                                sliver: !app.isLoggedIn
+                                    ? SliverToBoxAdapter(
+                                        child: _EmptyPromptCard(
+                                          icon: Icons.apps_rounded,
+                                          title: '登录账号以聚合多设备快速启动',
+                                          subtitle:
+                                              '登录同一账户后，可把多台电脑上的常用游戏与应用集合在同一面板，一键直达目标设备。',
+                                          actionLabel: '前往登录',
+                                          onAction: _openLogin,
+                                        ),
+                                      )
+                                    : allApps.isEmpty &&
+                                          app.refreshingQuickLaunch
+                                    ? SliverToBoxAdapter(
+                                        child: Padding(
+                                          padding: const EdgeInsets.only(
+                                            top: 72,
+                                          ),
+                                          child: Center(
+                                            child: SizedBox(
+                                              width: 28,
+                                              height: 28,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2.5,
+                                                color: colors.primary,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : allApps.isEmpty
+                                    ? SliverToBoxAdapter(
+                                        child: _EmptyPromptCard(
+                                          icon: Icons.rocket_launch_rounded,
+                                          title: '暂无快速启动程序',
+                                          subtitle:
+                                              '点击右上角「+」即可直接选择任意在线电脑并浏览添加程序，所有设备的应用都会汇总于此。',
+                                          actionLabel: '添加程序',
+                                          onAction: () => unawaited(
+                                            _openAddQuickAppSheet(app),
+                                          ),
+                                        ),
+                                      )
+                                    : apps.isEmpty
+                                    ? SliverToBoxAdapter(
+                                        child: _EmptyPromptCard(
+                                          icon: Icons.filter_list_off_rounded,
+                                          title: '当前筛选下无匹配程序',
+                                          subtitle:
+                                              '可切换「全部设备」或清空关键词查看所有已配置的快捷启动项。',
+                                          actionLabel: '显示全部',
+                                          onAction: () {
+                                            _searchCtrl.clear();
+                                            setState(() {
+                                              _selectedDeviceId = '';
+                                              _searchQuery = '';
+                                            });
+                                          },
+                                        ),
+                                      )
+                                    : SliverLayoutBuilder(
+                                        builder: (context, constraints) {
+                                          final w = constraints.crossAxisExtent;
+                                          final cols = isLarge
+                                              ? (w / 120).floor().clamp(4, 8)
+                                              : layout.quickLaunchColumns(w);
+                                          return SliverGrid(
+                                            gridDelegate:
+                                                SliverGridDelegateWithFixedCrossAxisCount(
+                                                  crossAxisCount: cols,
+                                                  mainAxisSpacing: isLarge
+                                                      ? 22
+                                                      : 18,
+                                                  crossAxisSpacing: isLarge
+                                                      ? 14
+                                                      : 10,
+                                                  childAspectRatio: isLarge
+                                                      ? 0.82
+                                                      : 0.72,
+                                                ),
+                                            delegate:
+                                                SliverChildBuilderDelegate((
+                                                  context,
+                                                  index,
+                                                ) {
+                                                  final item = apps[index];
+                                                  final liveDev = app
+                                                      .findAccountDevice(
+                                                        item.deviceId,
+                                                      );
+                                                  final isCached =
+                                                      liveDev != null ||
+                                                      (app.refreshingDevices &&
+                                                          item.deviceCached);
+                                                  final online =
+                                                      liveDev?.isOnline ??
+                                                      (isCached &&
+                                                          item.deviceOnline);
+                                                  final enabled =
+                                                      liveDev
+                                                          ?.allowQuickLaunch ??
+                                                      (isCached &&
+                                                          item.allowQuickLaunch);
+                                                  final allowRemote =
+                                                      liveDev?.allowRemote ??
+                                                      (isCached &&
+                                                          item.allowRemote);
+                                                  final busy =
+                                                      liveDev
+                                                          ?.isBeingControlled ??
+                                                      false;
+                                                  final deviceName =
+                                                      liveDev?.displayName ??
+                                                      item.deviceName;
+                                                  return _LauncherIconTile(
+                                                    key: _tileKey(item.id),
+                                                    app: item,
+                                                    ui: ui,
+                                                    deviceName: deviceName,
+                                                    isCached: isCached,
+                                                    isOnline: online,
+                                                    isEnabled: enabled,
+                                                    allowRemote: allowRemote,
+                                                    isBusy: busy,
+                                                    isDark: isDark,
+                                                    onTap: () =>
+                                                        _handleAppTap(item),
+                                                    onLongPress: () =>
+                                                        _confirmDeleteApp(
+                                                          app,
+                                                          item,
+                                                        ),
+                                                  );
+                                                }, childCount: apps.length),
+                                          );
+                                        },
+                                      ),
+                              ),
+                            ],
+                          ),
                   ),
                 ),
               ),
@@ -511,6 +785,7 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
               child: OsmiumTopHeader(
                 title: '快速启动',
                 scrolled: _scrolled,
+                layout: layout,
                 actions: [
                   if (app.isLoggedIn) ...[
                     IconButton(
@@ -518,7 +793,7 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                       icon: Icon(
                         Icons.add_rounded,
                         color: colors.onSurface,
-                        size: 24,
+                        size: ui.topBarIconSize + 4,
                       ),
                     ),
                     IconButton(
@@ -532,7 +807,7 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                       icon: Icon(
                         Icons.refresh_rounded,
                         color: colors.onSurface,
-                        size: 22,
+                        size: ui.topBarIconSize + 2,
                       ),
                     ),
                   ],
@@ -592,10 +867,103 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
   }
 }
 
+class _TabletDeviceFilterTile extends StatelessWidget {
+  const _TabletDeviceFilterTile({
+    required this.label,
+    required this.count,
+    required this.online,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final int count;
+  final bool? online;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = MiuixTheme.of(context).colors;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        OsmiumHaptics.selection();
+        onTap();
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        margin: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: selected
+              ? colors.primary.withValues(alpha: 0.16)
+              : colors.surfaceContainer.withValues(alpha: 0.6),
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(
+            color: selected
+                ? colors.primary.withValues(alpha: 0.5)
+                : Colors.transparent,
+          ),
+        ),
+        child: Row(
+          children: [
+            if (online != null) ...[
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: online!
+                      ? const Color(0xFF22C55E)
+                      : const Color(0xFF8E8E93),
+                ),
+              ),
+              const SizedBox(width: 9),
+            ] else ...[
+              Icon(
+                Icons.apps_rounded,
+                size: 18,
+                color: selected ? colors.primary : colors.onSurfaceVariantSummary,
+              ),
+              const SizedBox(width: 9),
+            ],
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: OsmiumTheme.fontFamily,
+                  fontSize: 14.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? colors.primary : colors.onSurface,
+                ),
+              ),
+            ),
+            Text(
+              '$count',
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: selected
+                    ? colors.primary
+                    : colors.onSurfaceVariantSummary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _LauncherIconTile extends StatelessWidget {
   const _LauncherIconTile({
     super.key,
     required this.app,
+    required this.ui,
     required this.deviceName,
     required this.isCached,
     required this.isOnline,
@@ -608,6 +976,7 @@ class _LauncherIconTile extends StatelessWidget {
   });
 
   final QuickLaunchAppDto app;
+  final DeviceUiMetrics ui;
   final String deviceName;
   final bool isCached;
   final bool isOnline;
@@ -624,6 +993,9 @@ class _LauncherIconTile extends StatelessWidget {
     final iconBytes = decodeAvatarDataUri(app.iconData);
     final isCacheLost = !isOnline && !isCached;
     final ready = isOnline && isEnabled && allowRemote && !isBusy;
+    final tileSize = ui.quickLaunchTileSize;
+    final imgSize = ui.quickLaunchIconSize;
+    final isLarge = ui.isLargeUi;
 
     final Color dotColor;
     if (!isOnline || !isEnabled) {
@@ -636,16 +1008,16 @@ class _LauncherIconTile extends StatelessWidget {
 
     Widget iconVisual = iconBytes != null
         ? ClipRRect(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(isLarge ? 14 : 10),
             child: Image.memory(
               iconBytes,
-              width: 40,
-              height: 40,
+              width: imgSize,
+              height: imgSize,
               fit: BoxFit.contain,
               gaplessPlayback: true,
               errorBuilder: (context, error, stackTrace) => Icon(
                 Icons.apps_rounded,
-                size: 28,
+                size: isLarge ? 36 : 28,
                 color: isCacheLost
                     ? colors.onSurface.withValues(alpha: 0.72)
                     : colors.primary,
@@ -654,7 +1026,7 @@ class _LauncherIconTile extends StatelessWidget {
           )
         : Icon(
             Icons.apps_rounded,
-            size: 28,
+            size: isLarge ? 36 : 28,
             color: isCacheLost
                 ? colors.onSurface.withValues(alpha: 0.72)
                 : colors.primary,
@@ -671,7 +1043,7 @@ class _LauncherIconTile extends StatelessWidget {
       onLongPress: onLongPress,
       child: MiuixPressable(
         onPressed: onTap,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(isLarge ? 22 : 18),
         feedbackType: MiuixPressFeedbackType.sink,
         sinkAmount: 0.93,
       child: Opacity(
@@ -680,19 +1052,19 @@ class _LauncherIconTile extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             SizedBox(
-              width: 60,
-              height: 60,
+              width: tileSize,
+              height: tileSize,
               child: Stack(
                 clipBehavior: Clip.none,
                 children: [
                   Container(
-                    width: 60,
-                    height: 60,
+                    width: tileSize,
+                    height: tileSize,
                     decoration: BoxDecoration(
                       color: isDark
                           ? const Color(0xFF2B2B2E)
                           : const Color(0xFFFFFFFF),
-                      borderRadius: BorderRadius.circular(16),
+                      borderRadius: BorderRadius.circular(isLarge ? 20 : 16),
                       border: Border.all(
                         color: OsmiumColors.cardBorder(isDark),
                         width: 0.9,
@@ -712,14 +1084,14 @@ class _LauncherIconTile extends StatelessWidget {
                     right: -2,
                     bottom: -2,
                     child: Container(
-                      width: 13,
-                      height: 13,
+                      width: isLarge ? 16 : 13,
+                      height: isLarge ? 16 : 13,
                       decoration: BoxDecoration(
                         color: dotColor,
                         shape: BoxShape.circle,
                         border: Border.all(
                           color: colors.background,
-                          width: 2,
+                          width: 2.2,
                         ),
                       ),
                     ),
@@ -727,7 +1099,7 @@ class _LauncherIconTile extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 7),
+            SizedBox(height: isLarge ? 9 : 7),
             Text(
               app.name,
               maxLines: 1,
@@ -735,7 +1107,7 @@ class _LauncherIconTile extends StatelessWidget {
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
-                fontSize: 12,
+                fontSize: isLarge ? 14 : 12,
                 fontWeight: FontWeight.w500,
                 height: 1.25,
                 color: colors.onSurface,
@@ -749,7 +1121,7 @@ class _LauncherIconTile extends StatelessWidget {
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
-                fontSize: 10,
+                fontSize: isLarge ? 11.5 : 10,
                 height: 1.2,
                 color: colors.onSurface.withValues(alpha: 0.54),
               ),
@@ -768,12 +1140,14 @@ class _DeviceFilterChip extends StatelessWidget {
     required this.online,
     required this.selected,
     required this.onTap,
+    this.large = false,
   });
 
   final String label;
   final bool? online;
   final bool selected;
   final VoidCallback onTap;
+  final bool large;
 
   @override
   Widget build(BuildContext context) {
@@ -785,7 +1159,10 @@ class _DeviceFilterChip extends StatelessWidget {
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        padding: EdgeInsets.symmetric(
+          horizontal: large ? 16 : 12,
+          vertical: large ? 10 : 7,
+        ),
         decoration: BoxDecoration(
           color: selected
               ? colors.primary.withValues(alpha: 0.18)
@@ -802,8 +1179,8 @@ class _DeviceFilterChip extends StatelessWidget {
           children: [
             if (online != null) ...[
               Container(
-                width: 7,
-                height: 7,
+                width: large ? 8.5 : 7,
+                height: large ? 8.5 : 7,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: online!

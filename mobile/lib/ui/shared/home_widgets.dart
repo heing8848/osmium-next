@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
 
+import '../../core/layout/device_form_factor.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
 
@@ -42,6 +43,7 @@ class OsmiumTopHeader extends StatelessWidget {
     this.actions = const [],
     this.bottom,
     this.scrolled = false,
+    this.layout,
   });
 
   final String title;
@@ -49,8 +51,14 @@ class OsmiumTopHeader extends StatelessWidget {
   final List<Widget> actions;
   final Widget? bottom;
   final bool scrolled;
+  final DeviceLayoutMetrics? layout;
 
   static const double barHeight = 56;
+
+  static double barHeightFor(
+    BuildContext context, {
+    DeviceLayoutMetrics? layout,
+  }) => (layout ?? DeviceLayoutResolver.of(context)).ui.topBarHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -58,6 +66,8 @@ class OsmiumTopHeader extends StatelessWidget {
     final colors = theme.colors;
     final isDark = theme.brightness == Brightness.dark;
     final topPad = MediaQuery.paddingOf(context).top;
+    final resolvedLayout = layout ?? DeviceLayoutResolver.of(context);
+    final ui = resolvedLayout.ui;
 
     final bar = AnimatedContainer(
       duration: OsmiumMotion.durationOr(context, OsmiumMotion.small),
@@ -79,20 +89,22 @@ class OsmiumTopHeader extends StatelessWidget {
       child: Center(
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(context).width >= 760 ? 1240 : 720,
+            maxWidth: resolvedLayout.contentMaxWidth,
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               SizedBox(
-                height: barHeight,
+                height: ui.topBarHeight,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: ui.pageHorizontalPadding,
+                  ),
                   child: Row(
                     children: [
                       if (leading != null) ...[
                         leading!,
-                        const SizedBox(width: 12),
+                        SizedBox(width: ui.isLargeUi ? 14 : 12),
                       ],
                       Expanded(
                         child: Text(
@@ -101,7 +113,7 @@ class OsmiumTopHeader extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontFamily: OsmiumTheme.fontFamily,
-                            fontSize: 22,
+                            fontSize: ui.topBarTitleSize,
                             fontWeight: FontWeight.w700,
                             height: 1.2,
                             color: colors.onSurface,

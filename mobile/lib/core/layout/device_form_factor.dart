@@ -108,6 +108,209 @@ extension FoldDockTabLabels on FoldDockTab {
   }
 }
 
+/// Ergonomic responsive sizing tokens so tablets & iPads get spacious,
+/// desktop-class buttons, typography, and drawers rather than phone-sized dp.
+@immutable
+class DeviceUiMetrics {
+  final bool isLargeUi;
+  final bool isSpaciousTablet;
+  final double topBarHeight;
+  final double topBarTitleSize;
+  final double topBarButtonSize;
+  final double topBarIconSize;
+  final double railCollapsedWidth;
+  final double railExpandedWidth;
+  final double railItemHeight;
+  final double primaryButtonHeight;
+  final double chipHeight;
+  final double chipFontSize;
+  final double cardActionHeight;
+  final double cardActionIconSize;
+  final double cardActionFontSize;
+  final double quickLaunchTileSize;
+  final double quickLaunchIconSize;
+  final double sheetMaxWidth;
+  final double pageHorizontalPadding;
+
+  // Remote session overlay sizing tokens
+  final double floatingOrbSize;
+  final double floatingOrbIconSize;
+  final double floatingPillIconSize;
+  final double floatingPanelWidth;
+  final double floatingHeaderBtnSize;
+  final double sessionRailWidth;
+  final double sessionRailPortraitHeight;
+  final double tabletDockHeight;
+  final double tabletDockKeyHeight;
+  final double tabletDockIconBtnWidth;
+  final double tabletDockIconBtnHeight;
+  final double tabletDockFnHeight;
+  final double mouseButtonSize;
+  final double mouseMiddleButtonSize;
+  final double mouseScrollWidth;
+  final double mouseScrollHeight;
+  final double pcKeyHeight;
+  final double pcModBarHeight;
+  final double pcKeyFontSize;
+  final double sessionDrawerWidth;
+  final double fileDrawerWidth;
+  final double drawerQuickTileHeight;
+  final double drawerControlHeight;
+  final double miniActionBtnSize;
+
+  const DeviceUiMetrics({
+    required this.isLargeUi,
+    required this.isSpaciousTablet,
+    required this.topBarHeight,
+    required this.topBarTitleSize,
+    required this.topBarButtonSize,
+    required this.topBarIconSize,
+    required this.railCollapsedWidth,
+    required this.railExpandedWidth,
+    required this.railItemHeight,
+    required this.primaryButtonHeight,
+    required this.chipHeight,
+    required this.chipFontSize,
+    required this.cardActionHeight,
+    required this.cardActionIconSize,
+    required this.cardActionFontSize,
+    required this.quickLaunchTileSize,
+    required this.quickLaunchIconSize,
+    required this.sheetMaxWidth,
+    required this.pageHorizontalPadding,
+    required this.floatingOrbSize,
+    required this.floatingOrbIconSize,
+    required this.floatingPillIconSize,
+    required this.floatingPanelWidth,
+    required this.floatingHeaderBtnSize,
+    required this.sessionRailWidth,
+    required this.sessionRailPortraitHeight,
+    required this.tabletDockHeight,
+    required this.tabletDockKeyHeight,
+    required this.tabletDockIconBtnWidth,
+    required this.tabletDockIconBtnHeight,
+    required this.tabletDockFnHeight,
+    required this.mouseButtonSize,
+    required this.mouseMiddleButtonSize,
+    required this.mouseScrollWidth,
+    required this.mouseScrollHeight,
+    required this.pcKeyHeight,
+    required this.pcModBarHeight,
+    required this.pcKeyFontSize,
+    required this.sessionDrawerWidth,
+    required this.fileDrawerWidth,
+    required this.drawerQuickTileHeight,
+    required this.drawerControlHeight,
+    required this.miniActionBtnSize,
+  });
+
+  factory DeviceUiMetrics.fromLayout(DeviceLayoutMetrics layout) {
+    if (layout.isPhone) {
+      return const DeviceUiMetrics(
+        isLargeUi: false,
+        isSpaciousTablet: false,
+        topBarHeight: 56,
+        topBarTitleSize: 22,
+        topBarButtonSize: 40,
+        topBarIconSize: 20,
+        railCollapsedWidth: 88,
+        railExpandedWidth: 220,
+        railItemHeight: 46,
+        primaryButtonHeight: 44,
+        chipHeight: 32,
+        chipFontSize: 12,
+        cardActionHeight: 34,
+        cardActionIconSize: 15,
+        cardActionFontSize: 12.5,
+        quickLaunchTileSize: 60,
+        quickLaunchIconSize: 40,
+        sheetMaxWidth: double.infinity,
+        pageHorizontalPadding: 16,
+        floatingOrbSize: 46,
+        floatingOrbIconSize: 20,
+        floatingPillIconSize: 15,
+        floatingPanelWidth: 268,
+        floatingHeaderBtnSize: 28,
+        sessionRailWidth: 74,
+        sessionRailPortraitHeight: 58,
+        tabletDockHeight: 46,
+        tabletDockKeyHeight: 34,
+        tabletDockIconBtnWidth: 38,
+        tabletDockIconBtnHeight: 34,
+        tabletDockFnHeight: 38,
+        mouseButtonSize: 50,
+        mouseMiddleButtonSize: 48,
+        mouseScrollWidth: 30,
+        mouseScrollHeight: 146,
+        pcKeyHeight: 34,
+        pcModBarHeight: 34,
+        pcKeyFontSize: 13,
+        sessionDrawerWidth: 348,
+        fileDrawerWidth: 360,
+        drawerQuickTileHeight: 62,
+        drawerControlHeight: 40,
+        miniActionBtnSize: 28,
+      );
+    }
+
+    final shortest = layout.viewportSize.shortestSide;
+    final width = layout.viewportSize.width;
+    final height = layout.viewportSize.height;
+    final spacious = shortest >= 700 || width >= 960;
+    // Clamp virtual PC key height gracefully if tablet is in short split-screen
+    final rawPcKeyH = spacious ? 48.0 : 42.0;
+    final clampedPcKeyH = height < 560
+        ? math.min(rawPcKeyH, 38.0)
+        : rawPcKeyH;
+
+    return DeviceUiMetrics(
+      isLargeUi: true,
+      isSpaciousTablet: spacious,
+      topBarHeight: spacious ? 68 : 62,
+      topBarTitleSize: spacious ? 26 : 24,
+      topBarButtonSize: spacious ? 48 : 44,
+      topBarIconSize: spacious ? 24 : 22,
+      railCollapsedWidth: 96,
+      railExpandedWidth: spacious ? 240 : 224,
+      railItemHeight: spacious ? 52 : 48,
+      primaryButtonHeight: spacious ? 52 : 48,
+      chipHeight: spacious ? 42 : 38,
+      chipFontSize: spacious ? 14 : 13,
+      cardActionHeight: spacious ? 44 : 40,
+      cardActionIconSize: spacious ? 19 : 17,
+      cardActionFontSize: spacious ? 14 : 13,
+      quickLaunchTileSize: spacious ? 86 : 76,
+      quickLaunchIconSize: spacious ? 54 : 48,
+      sheetMaxWidth: 560,
+      pageHorizontalPadding: spacious ? 28 : 22,
+      floatingOrbSize: spacious ? 58 : 54,
+      floatingOrbIconSize: spacious ? 26 : 24,
+      floatingPillIconSize: spacious ? 20 : 18,
+      floatingPanelWidth: spacious ? 408 : 368,
+      floatingHeaderBtnSize: spacious ? 40 : 36,
+      sessionRailWidth: spacious ? 94 : 88,
+      sessionRailPortraitHeight: spacious ? 74 : 68,
+      tabletDockHeight: spacious ? 54 : 48,
+      tabletDockKeyHeight: spacious ? 40 : 36,
+      tabletDockIconBtnWidth: spacious ? 44 : 40,
+      tabletDockIconBtnHeight: spacious ? 40 : 36,
+      tabletDockFnHeight: spacious ? 44 : 40,
+      mouseButtonSize: spacious ? 64 : 58,
+      mouseMiddleButtonSize: spacious ? 60 : 54,
+      mouseScrollWidth: spacious ? 46 : 42,
+      mouseScrollHeight: spacious ? 204 : 186,
+      pcKeyHeight: clampedPcKeyH,
+      pcModBarHeight: spacious ? 44 : 40,
+      pcKeyFontSize: spacious ? 15.5 : 14.5,
+      sessionDrawerWidth: spacious ? 452 : 416,
+      fileDrawerWidth: spacious ? 510 : 460,
+      drawerQuickTileHeight: spacious ? 76 : 70,
+      drawerControlHeight: spacious ? 48 : 44,
+      miniActionBtnSize: spacious ? 38 : 34,
+    );
+  }
+}
+
 /// Immutable resolved layout geometry & capabilities for the current frame.
 @immutable
 class DeviceLayoutMetrics {
@@ -152,33 +355,39 @@ class DeviceLayoutMetrics {
 
   bool get isLandscape => viewportSize.width >= viewportSize.height;
 
+  /// Responsive UI sizing tokens (buttons, icons, bars, keys, drawers).
+  DeviceUiMetrics get ui => DeviceUiMetrics.fromLayout(this);
+
   /// Use left-side glass NavigationRail instead of phone floating bottom dock.
   bool get useSideRailNavigation {
     if (isPhone) return false;
-    return viewportSize.width >= 680 ||
-        (isTablet && viewportSize.shortestSide >= 600) ||
+    if (isSimulatedOverride && isTablet) {
+      return viewportSize.width >= 520;
+    }
+    return viewportSize.width >= 600 ||
+        (isTablet && viewportSize.shortestSide >= 520) ||
         posture == FoldPosture.triFoldExpanded;
   }
 
-  /// Show expanded label rail on large tablets / tri-fold expanded / desktop.
+  /// Show expanded label rail on tablets / tri-fold expanded / desktop.
   bool get useExpandedSideRail =>
-      useSideRailNavigation && viewportSize.width >= 1020;
+      useSideRailNavigation && viewportSize.width >= 860;
 
-  /// Show two-pane split layouts in Notifications / Settings on wide screens.
+  /// Show two-pane master-detail split layouts across tabs on tablets / large screens.
   bool get useTwoPaneDetail =>
-      !isPhone && viewportSize.width >= 860 && viewportSize.height >= 500;
+      !isPhone && viewportSize.width >= 820 && viewportSize.height >= 480;
 
   /// Show tablet top quick Dock + PC shortcut strip during remote sessions.
   bool get supportsTabletSessionDock =>
       isTablet ||
       posture == FoldPosture.triFoldExpanded ||
-      (isFoldable && !isSplitDockActive && viewportSize.shortestSide >= 580);
+      (isFoldable && !isSplitDockActive && viewportSize.shortestSide >= 520);
 
   /// Recommended max content width for home tabs.
   double get contentMaxWidth {
     if (isPhone) return 720;
-    if (viewportSize.width >= 1200) return 1240;
-    if (viewportSize.width >= 900) return 1080;
+    if (viewportSize.width >= 1200) return 1320;
+    if (viewportSize.width >= 900) return 1140;
     return math.max(720, viewportSize.width - 32);
   }
 
@@ -615,13 +824,15 @@ class DeviceLayoutResolver {
       );
     }
 
-    // 4. Heuristic square-unfolded foldable fallback (for OEMs that omit DisplayFeature)
+    // 4. Heuristic square-unfolded foldable fallback (for OEMs that omit DisplayFeature).
+    // Tightened so 4:3 / 7:5 Android tablets and tablet split-screen windows
+    // (e.g. 640x760, 720x840) are NOT hijacked into foldableDual.
     final looksLikeSquareFoldable =
         !isApplePlatform &&
-        shortest >= 580 &&
-        longest <= 920 &&
-        aspect >= 0.84 &&
-        aspect <= 1.18;
+        shortest >= 620 &&
+        longest <= 880 &&
+        aspect >= 0.88 &&
+        aspect <= 1.14;
     if (looksLikeSquareFoldable) {
       if ((squareBottomDock || manualDockExpanded) && !dockCollapsedByUser) {
         return _buildSyntheticBottomSplit(
@@ -648,8 +859,13 @@ class DeviceLayoutResolver {
       );
     }
 
-    // 5. Tablet / iPad (>= 600dp shortestSide)
-    if (shortest >= 600) {
+    // 5. Tablet / iPad:
+    // - Standard 9"–14" tablets (>= 600dp shortestSide)
+    // - Compact 8"–8.8" Android tablets (e.g. Legion Y700 / Redmi Pad SE 8.7"
+    //   at 533dp shortestSide), scaled 10"–11" tablets, and iPad 50/50 Split View
+    //   (~592x834) all have shortest >= 520dp && longest >= 740dp, whereas all
+    //   smartphones stay <= 450dp shortestSide.
+    if (shortest >= 600 || (shortest >= 520 && longest >= 740)) {
       if (manualDockExpanded && !dockCollapsedByUser) {
         return _buildSyntheticRightOrBottomSplit(
           size: size,

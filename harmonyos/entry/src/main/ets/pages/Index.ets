@@ -191,6 +191,9 @@ struct Index {
   @State signalingUrl: string = 'wss://api.osmiumremote.org';
   @State preferTailscale: boolean = true;
   @State formOverride: string = 'auto';
+  @State preferredKeyboardMode: string = 'pc'; // 'pc' | 'system'
+  @State systemImeVisible: boolean = false;
+  @State systemImeDraft: string = '';
   @State dockTab: string = 'keyboard'; // 'keyboard' | 'trackpad' | 'macros'
   @State dockCollapsed: boolean = false;
   @State ctrlSticky: boolean = false;
@@ -246,10 +249,31 @@ struct Index {
     if (this.isFoldable && (isHalfFolded || (shortest >= 540 && aspect >= 0.78 && aspect <= 1.28))) {
       return 'foldDual';
     }
-    if (this.deviceType === 'tablet' || this.deviceType === '2in1' || shortest >= 600) {
+    if (this.deviceType === 'tablet' || this.deviceType === '2in1' || shortest >= 520) {
       return 'tablet';
     }
     return 'phone';
+  }
+
+  private isLargeScreen(): boolean {
+    return this.getEffectiveForm() !== 'phone';
+  }
+
+  private togglePreferredKeyboard(): void {
+    if (this.preferredKeyboardMode === 'system') {
+      this.systemImeVisible = !this.systemImeVisible;
+    } else {
+      this.systemImeVisible = false;
+      this.dockTab = 'keyboard';
+      if (this.isDockActive()) {
+        this.dockCollapsed = true;
+      } else {
+        this.dockCollapsed = false;
+        if (this.getEffectiveForm() !== 'foldDual' && this.getEffectiveForm() !== 'foldTri') {
+          this.formOverride = this.winW >= this.winH ? 'foldTri' : 'foldDual';
+        }
+      }
+    }
   }
 
   private getFormBadge(): string {
@@ -501,32 +525,50 @@ struct Index {
 
       if (this.connected) {
         Scroll() {
-          Row({ space: 6 }) {
+          Row({ space: this.isLargeScreen() ? 8 : 6 }) {
             Text(`${this.routeLabel} · ${this.fps} FPS · ${this.rttMs}ms`)
-              .fontSize(11)
+              .fontSize(this.isLargeScreen() ? 13 : 11)
               .fontColor('#CBD5E1')
 
             if (this.getEffectiveForm() === 'tablet') {
               Button('Esc')
-                .height(26)
-                .fontSize(11)
+                .height(38)
+                .fontSize(13.5)
                 .backgroundColor('#1E293B')
                 .onClick(() => this.tapKey(KEY_ESC.vk, KEY_ESC.scan, KEY_ESC.ext))
               Button('Tab')
-                .height(26)
-                .fontSize(11)
+                .height(38)
+                .fontSize(13.5)
                 .backgroundColor('#1E293B')
                 .onClick(() => this.tapKey(KEY_TAB.vk, KEY_TAB.scan, KEY_TAB.ext))
               Button('Alt+Tab')
-                .height(26)
-                .fontSize(11)
+                .height(38)
+                .fontSize(13.5)
                 .backgroundColor('#1E293B')
                 .onClick(() => this.sendMacro([KEY_ALT, KEY_TAB]))
             }
 
-            Button(this.isDockActive() ? '收起底座' : '折叠底座')
-              .height(26)
-              .fontSize(11)
+            Button(this.preferredKeyboardMode === 'pc' ? '默认:电脑键盘' : '默认:系统键盘')
+              .height(this.isLargeScreen() ? 38 : 28)
+              .fontSize(this.isLargeScreen() ? 13 : 11)
+              .backgroundColor(this.preferredKeyboardMode === 'pc' ? '#2563EB' : '#334155')
+              .onClick(() => {
+                this.preferredKeyboardMode = this.preferredKeyboardMode === 'pc' ? 'system' : 'pc';
+                if (this.preferredKeyboardMode === 'system' && this.isDockActive() && this.dockTab === 'keyboard') {
+                  this.dockCollapsed = true;
+                  this.systemImeVisible = true;
+                }
+              })
+
+            Button('键盘')
+              .height(this.isLargeScreen() ? 38 : 28)
+              .fontSize(this.isLargeScreen() ? 13 : 11)
+              .backgroundColor((this.systemImeVisible || (this.isDockActive() && this.dockTab === 'keyboard')) ? '#2563EB' : '#334155')
+              .onClick(() => this.togglePreferredKeyboard())
+
+            Button(this.isDockActive() ? '收起底座' : '分屏底座')
+              .height(this.isLargeScreen() ? 38 : 28)
+              .fontSize(this.isLargeScreen() ? 13 : 11)
               .backgroundColor(this.isDockActive() ? '#2563EB' : '#334155')
               .onClick(() => {
                 if (this.isDockActive()) {
@@ -540,8 +582,8 @@ struct Index {
               })
 
             Button(this.muted ? '取消静音' : '静音')
-              .height(26)
-              .fontSize(11)
+              .height(this.isLargeScreen() ? 38 : 28)
+              .fontSize(this.isLargeScreen() ? 13 : 11)
               .backgroundColor('#334155')
               .onClick(() => {
                 this.muted = !this.muted;
@@ -549,33 +591,34 @@ struct Index {
               })
 
             Button('超级屏')
-              .height(26)
-              .fontSize(11)
+              .height(this.isLargeScreen() ? 38 : 28)
+              .fontSize(this.isLargeScreen() ? 13 : 11)
               .backgroundColor('#0284C7')
               .onClick(() => {
                 osmium.configureVirtualDisplay(this.client.getSessionHandle(), 1, 1, 1920, 1080, 60, 100);
               })
 
             Button('刷新')
-              .height(26)
-              .fontSize(11)
+              .height(this.isLargeScreen() ? 38 : 28)
+              .fontSize(this.isLargeScreen() ? 13 : 11)
               .backgroundColor('#334155')
               .onClick(() => {
                 osmium.requestIdr(this.client.getSessionHandle());
               })
 
             Button('断开')
-              .height(26)
-              .fontSize(11)
+              .height(this.isLargeScreen() ? 38 : 28)
+              .fontSize(this.isLargeScreen() ? 13 : 11)
               .backgroundColor('#DC2626')
               .onClick(() => {
                 this.releaseStickyModifiers();
+                this.systemImeVisible = false;
                 this.client.disconnect();
                 this.connected = false;
                 this.statusMessage = '已主动断开连接';
               })
           }
-          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .padding({ left: 12, right: 12, top: this.isLargeScreen() ? 8 : 6, bottom: this.isLargeScreen() ? 8 : 6 })
         }
         .scrollable(ScrollDirection.Horizontal)
         .scrollBar(BarState.Off)
@@ -583,6 +626,64 @@ struct Index {
         .borderRadius(999)
         .constraintSize({ maxWidth: '94%' })
         .position({ x: 12, y: Math.max(10, this.topInset + 4) })
+      }
+
+      if (this.connected && this.systemImeVisible) {
+        Row({ space: 8 }) {
+          TextInput({ placeholder: '系统输入法：输入后点发送直达远程电脑…', text: this.systemImeDraft })
+            .layoutWeight(1)
+            .height(this.isLargeScreen() ? 42 : 36)
+            .fontColor('#FFFFFF')
+            .placeholderColor('#94A3B8')
+            .backgroundColor('#1E293B')
+            .borderRadius(10)
+            .onChange((v: string) => {
+              this.systemImeDraft = v;
+            })
+            .onSubmit(() => {
+              const sess = this.client.getSessionHandle();
+              if (sess > 0 && this.systemImeDraft.length > 0) {
+                osmium.sendUnicodeText(sess, this.systemImeDraft);
+                this.systemImeDraft = '';
+              }
+            })
+          Button('发送')
+            .height(this.isLargeScreen() ? 42 : 36)
+            .fontSize(this.isLargeScreen() ? 14 : 12)
+            .backgroundColor('#2563EB')
+            .onClick(() => {
+              const sess = this.client.getSessionHandle();
+              if (sess > 0 && this.systemImeDraft.length > 0) {
+                osmium.sendUnicodeText(sess, this.systemImeDraft);
+                this.systemImeDraft = '';
+              }
+            })
+          Button('切电脑键盘')
+            .height(this.isLargeScreen() ? 42 : 36)
+            .fontSize(this.isLargeScreen() ? 13 : 11.5)
+            .backgroundColor('#334155')
+            .onClick(() => {
+              this.systemImeVisible = false;
+              this.preferredKeyboardMode = 'pc';
+              this.dockTab = 'keyboard';
+              this.dockCollapsed = false;
+              if (this.getEffectiveForm() !== 'foldDual' && this.getEffectiveForm() !== 'foldTri') {
+                this.formOverride = this.winW >= this.winH ? 'foldTri' : 'foldDual';
+              }
+            })
+          Button('收起')
+            .height(this.isLargeScreen() ? 42 : 36)
+            .fontSize(this.isLargeScreen() ? 13 : 11.5)
+            .backgroundColor('#1E293B')
+            .onClick(() => {
+              this.systemImeVisible = false;
+            })
+        }
+        .width('96%')
+        .padding(10)
+        .backgroundColor('#E60F172A')
+        .borderRadius(14)
+        .position({ x: '2%', y: Math.max(80, this.winH - 86) })
       }
     }
     .width('100%')
@@ -592,16 +693,16 @@ struct Index {
 
   @Builder
   buildKeyRow(keys: QuickKeyDef[]) {
-    Row({ space: 4 }) {
+    Row({ space: this.isLargeScreen() ? 6 : 4 }) {
       ForEach(keys, (item: QuickKeyDef) => {
         Button(item.label)
           .layoutWeight(item.label === 'Space' ? 2 : 1)
-          .height(34)
-          .fontSize(11)
-          .padding({ left: 2, right: 2 })
+          .height(this.isLargeScreen() ? 44 : 34)
+          .fontSize(this.isLargeScreen() ? 14 : 11)
+          .padding({ left: 4, right: 4 })
           .backgroundColor('#1E293B')
           .fontColor('#F8FAFC')
-          .borderRadius(7)
+          .borderRadius(8)
           .onClick(() => this.tapKey(item.vk, item.scan, item.ext))
       }, (item: QuickKeyDef) => item.label)
     }
@@ -615,24 +716,24 @@ struct Index {
       Row({ space: 6 }) {
         Button('PC 键盘')
           .layoutWeight(1)
-          .height(30)
-          .fontSize(11)
+          .height(this.isLargeScreen() ? 38 : 30)
+          .fontSize(this.isLargeScreen() ? 13.5 : 11)
           .backgroundColor(this.dockTab === 'keyboard' ? '#2563EB' : '#1E293B')
           .onClick(() => {
             this.dockTab = 'keyboard';
           })
         Button('大触控板')
           .layoutWeight(1)
-          .height(30)
-          .fontSize(11)
+          .height(this.isLargeScreen() ? 38 : 30)
+          .fontSize(this.isLargeScreen() ? 13.5 : 11)
           .backgroundColor(this.dockTab === 'trackpad' ? '#2563EB' : '#1E293B')
           .onClick(() => {
             this.dockTab = 'trackpad';
           })
         Button('快捷键')
           .layoutWeight(1)
-          .height(30)
-          .fontSize(11)
+          .height(this.isLargeScreen() ? 38 : 30)
+          .fontSize(this.isLargeScreen() ? 13.5 : 11)
           .backgroundColor(this.dockTab === 'macros' ? '#2563EB' : '#1E293B')
           .onClick(() => {
             this.dockTab = 'macros';

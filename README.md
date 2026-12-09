@@ -17,7 +17,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.16-2563EB?style=for-the-badge" alt="Latest Version next-2.16" /></a>
+    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.17-2563EB?style=for-the-badge" alt="Latest Version next-2.17" /></a>
     <a href="https://github.com/heing8848/osmium-next/releases"><img src="https://img.shields.io/github/downloads/heing8848/osmium-next/total?style=for-the-badge&color=0891B2&label=Downloads" alt="GitHub Downloads" /></a>
     <img src="https://img.shields.io/badge/Protocol-1.3.0.0-0EA5E9?style=for-the-badge" alt="Protocol 1.3.0.0" />
     <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20(ARM%2BIntel)%20%7C%20iOS%2FiPad%20%7C%20Android%20%7C%20HarmonyOS%20NEXT-10B981?style=for-the-badge" alt="Windows, macOS ARM64 & Intel, iOS/iPadOS, Android, HarmonyOS NEXT" />
@@ -80,15 +80,15 @@ Unlike remote desktop apps that merely stretch a phone UI onto large screens, **
 
 | Mobile Form Factor | Target Hardware | Purpose-Built Osmium Next Optimizations |
 |---|---|---|
-| **📱 Phone** | iPhone / Android / HarmonyOS Phones | Compact one-handed floating glass dock, natural 1-finger scroll & tap (`directTouch`), floating mouse pad (`precisionMouse`), `1.2px` 3D free-look (`gameRelative`), **coordinate-verified tap-inside-input-only IME**, plus optional manual half-screen dock |
-| **📲 Tablet & iPad** | iPad / iPad Pro / Android Tablets / MatePad | Adaptive **left-side glass `NavigationRail` + 2–3 column live device wall + 6–8 column Quick Launch**; collapsible **top PC Shortcut Dock** (`Esc / Tab / Ctrl / Alt / Win / Shift / Arrows / F1–F12` + 1-tap session actions); full **Magic Keyboard 2-finger trackpad scroll, Apple Pencil pointer, accurate L/M/R mouse button protocol, hidden local cursor (no double pointer), and `Cmd → Ctrl` mapping** |
+| **📱 Phone** | iPhone / Android / HarmonyOS Phones | Compact one-handed floating glass dock, natural 1-finger scroll & tap (`directTouch`), floating mouse pad (`precisionMouse`), `1.2px` 3D free-look (`gameRelative`), **coordinate-verified tap-inside-input-only auto-keyboard (user-selectable Phone IME vs Full Virtual PC Keyboard)**, plus optional manual half-screen dock |
+| **📲 Tablet & iPad** | iPad / iPad Pro / 8"–14" Android Tablets / MatePad | True **large-screen 2-pane workspace across all 6 screens** (expanded left sidebar, Device Wall + live right-side Inspector, 2-pane Notifications/Quick Launch/Connect/Settings, and true **Remote + Local side-by-side File Manager**); **tablet-ergonomic enlarged touch targets & overlays** (48–54dp Top PC Shortcut Dock with 1-tap `Phone/PC` default keyboard switch, enlarged mouse pad, virtual PC keys & side drawers); full **Magic Keyboard 2-finger trackpad scroll, Apple Pencil pointer, accurate L/M/R mouse button protocol, hidden local cursor, and `Cmd → Ctrl` mapping** |
 | **📖 Dual-Fold & Tri-Fold** | Galaxy Z Fold / Huawei Mate X / Huawei Mate XT | Native Android Jetpack `DisplayFeature` hinge awareness & HarmonyOS `@ohos.display` multi-fold status with **350ms fold-transition debounce (zero stream drops)** and **zero-overlap crease avoidance**:<br>• **Dual-Fold Tabletop Mini-Laptop Mode**: unobstructed remote desktop on top half + automatic bottom **3-mode workspace dock** — (1) **Full PC Virtual Keyboard** (`Esc/Tab/Ctrl/Alt/Win/Arrows/F1–F12`), (2) **Precision Large Trackpad + physical L/M/R buttons & scroll rail**, (3) **Shortcut Macro Deck** (Copy/Paste/Undo/Alt+Tab/Win+D/Screenshot/TaskMgr + custom combos);<br>• **Dual-Fold Square Smart Dock**: turns the lower letterbox area of square (~1:1 / 4:3) foldables into a collapsible dock;<br>• **Tri-Fold `2+1` Side-Wing & 10" Expanded Mode**: full 3-panel unfold enters tablet UX; folding one outer wing enters **2/3 primary screen + 1/3 dedicated side-wing dock** (left, right, or portrait bottom) |
 
 > **Preview & use on any device**: Under **Settings → Form Factor & Foldable Adaptation** (or live inside the Session Control Panel), switch freely between `Auto`, `Phone`, `Tablet / iPad`, `Dual-Fold Tabletop`, and `Tri-Fold 2+1` — letting any phone or tablet user test or use the split keyboard/trackpad dock anytime.
 
 ---
 
-## Key Highlights (`next-2.16`)
+## Key Highlights (`next-2.17`)
 
 ### 1. Native Tailscale & Mesh Direct Connect (Zero Port Forwarding)
 - **Tier-0 Tailscale Dual-Stack Engine**: Auto-discovers **Tailscale IPv4 (`100.64.0.0/10` `ts4`) & IPv6 (`fd7a:115c:a1e0::/48` `ts6`)**, plus **ZeroTier, EasyTier, WireGuard, Nebula, and NetBird** — automatically bypassing Clash/Mihomo/proxy TUNs and `198.18.0.0/15` Fake-IP traps.

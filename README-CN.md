@@ -16,7 +16,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.16-2563EB?style=for-the-badge" alt="最新版本 next-2.16" /></a>
+    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.17-2563EB?style=for-the-badge" alt="最新版本 next-2.17" /></a>
     <a href="https://github.com/heing8848/osmium-next/releases"><img src="https://img.shields.io/github/downloads/heing8848/osmium-next/total?style=for-the-badge&color=0891B2&label=Downloads" alt="下载总量" /></a>
     <img src="https://img.shields.io/badge/Protocol-1.3.0.0-0EA5E9?style=for-the-badge" alt="协议 1.3.0.0" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS(ARM%2BIntel)%20%7C%20iOS%2FiPad%20%7C%20Android%20%7C%20HarmonyOS%20NEXT-10B981?style=for-the-badge" alt="全平台支持 Windows、macOS、iPhone/iPad、Android 与鸿蒙" />
@@ -39,7 +39,7 @@
   <p>
     <a href="#全平台下载矩阵">全平台下载</a> ·
     <a href="#移动三形态独立专属优化手机--平板ipad--双折与三折叠">移动三形态专属优化</a> ·
-    <a href="#七大核心特色功能next-216">核心特色</a> ·
+    <a href="#七大核心特色功能next-217">核心特色</a> ·
     <a href="#tailscale-零配置直连教程">Tailscale 教程</a> ·
     <a href="#主流远程桌面横向对比">横向对比</a> ·
     <a href="#常见问题-faq">常见问题</a>
@@ -77,15 +77,15 @@
 
 | 移动设备形态 | 典型设备 | Osmium Next 独立专属优化 |
 |---|---|---|
-| **📱 手机形态（Phone）** | iPhone / 安卓直板机 / 鸿蒙手机 | 单手紧凑悬浮导航与直触滚轮、精细鼠标浮板（左/中/右键 + 滚轮条）、360° 3D 游戏低死区自由视角、**坐标级“仅主动点击输入框才弹出”智能输入法**，且支持手动一键开启半屏键鼠底座 |
-| **📲 平板 / iPad 形态（Tablet）** | iPad / iPad Pro / 安卓平板 / 鸿蒙 MatePad | 主页自动切换**左侧玻璃常驻导航栏（NavigationRail）+ 2~3 列多列实时设备墙 + 宽屏 6~8 列快速启动**；远控顶部配备**可收起 PC 快捷键 Dock（`Esc / Tab / Ctrl / Alt / Win / Shift / 方向键 / F1–F12` 与常用开关一键触达）**；深度适配**妙控键盘双指触控板平滑滚轮、Apple Pencil、外接鼠标左/中/右键精准协议映射、隐藏本地双光标与 `Cmd → Ctrl` 自动映射** |
+| **📱 手机形态（Phone）** | iPhone / 安卓直板机 / 鸿蒙手机 | 单手紧凑悬浮导航与直触滚轮、精细鼠标浮板（左/中/右键 + 滚轮条）、360° 3D 游戏低死区自由视角、**坐标级“仅主动点击输入框才弹出”智能键盘（支持自由设定默认弹出手机输入法或电脑全键盘）**，且支持手动一键开启半屏键鼠底座 |
+| **📲 平板 / iPad 形态（Tablet）** | iPad / iPad Pro / 8~14 寸安卓平板 / 鸿蒙 MatePad | **全 6 大页面真正大屏双栏工作区**（左侧常驻展开导航栏、设备墙+右侧实时预览详情检查器、跨设备通知/快速启动/连接/设置双栏分屏，以及**远端电脑+本地平板同屏双栏文件管理器**）；**全界面平板级放大按钮与会话浮层**（顶部 PC 快捷 Dock 一键切换默认手机/电脑键盘、大号鼠标浮板/虚拟 PC 键帽/侧边控制抽屉且零遮挡重叠）；深度适配**妙控键盘双指滚轮、Apple Pencil、外接鼠标左/中/右键直通、隐藏本地双光标与 `Cmd → Ctrl` 映射** |
 | **📖 双折叠 & 三折叠形态（Foldable）** | Galaxy Z Fold / 华为 Mate X 双折 / 华为 Mate XT 三折 | 原生接入 Android Jetpack `DisplayFeature` 铰链传感器与鸿蒙 `@ohos.display` 多折态监听，支持 **350ms 折叠切换防抖不断流** 与 **折痕区域零重叠避让**：<br>• **双折半折悬停「迷你笔记本模式」**：上半屏 100% 纯净无遮挡远控画面，下半屏自动展开**三大可一键切换的物理底座**——① **PC 全功能虚拟键盘**（粘滞修饰键 + 方向键 + `F1–F12`）② **高精度大触控板 + 实体左/中/右键与滚轮拖条** ③ **常用快捷键宏面板**（复制粘贴/切窗/桌面/截屏/任务管理器 + 自定义组合键）；<br>• **双折全展方屏智能底座**：近 1:1 / 4:3 屏幕下将 16:9 画面下方黑边区自动变成可收起键鼠底座；<br>• **三折叠「2+1 独立侧翼控制台」**：三屏全展自动切入 10 寸平板大屏模式；单侧微折进入 **2/3 主屏 + 1/3 侧翼独立底座**（支持左/右翼与竖屏底翼） |
 
 > **普通直板机也能体验**：在 **「设置 → 设备形态与折叠屏适配 → 工作区形态」** 或远控会话控制面板内，可直接切换 `自动识别` / `手机模式` / `平板·iPad 大屏` / `双折悬停·迷你本` / `三折 2+1 侧翼控制台`，无需折叠真机也能立即体验与日常使用半屏/侧翼键鼠底座。
 
 ---
 
-## 七大核心特色功能（`next-2.16`）
+## 七大核心特色功能（`next-2.17`）
 
 ### 一、Tailscale 原生直连与零配置内网穿透（免公网 IP）
 - **Tailscale IPv4 + IPv6 双栈零级直连**：自动识别 **Tailscale（`100.64.0.0/10` `ts4` 与 `fd7a:115c:a1e0::/48` `ts6`）** 以及 **ZeroTier / EasyTier / WireGuard / Nebula / NetBird** 组网网卡，自动过滤 Clash/Mihomo 代理 TUN 与 `198.18.0.0/15` Fake-IP，无需路由器端口映射。

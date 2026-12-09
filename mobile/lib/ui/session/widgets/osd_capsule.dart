@@ -1,6 +1,7 @@
 
 import 'package:flutter/material.dart';
 
+import '../../../core/layout/device_form_factor.dart';
 import '../../../core/models/host_status.dart';
 import '../../../core/models/osmium_settings.dart';
 import '../../../core/theme/osmium_theme.dart';
@@ -24,16 +25,21 @@ class OsdCapsule extends StatelessWidget {
 
     final rttColor = _rttColor(stats.rttMs);
     final mbps = (stats.bitrateKbps / 1000.0).toStringAsFixed(1);
+    final large = DeviceLayoutResolver.of(context).ui.isLargeUi;
+    final fontSize = large ? 13.0 : 11.5;
 
     return ClipRRect(
-      borderRadius: BorderRadius.circular(7),
+      borderRadius: BorderRadius.circular(large ? 9 : 7),
       child: BackdropFilter(
         filter: OsmiumGlass.filter(16),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+          padding: EdgeInsets.symmetric(
+            horizontal: large ? 12 : 9,
+            vertical: large ? 6.5 : 4.5,
+          ),
           decoration: BoxDecoration(
             color: const Color(0x730C1018),
-            borderRadius: BorderRadius.circular(7),
+            borderRadius: BorderRadius.circular(large ? 9 : 7),
             border: Border.all(
               color: OsmiumColors.sessionGlassBorder,
               width: 0.75,
@@ -46,7 +52,7 @@ class OsdCapsule extends StatelessWidget {
             Text(
               '${stats.rttMs}ms',
               style: OsmiumTheme.monoStyle(
-                fontSize: 11.5,
+                fontSize: fontSize,
                 fontWeight: FontWeight.w600,
                 color: rttColor,
               ),
@@ -55,7 +61,7 @@ class OsdCapsule extends StatelessWidget {
             Text(
               '${stats.fps} FPS',
               style: OsmiumTheme.monoStyle(
-                fontSize: 11.5,
+                fontSize: fontSize,
                 fontWeight: FontWeight.w500,
                 color: Colors.white,
               ),
@@ -75,7 +81,7 @@ class OsdCapsule extends StatelessWidget {
             ],
           ),
           style: OsmiumTheme.monoStyle(
-            fontSize: 11.5,
+            fontSize: fontSize,
             fontWeight: FontWeight.w500,
             color: Colors.white,
           ),
@@ -97,7 +103,7 @@ class OsdCapsule extends StatelessWidget {
                 ],
               ),
               style: OsmiumTheme.monoStyle(
-                fontSize: 11.5,
+                fontSize: fontSize,
                 fontWeight: FontWeight.w600,
                 color: Colors.white,
               ),

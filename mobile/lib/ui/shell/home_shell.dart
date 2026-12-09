@@ -558,32 +558,35 @@ class _HomeShellState extends ConsumerState<HomeShell>
   }) {
     final isDark = MiuixTheme.of(context).brightness == Brightness.dark;
     final pad = MediaQuery.of(context).padding;
+    final ui = layout.ui;
     final expanded = layout.useExpandedSideRail;
-    final railW = expanded ? 216.0 : 86.0;
-    final items = <(IconData, String, bool)>[
-      (Icons.devices_rounded, '设备连接', false),
-      (Icons.notifications_active_rounded, '跨设备通知', unreadNotifs > 0),
-      (Icons.rocket_launch_rounded, '快速启动', false),
-      (Icons.settings_rounded, '设置', false),
+    final railW = expanded ? ui.railExpandedWidth : ui.railCollapsedWidth;
+    final app = ref.watch(appControllerProvider);
+    final onlineCount = app.accountDevices.where((d) => d.isOnline).length;
+    final items = <(IconData, String, String, bool)>[
+      (Icons.devices_rounded, '设备连接', '设备', false),
+      (Icons.notifications_active_rounded, '跨设备通知', '通知', unreadNotifs > 0),
+      (Icons.rocket_launch_rounded, '快速启动', '快启', false),
+      (Icons.settings_rounded, '设置', '设置', false),
     ];
 
     return Container(
       key: const ValueKey<String>('homeSideNavigationRail'),
       width: railW + pad.left,
       padding: EdgeInsets.fromLTRB(
-        pad.left + 10,
-        pad.top + 16,
-        10,
-        pad.bottom + 16,
+        pad.left + (expanded ? 14 : 10),
+        pad.top + 20,
+        expanded ? 14 : 10,
+        pad.bottom + 20,
       ),
       decoration: BoxDecoration(
         color: isDark
             ? const Color(0xFF12151C)
-            : colors.surfaceContainer.withValues(alpha: 0.92),
+            : colors.surfaceContainer.withValues(alpha: 0.94),
         border: Border(
           right: BorderSide(
             color: OsmiumColors.cardBorder(isDark),
-            width: 0.8,
+            width: 0.85,
           ),
         ),
       ),
@@ -596,16 +599,16 @@ class _HomeShellState extends ConsumerState<HomeShell>
                 expanded ? MainAxisAlignment.start : MainAxisAlignment.center,
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(12),
                 child: Image.asset(
                   'assets/images/osmium_logo.png',
-                  width: 34,
-                  height: 34,
+                  width: 40,
+                  height: 40,
                   fit: BoxFit.cover,
                 ),
               ),
               if (expanded) ...[
-                const SizedBox(width: 10),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -616,18 +619,19 @@ class _HomeShellState extends ConsumerState<HomeShell>
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontFamily: OsmiumTheme.fontFamily,
-                          fontSize: 15,
+                          fontSize: 16.5,
                           fontWeight: FontWeight.w700,
                           color: colors.onSurface,
                         ),
                       ),
+                      const SizedBox(height: 2),
                       Text(
                         layout.badgeLabel,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontFamily: OsmiumTheme.fontFamily,
-                          fontSize: 11,
+                          fontSize: 12,
                           fontWeight: FontWeight.w600,
                           color: colors.primary,
                         ),
@@ -638,6 +642,50 @@ class _HomeShellState extends ConsumerState<HomeShell>
               ],
             ],
           ),
+          if (expanded) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: colors.primary.withValues(alpha: isDark ? 0.12 : 0.08),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: colors.primary.withValues(alpha: 0.18),
+                  width: 0.75,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: onlineCount > 0
+                          ? const Color(0xFF10B981)
+                          : colors.onSurfaceVariantSummary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      app.isLoggedIn
+                          ? '$onlineCount 台设备在线'
+                          : '未登录账号',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.onSurface.withValues(alpha: 0.85),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 18),
           for (var i = 0; i < items.length; i++) ...[
             GestureDetector(
@@ -646,16 +694,17 @@ class _HomeShellState extends ConsumerState<HomeShell>
               onTap: () => _selectTab(i),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 160),
-                margin: const EdgeInsets.only(bottom: 6),
+                constraints: BoxConstraints(minHeight: ui.railItemHeight),
+                margin: const EdgeInsets.only(bottom: 8),
                 padding: EdgeInsets.symmetric(
-                  horizontal: expanded ? 12 : 0,
-                  vertical: expanded ? 11 : 10,
+                  horizontal: expanded ? 14 : 8,
+                  vertical: expanded ? 12 : 10,
                 ),
                 decoration: BoxDecoration(
                   color: _tabIndex == i
-                      ? colors.primary.withValues(alpha: 0.14)
+                      ? colors.primary.withValues(alpha: 0.16)
                       : Colors.transparent,
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(15),
                 ),
                 child: expanded
                     ? Row(
@@ -663,10 +712,10 @@ class _HomeShellState extends ConsumerState<HomeShell>
                           _railIcon(
                             items[i].$1,
                             selected: _tabIndex == i,
-                            hasDot: items[i].$3,
+                            hasDot: items[i].$4,
                             colors: colors,
                           ),
-                          const SizedBox(width: 11),
+                          const SizedBox(width: 13),
                           Expanded(
                             child: Text(
                               items[i].$2,
@@ -674,42 +723,60 @@ class _HomeShellState extends ConsumerState<HomeShell>
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontFamily: OsmiumTheme.fontFamily,
-                                fontSize: 14,
+                                fontSize: 15,
                                 fontWeight: _tabIndex == i
                                     ? FontWeight.w700
                                     : FontWeight.w500,
                                 color: _tabIndex == i
                                     ? colors.primary
-                                    : colors.onSurface.withValues(alpha: 0.78),
+                                    : colors.onSurface.withValues(alpha: 0.82),
                               ),
                             ),
                           ),
+                          if (i == 1 && unreadNotifs > 0)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEF4444),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                unreadNotifs > 99 ? '99+' : '$unreadNotifs',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
                         ],
                       )
                     : Column(
                         mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           _railIcon(
                             items[i].$1,
                             selected: _tabIndex == i,
-                            hasDot: items[i].$3,
+                            hasDot: items[i].$4,
                             colors: colors,
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 5),
                           Text(
-                            items[i].$2.length > 4
-                                ? items[i].$2.substring(0, 2)
-                                : items[i].$2,
+                            items[i].$3,
                             maxLines: 1,
                             style: TextStyle(
                               fontFamily: OsmiumTheme.fontFamily,
-                              fontSize: 10.5,
+                              fontSize: 12,
                               fontWeight: _tabIndex == i
                                   ? FontWeight.w700
                                   : FontWeight.w500,
                               color: _tabIndex == i
                                   ? colors.primary
-                                  : colors.onSurface.withValues(alpha: 0.65),
+                                  : colors.onSurface.withValues(alpha: 0.72),
                             ),
                           ),
                         ],
@@ -722,30 +789,30 @@ class _HomeShellState extends ConsumerState<HomeShell>
             key: const ValueKey<String>('homeRailQuickConnect'),
             onTap: _openConnectTab,
             child: Container(
-              height: 42,
-              padding: EdgeInsets.symmetric(horizontal: expanded ? 14 : 0),
+              height: ui.primaryButtonHeight,
+              padding: EdgeInsets.symmetric(horizontal: expanded ? 16 : 0),
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: colors.primary,
-                borderRadius: BorderRadius.circular(13),
+                borderRadius: BorderRadius.circular(15),
               ),
               child: expanded
                   ? const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.bolt_rounded, size: 17, color: Colors.white),
-                        SizedBox(width: 6),
+                        Icon(Icons.bolt_rounded, size: 20, color: Colors.white),
+                        SizedBox(width: 7),
                         Text(
                           '设备码连接',
                           style: TextStyle(
-                            fontSize: 13.5,
+                            fontSize: 15,
                             fontWeight: FontWeight.w600,
                             color: Colors.white,
                           ),
                         ),
                       ],
                     )
-                  : const Icon(Icons.bolt_rounded, size: 20, color: Colors.white),
+                  : const Icon(Icons.bolt_rounded, size: 24, color: Colors.white),
             ),
           ),
         ],
@@ -764,18 +831,18 @@ class _HomeShellState extends ConsumerState<HomeShell>
       children: [
         Icon(
           icon,
-          size: 22,
+          size: 24,
           color: selected
               ? colors.primary
-              : colors.onSurface.withValues(alpha: 0.64),
+              : colors.onSurface.withValues(alpha: 0.68),
         ),
         if (hasDot)
           Positioned(
             right: -4,
             top: -3,
             child: Container(
-              width: 8,
-              height: 8,
+              width: 9,
+              height: 9,
               decoration: const BoxDecoration(
                 shape: BoxShape.circle,
                 color: Color(0xFFEF4444),
@@ -805,14 +872,22 @@ class _AirDropShareTargetSheet extends ConsumerWidget {
         .where((d) => d.isOnline && d.isComputerDevice)
         .toList(growable: false);
     final bottomPad = MediaQuery.paddingOf(context).bottom;
+    final layout = DeviceLayoutResolver.of(
+      context,
+      override: app.settings.formFactorOverride,
+    );
 
-    return Container(
-      decoration: BoxDecoration(
-        color: colors.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      padding: EdgeInsets.fromLTRB(20, 12, 20, bottomPad + 20),
-      child: Column(
+    return Center(
+      heightFactor: 1.0,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: layout.ui.sheetMaxWidth),
+        child: Container(
+          decoration: BoxDecoration(
+            color: colors.surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          padding: EdgeInsets.fromLTRB(20, 12, 20, bottomPad + 20),
+          child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1001,6 +1076,8 @@ class _AirDropShareTargetSheet extends ConsumerWidget {
             onPressed: () => Navigator.of(context).pop(),
           ),
         ],
+      ),
+    ),
       ),
     );
   }

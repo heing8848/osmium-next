@@ -7,6 +7,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/constants/osmium_constants.dart';
+import '../../../core/layout/device_form_factor.dart';
+import '../../../core/models/osmium_settings.dart';
 import '../../../core/models/session_scenarios.dart';
 import '../../../core/theme/osmium_motion.dart';
 import '../../../core/theme/osmium_theme.dart';
@@ -27,6 +29,9 @@ class VirtualKeyboardOverlay extends StatefulWidget {
     this.customCombos = CustomKeyCombo.defaultCombos,
     this.onCustomCombosChanged,
     this.visibleHeight,
+    this.layout,
+    this.preferredKeyboardType = PreferredKeyboardType.systemIme,
+    this.onPreferredKeyboardTypeChanged,
   });
 
   final KeyboardOverlayMode mode;
@@ -39,6 +44,9 @@ class VirtualKeyboardOverlay extends StatefulWidget {
   /// How much of the bar currently shows above the system IME (or the screen
   /// bottom), for floating pieces that keep clear of it.
   final ValueNotifier<double>? visibleHeight;
+  final DeviceLayoutMetrics? layout;
+  final PreferredKeyboardType preferredKeyboardType;
+  final ValueChanged<PreferredKeyboardType>? onPreferredKeyboardTypeChanged;
 
   @override
   State<VirtualKeyboardOverlay> createState() => _VirtualKeyboardOverlayState();
@@ -448,16 +456,24 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
     final rightPad = MediaQuery.paddingOf(context).right;
     final isIme = _shownMode == KeyboardOverlayMode.systemIme;
 
+    final ui = (widget.layout ?? DeviceLayoutResolver.of(context)).ui;
+    final isLarge = ui.isLargeUi;
+    final currentAsPref = isIme
+        ? PreferredKeyboardType.systemIme
+        : PreferredKeyboardType.pcVirtual;
+    final isCurrentDefault = widget.preferredKeyboardType == currentAsPref;
+
     // Minimalist unobtrusive floating corner pill while system IME is active:
-    // leaves the remote screen completely unobstructed; tapping "电脑键盘"
-    // expands the full PC modifier & function key panel.
+    // leaves the remote screen completely unobstructed; tapping "切到电脑键盘"
+    // expands the full PC modifier & function key panel, and the pin chip
+    // lets the user set phone vs PC keyboard as their default in 1 tap.
     if (isIme && !_draftMode) {
       return AnimatedBuilder(
         animation: _reveal,
         builder: (context, child) {
           return Positioned(
-            right: math.max(rightPad, 8.0),
-            bottom: bottomInset + 6.0,
+            right: math.max(rightPad, isLarge ? 14.0 : 8.0),
+            bottom: bottomInset + (isLarge ? 10.0 : 6.0),
             child: Opacity(
               opacity: _shown.clamp(0.0, 1.0),
               child: Transform.translate(
@@ -470,7 +486,10 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
         child: Material(
           color: Colors.transparent,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            padding: EdgeInsets.symmetric(
+              horizontal: isLarge ? 10 : 6,
+              vertical: isLarge ? 6 : 4,
+            ),
             decoration: BoxDecoration(
               color: Color.fromRGBO(
                 13,
@@ -478,7 +497,7 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
                 25,
                 (widget.opacity * 0.86).clamp(0.55, 0.88),
               ),
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(isLarge ? 22 : 18),
               border: Border.all(
                 color: OsmiumColors.sessionGlassBorder,
                 width: 0.8,
@@ -495,34 +514,35 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
               mainAxisSize: MainAxisSize.min,
               children: [
                 GestureDetector(
+                  key: const ValueKey<String>('imeSwitchToPcBtn'),
                   behavior: HitTestBehavior.opaque,
                   onTap: () {
                     OsmiumHaptics.selection();
                     widget.onModeChanged(KeyboardOverlayMode.pcFull);
                   },
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isLarge ? 14 : 10,
+                      vertical: isLarge ? 8 : 5,
                     ),
                     decoration: BoxDecoration(
                       color: OsmiumColors.accentOnGlass.withValues(alpha: 0.24),
-                      borderRadius: BorderRadius.circular(13),
+                      borderRadius: BorderRadius.circular(isLarge ? 16 : 13),
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
                           Icons.keyboard_rounded,
-                          size: 14,
+                          size: isLarge ? 18 : 14,
                           color: OsmiumColors.accentOnGlass,
                         ),
-                        SizedBox(width: 5),
+                        SizedBox(width: isLarge ? 6 : 5),
                         Text(
-                          '电脑键盘',
+                          '切到电脑键盘',
                           style: TextStyle(
                             fontFamily: OsmiumTheme.fontFamily,
-                            fontSize: 12,
+                            fontSize: isLarge ? 14 : 12,
                             fontWeight: FontWeight.w600,
                             color: OsmiumColors.accentOnGlass,
                           ),
@@ -531,18 +551,59 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
                     ),
                   ),
                 ),
-                const SizedBox(width: 4),
+                if (widget.onPreferredKeyboardTypeChanged != null) ...[
+                  SizedBox(width: isLarge ? 6 : 4),
+                  GestureDetector(
+                    key: const ValueKey<String>('vkSetDefaultBtn'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      OsmiumHaptics.selection();
+                      widget.onPreferredKeyboardTypeChanged!(
+                        isCurrentDefault
+                            ? PreferredKeyboardType.pcVirtual
+                            : PreferredKeyboardType.systemIme,
+                      );
+                    },
+                    child: Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isLarge ? 11 : 8,
+                        vertical: isLarge ? 8 : 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isCurrentDefault
+                            ? Colors.white.withValues(alpha: 0.12)
+                            : OsmiumColors.accentOnGlass.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(isLarge ? 16 : 13),
+                      ),
+                      child: Text(
+                        isCurrentDefault ? '默认:手机' : '设为默认',
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: isLarge ? 13 : 11,
+                          fontWeight: FontWeight.w600,
+                          color: isCurrentDefault
+                              ? Colors.white70
+                              : OsmiumColors.accentOnGlass,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                SizedBox(width: isLarge ? 6 : 4),
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () {
                     OsmiumHaptics.selection();
                     widget.onModeChanged(KeyboardOverlayMode.none);
                   },
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isLarge ? 10 : 6,
+                      vertical: isLarge ? 8 : 4,
+                    ),
                     child: Icon(
                       Icons.keyboard_hide_rounded,
-                      size: 16,
+                      size: isLarge ? 22 : 16,
                       color: Colors.white70,
                     ),
                   ),
@@ -575,10 +636,10 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
         color: Colors.transparent,
         child: Container(
           padding: EdgeInsets.only(
-            bottom: isIme ? 6 : bottomPad + 6,
-            top: 6,
-            left: 8,
-            right: 8,
+            bottom: isIme ? (isLarge ? 10 : 6) : bottomPad + (isLarge ? 10 : 6),
+            top: isLarge ? 10 : 6,
+            left: isLarge ? 14 : 8,
+            right: isLarge ? 14 : 8,
           ),
           decoration: BoxDecoration(
             color: Color.fromRGBO(
@@ -594,224 +655,276 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
               ),
             ),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // PC modifier & quick action strip with explicit "组合键" checkbox
-              SizedBox(
-                height: 34,
-                child: Row(
-                  children: [
-                    if (!isIme)
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: _toggleComboMode,
-                        child: Container(
-                          margin: const EdgeInsets.only(right: 6),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _comboMode
-                                ? OsmiumColors.accentOnGlass.withValues(
-                                    alpha: 0.28,
-                                  )
-                                : Colors.white.withValues(alpha: 0.08),
-                            borderRadius: BorderRadius.circular(7),
-                            border: Border.all(
-                              color: _comboMode
-                                  ? OsmiumColors.accentOnGlass
-                                  : OsmiumColors.sessionGlassHairline,
-                              width: 0.85,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                _comboMode
-                                    ? Icons.check_box_rounded
-                                    : Icons.check_box_outline_blank_rounded,
-                                size: 15,
-                                color: _comboMode
-                                    ? OsmiumColors.accentOnGlass
-                                    : Colors.white70,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: isLarge ? 1120 : double.infinity,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // PC modifier & quick action strip with explicit "组合键" checkbox
+                  SizedBox(
+                    height: ui.pcModBarHeight,
+                    child: Row(
+                      children: [
+                        if (!isIme)
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _toggleComboMode,
+                            child: Container(
+                              margin: EdgeInsets.only(right: isLarge ? 8 : 6),
+                              padding: EdgeInsets.symmetric(
+                                horizontal: isLarge ? 12 : 8,
+                                vertical: isLarge ? 6 : 4,
                               ),
-                              const SizedBox(width: 4),
-                              Text(
-                                '组合键',
-                                style: TextStyle(
-                                  fontFamily: OsmiumTheme.fontFamily,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
+                              decoration: BoxDecoration(
+                                color: _comboMode
+                                    ? OsmiumColors.accentOnGlass.withValues(
+                                        alpha: 0.28,
+                                      )
+                                    : Colors.white.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(
+                                  isLarge ? 9 : 7,
+                                ),
+                                border: Border.all(
                                   color: _comboMode
                                       ? OsmiumColors.accentOnGlass
-                                      : Colors.white70,
+                                      : OsmiumColors.sessionGlassHairline,
+                                  width: 0.85,
                                 ),
                               ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _comboMode
+                                        ? Icons.check_box_rounded
+                                        : Icons.check_box_outline_blank_rounded,
+                                    size: isLarge ? 18 : 15,
+                                    color: _comboMode
+                                        ? OsmiumColors.accentOnGlass
+                                        : Colors.white70,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    '组合键',
+                                    style: TextStyle(
+                                      fontFamily: OsmiumTheme.fontFamily,
+                                      fontSize: isLarge ? 13.5 : 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: _comboMode
+                                          ? OsmiumColors.accentOnGlass
+                                          : Colors.white70,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        Expanded(
+                          child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            children: [
+                              _KeyChip(
+                                label: 'Esc',
+                                large: isLarge,
+                                onTap: () => _tapPcKey(WinKeys.esc),
+                              ),
+                              _KeyChip(
+                                label: 'Tab',
+                                large: isLarge,
+                                onTap: () => _tapPcKey(WinKeys.tab),
+                              ),
+                              _KeyChip(
+                                label: 'Ctrl',
+                                active: _ctrlSticky,
+                                large: isLarge,
+                                onTap: () => _onModifierTap('ctrl'),
+                              ),
+                              _KeyChip(
+                                label: 'Alt',
+                                active: _altSticky,
+                                large: isLarge,
+                                onTap: () => _onModifierTap('alt'),
+                              ),
+                              _KeyChip(
+                                label: 'Shift',
+                                active: _shiftSticky,
+                                large: isLarge,
+                                onTap: () => _onModifierTap('shift'),
+                              ),
+                              _KeyChip(
+                                label: 'Win',
+                                active: _winSticky,
+                                large: isLarge,
+                                onTap: () => _onModifierTap('win'),
+                              ),
+                              _KeyChip(
+                                label: 'Del',
+                                large: isLarge,
+                                onTap: () => _tapPcKey(WinKeys.delete),
+                              ),
+                              for (final combo in widget.customCombos)
+                                _KeyChip(
+                                  label: combo.displayLabel,
+                                  large: isLarge,
+                                  onTap: () {
+                                    final keys = combo.resolveKeys();
+                                    if (keys.isNotEmpty) {
+                                      OsmiumHaptics.selection();
+                                      widget.controller.sendCombo(keys);
+                                    }
+                                  },
+                                  onLongPress:
+                                      widget.onCustomCombosChanged == null
+                                      ? null
+                                      : () => _openComboEditor(existing: combo),
+                                ),
+                              if (widget.onCustomCombosChanged != null)
+                                _KeyChip(
+                                  label: '+ 组合键',
+                                  accent: true,
+                                  large: isLarge,
+                                  margin: EdgeInsets.zero,
+                                  onTap: () => _openComboEditor(),
+                                ),
                             ],
                           ),
                         ),
-                      ),
-                    Expanded(
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        children: [
+                        if (widget.onPreferredKeyboardTypeChanged != null)
                           _KeyChip(
-                            label: 'Esc',
-                            onTap: () => _tapPcKey(WinKeys.esc),
+                            key: const ValueKey<String>('vkSetDefaultBtn'),
+                            label: isCurrentDefault
+                                ? (isIme ? '默认:手机' : '默认:电脑')
+                                : '设为默认',
+                            active: isCurrentDefault,
+                            large: isLarge,
+                            margin: EdgeInsets.only(left: isLarge ? 8 : 6),
+                            onTap: () {
+                              OsmiumHaptics.selection();
+                              widget.onPreferredKeyboardTypeChanged!(
+                                currentAsPref,
+                              );
+                            },
                           ),
-                          _KeyChip(
-                            label: 'Tab',
-                            onTap: () => _tapPcKey(WinKeys.tab),
-                          ),
-                          _KeyChip(
-                            label: 'Ctrl',
-                            active: _ctrlSticky,
-                            onTap: () => _onModifierTap('ctrl'),
-                          ),
-                          _KeyChip(
-                            label: 'Alt',
-                            active: _altSticky,
-                            onTap: () => _onModifierTap('alt'),
-                          ),
-                          _KeyChip(
-                            label: 'Shift',
-                            active: _shiftSticky,
-                            onTap: () => _onModifierTap('shift'),
-                          ),
-                          _KeyChip(
-                            label: 'Win',
-                            active: _winSticky,
-                            onTap: () => _onModifierTap('win'),
-                          ),
-                          _KeyChip(
-                            label: 'Del',
-                            onTap: () => _tapPcKey(WinKeys.delete),
-                          ),
-                          for (final combo in widget.customCombos)
-                            _KeyChip(
-                              label: combo.displayLabel,
-                              onTap: () {
-                                final keys = combo.resolveKeys();
-                                if (keys.isNotEmpty) {
-                                  OsmiumHaptics.selection();
-                                  widget.controller.sendCombo(keys);
-                                }
-                              },
-                              onLongPress: widget.onCustomCombosChanged == null
-                                  ? null
-                                  : () => _openComboEditor(existing: combo),
-                            ),
-                          if (widget.onCustomCombosChanged != null)
-                            _KeyChip(
-                              label: '+ 组合键',
-                              accent: true,
-                              margin: EdgeInsets.zero,
-                              onTap: () => _openComboEditor(),
-                            ),
-                        ],
-                      ),
+                        _KeyChip(
+                          key: const ValueKey<String>('vkSwitchModeBtn'),
+                          label: isIme ? '电脑键盘' : '手机键盘',
+                          accent: true,
+                          large: isLarge,
+                          margin: EdgeInsets.only(left: isLarge ? 8 : 6),
+                          onTap: () {
+                            if (isIme) {
+                              _draftMode = false;
+                              widget.onModeChanged(KeyboardOverlayMode.pcFull);
+                            } else {
+                              widget.onModeChanged(
+                                KeyboardOverlayMode.systemIme,
+                              );
+                            }
+                          },
+                        ),
+                        _KeyChip(
+                          label: '待发',
+                          active: _draftMode,
+                          large: isLarge,
+                          margin: EdgeInsets.only(left: isLarge ? 8 : 6),
+                          onTap: _toggleDraftMode,
+                        ),
+                        // Pinned outside the scroll so it is always in reach.
+                        _KeyChip(
+                          label: '收起',
+                          large: isLarge,
+                          margin: EdgeInsets.only(left: isLarge ? 8 : 6),
+                          onTap: () =>
+                              widget.onModeChanged(KeyboardOverlayMode.none),
+                        ),
+                      ],
                     ),
-                    _KeyChip(
-                      label: isIme ? '电脑键盘' : '输入法',
-                      accent: true,
-                      margin: const EdgeInsets.only(left: 6),
-                      onTap: () {
-                        if (isIme) {
-                          _draftMode = false;
-                          widget.onModeChanged(KeyboardOverlayMode.pcFull);
-                        } else {
-                          widget.onModeChanged(KeyboardOverlayMode.systemIme);
-                        }
-                      },
-                    ),
-                    _KeyChip(
-                      label: '待发',
-                      active: _draftMode,
-                      margin: const EdgeInsets.only(left: 6),
-                      onTap: _toggleDraftMode,
-                    ),
-                    // Pinned outside the scroll so it is always in reach.
-                    _KeyChip(
-                      label: '收起',
-                      margin: const EdgeInsets.only(left: 6),
-                      onTap: () =>
-                          widget.onModeChanged(KeyboardOverlayMode.none),
-                    ),
-                  ],
-                ),
-              ),
+                  ),
 
-              if (isIme && _draftMode) ...[
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        height: 34,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(7),
-                          border: Border.all(
-                            color: OsmiumColors.sessionGlassHairline,
-                            width: 0.75,
-                          ),
-                        ),
-                        child: TextField(
-                          controller: _imeCtrl,
-                          focusNode: _imeFocus,
-                          style: const TextStyle(
-                            fontFamily: OsmiumTheme.fontFamily,
-                            fontSize: 14,
-                            color: Colors.white,
-                          ),
-                          decoration: const InputDecoration(
-                            border: InputBorder.none,
-                            isDense: true,
-                            hintText: '待发内容',
-                            hintStyle: TextStyle(
-                              color: Colors.white38,
-                              fontSize: 13.5,
+                  if (isIme && _draftMode) ...[
+                    SizedBox(height: isLarge ? 8 : 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            height: ui.pcModBarHeight,
+                            padding: EdgeInsets.symmetric(
+                              horizontal: isLarge ? 14 : 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(
+                                isLarge ? 9 : 7,
+                              ),
+                              border: Border.all(
+                                color: OsmiumColors.sessionGlassHairline,
+                                width: 0.75,
+                              ),
+                            ),
+                            child: TextField(
+                              controller: _imeCtrl,
+                              focusNode: _imeFocus,
+                              style: TextStyle(
+                                fontFamily: OsmiumTheme.fontFamily,
+                                fontSize: isLarge ? 15 : 14,
+                                color: Colors.white,
+                              ),
+                              decoration: InputDecoration(
+                                border: InputBorder.none,
+                                isDense: true,
+                                hintText: '待发内容',
+                                hintStyle: TextStyle(
+                                  color: Colors.white38,
+                                  fontSize: isLarge ? 14.5 : 13.5,
+                                ),
+                              ),
+                              textInputAction: TextInputAction.send,
+                              onSubmitted: (_) => _submitImeText(),
                             ),
                           ),
-                          textInputAction: TextInputAction.send,
-                          onSubmitted: (_) => _submitImeText(),
                         ),
-                      ),
+                        SizedBox(width: isLarge ? 8 : 6),
+                        _ActionPill(
+                          icon: Icons.backspace_outlined,
+                          size: ui.pcModBarHeight,
+                          onTap: () => _tapPcKey(WinKeys.backspace),
+                        ),
+                        SizedBox(width: isLarge ? 8 : 6),
+                        _ActionPill(
+                          icon: Icons.keyboard_return_rounded,
+                          size: ui.pcModBarHeight,
+                          onTap: () => _tapPcKey(WinKeys.enter),
+                        ),
+                        SizedBox(width: isLarge ? 8 : 6),
+                        _ActionPill(
+                          icon: Icons.send_rounded,
+                          size: ui.pcModBarHeight,
+                          primary: true,
+                          onTap: _submitImeText,
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    _ActionPill(
-                      icon: Icons.backspace_outlined,
-                      onTap: () => _tapPcKey(WinKeys.backspace),
-                    ),
-                    const SizedBox(width: 6),
-                    _ActionPill(
-                      icon: Icons.keyboard_return_rounded,
-                      onTap: () => _tapPcKey(WinKeys.enter),
-                    ),
-                    const SizedBox(width: 6),
-                    _ActionPill(
-                      icon: Icons.send_rounded,
-                      primary: true,
-                      onTap: _submitImeText,
-                    ),
+                  ] else if (!isIme) ...[
+                    SizedBox(height: isLarge ? 8 : 6),
+                    _buildPcKeyboard(ui),
                   ],
-                ),
-              ] else if (!isIme) ...[
-                const SizedBox(height: 6),
-                _buildPcKeyboard(),
-              ],
-            ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildPcKeyboard() {
+  Widget _buildPcKeyboard(DeviceUiMetrics ui) {
+    final keyH = ui.pcKeyHeight;
+    final keyFont = ui.pcKeyFontSize;
+    final rowGap = ui.isLargeUi ? 6.0 : 4.0;
+    final colGap = ui.isLargeUi ? 3.5 : 2.0;
     final row1 = _fnRow
         ? [
             'F1',
@@ -850,14 +963,16 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
 
     Widget keyRow(List<String> keys) {
       return Padding(
-        padding: const EdgeInsets.only(bottom: 4),
+        padding: EdgeInsets.only(bottom: rowGap),
         child: Row(
           children: keys.map((label) {
             return Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
+                padding: EdgeInsets.symmetric(horizontal: colGap),
                 child: _PcKey(
                   label: label,
+                  height: keyH,
+                  fontSize: keyFont,
                   onTap: () {
                     final spec = resolve(label);
                     if (spec != null) _tapPcKey(spec);
@@ -876,15 +991,17 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
         keyRow(row1),
         keyRow(row2),
         Padding(
-          padding: const EdgeInsets.only(bottom: 4),
+          padding: EdgeInsets.only(bottom: rowGap),
           child: Row(
             children: [
               ...row3.map(
                 (label) => Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    padding: EdgeInsets.symmetric(horizontal: colGap),
                     child: _PcKey(
                       label: label,
+                      height: keyH,
+                      fontSize: keyFont,
                       onTap: () {
                         final spec = resolve(label);
                         if (spec != null) _tapPcKey(spec);
@@ -896,9 +1013,11 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
               Expanded(
                 flex: 2,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  padding: EdgeInsets.symmetric(horizontal: colGap),
                   child: _PcKey(
                     label: 'Enter',
+                    height: keyH,
+                    fontSize: keyFont,
                     accent: true,
                     onTap: () => _tapPcKey(WinKeys.enter),
                   ),
@@ -908,15 +1027,17 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
           ),
         ),
         Padding(
-          padding: const EdgeInsets.only(bottom: 4),
+          padding: EdgeInsets.only(bottom: rowGap),
           child: Row(
             children: [
               Expanded(
                 flex: 2,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  padding: EdgeInsets.symmetric(horizontal: colGap),
                   child: _PcKey(
                     label: 'Fn',
+                    height: keyH,
+                    fontSize: keyFont,
                     active: _fnRow,
                     onTap: () => setState(() => _fnRow = !_fnRow),
                   ),
@@ -925,9 +1046,11 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
               ...row4.map(
                 (label) => Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    padding: EdgeInsets.symmetric(horizontal: colGap),
                     child: _PcKey(
                       label: label,
+                      height: keyH,
+                      fontSize: keyFont,
                       onTap: () {
                         final spec = resolve(label);
                         if (spec != null) _tapPcKey(spec);
@@ -939,9 +1062,11 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
               Expanded(
                 flex: 2,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  padding: EdgeInsets.symmetric(horizontal: colGap),
                   child: _PcKey(
                     label: '⌫',
+                    height: keyH,
+                    fontSize: keyFont,
                     onTap: () => _tapPcKey(WinKeys.backspace),
                   ),
                 ),
@@ -954,45 +1079,55 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
             Expanded(
               flex: 5,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
+                padding: EdgeInsets.symmetric(horizontal: colGap),
                 child: _PcKey(
                   label: 'Space',
+                  height: keyH,
+                  fontSize: keyFont,
                   onTap: () => _tapPcKey(WinKeys.space),
                 ),
               ),
             ),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
+                padding: EdgeInsets.symmetric(horizontal: colGap),
                 child: _PcKey(
                   label: '←',
+                  height: keyH,
+                  fontSize: keyFont,
                   onTap: () => _tapPcKey(WinKeys.arrowLeft),
                 ),
               ),
             ),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
+                padding: EdgeInsets.symmetric(horizontal: colGap),
                 child: _PcKey(
                   label: '↑',
+                  height: keyH,
+                  fontSize: keyFont,
                   onTap: () => _tapPcKey(WinKeys.arrowUp),
                 ),
               ),
             ),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
+                padding: EdgeInsets.symmetric(horizontal: colGap),
                 child: _PcKey(
                   label: '↓',
+                  height: keyH,
+                  fontSize: keyFont,
                   onTap: () => _tapPcKey(WinKeys.arrowDown),
                 ),
               ),
             ),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
+                padding: EdgeInsets.symmetric(horizontal: colGap),
                 child: _PcKey(
                   label: '→',
+                  height: keyH,
+                  fontSize: keyFont,
                   onTap: () => _tapPcKey(WinKeys.arrowRight),
                 ),
               ),
@@ -1381,11 +1516,13 @@ class _ComboEditorDialogState extends State<_ComboEditorDialog> {
 
 class _KeyChip extends StatelessWidget {
   const _KeyChip({
+    super.key,
     required this.label,
     required this.onTap,
     this.onLongPress,
     this.active = false,
     this.accent = false,
+    this.large = false,
     this.margin = const EdgeInsets.only(right: 6),
   });
 
@@ -1394,6 +1531,7 @@ class _KeyChip extends StatelessWidget {
   final VoidCallback? onLongPress;
   final bool active;
   final bool accent;
+  final bool large;
   final EdgeInsetsGeometry margin;
 
   @override
@@ -1412,11 +1550,11 @@ class _KeyChip extends StatelessWidget {
       onLongPress: onLongPress,
       child: Container(
         margin: margin,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+        padding: EdgeInsets.symmetric(horizontal: large ? 13 : 10),
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(large ? 8 : 6),
           border: Border.all(
             color: active
                 ? OsmiumColors.accentOnGlass
@@ -1428,7 +1566,7 @@ class _KeyChip extends StatelessWidget {
           label,
           style: TextStyle(
             fontFamily: OsmiumTheme.fontFamily,
-            fontSize: 12,
+            fontSize: large ? 13.5 : 12,
             fontWeight: FontWeight.w600,
             color: fg,
           ),
@@ -1444,19 +1582,23 @@ class _PcKey extends StatelessWidget {
     required this.onTap,
     this.active = false,
     this.accent = false,
+    this.height = 34,
+    this.fontSize = 13,
   });
 
   final String label;
   final VoidCallback onTap;
   final bool active;
   final bool accent;
+  final double height;
+  final double fontSize;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        height: 34,
+        height: height,
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: active
@@ -1464,7 +1606,7 @@ class _PcKey extends StatelessWidget {
               : accent
               ? OsmiumColors.accentOnGlass.withValues(alpha: 0.22)
               : Colors.white.withValues(alpha: 0.10),
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(height >= 42 ? 8 : 6),
           border: Border.all(
             color: OsmiumColors.sessionGlassHairline,
             width: 0.6,
@@ -1475,7 +1617,7 @@ class _PcKey extends StatelessWidget {
           maxLines: 1,
           style: TextStyle(
             fontFamily: OsmiumTheme.fontFamily,
-            fontSize: label.length > 2 ? 11 : 13,
+            fontSize: label.length > 2 ? (fontSize - 2) : fontSize,
             fontWeight: FontWeight.w500,
             color: active ? const Color(0xFF002438) : Colors.white,
           ),
@@ -1490,28 +1632,30 @@ class _ActionPill extends StatelessWidget {
     required this.icon,
     required this.onTap,
     this.primary = false,
+    this.size = 34,
   });
 
   final IconData icon;
   final VoidCallback onTap;
   final bool primary;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 34,
-        height: 34,
+        width: size,
+        height: size,
         decoration: BoxDecoration(
           color: primary
               ? OsmiumColors.accentOnGlass
               : Colors.white.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(7),
+          borderRadius: BorderRadius.circular(size >= 40 ? 9 : 7),
         ),
         child: Icon(
           icon,
-          size: 17,
+          size: size >= 40 ? 20 : 17,
           color: primary ? const Color(0xFF002438) : Colors.white,
         ),
       ),

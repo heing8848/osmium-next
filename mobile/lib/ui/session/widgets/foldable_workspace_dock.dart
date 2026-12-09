@@ -403,8 +403,9 @@ class _FoldableWorkspaceDockState extends State<FoldableWorkspaceDock> {
   }
 
   Widget _buildHeaderBar(bool isSideWing) {
+    final isLarge = widget.layout.ui.isLargeUi;
     return SizedBox(
-      height: 34,
+      height: isLarge ? 42 : 34,
       child: Row(
         children: [
           Expanded(
@@ -412,7 +413,7 @@ class _FoldableWorkspaceDockState extends State<FoldableWorkspaceDock> {
               padding: const EdgeInsets.all(2),
               decoration: BoxDecoration(
                 color: Colors.white.withValues(alpha: 0.07),
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(isLarge ? 12 : 10),
               ),
               child: Row(
                 children: [
@@ -432,28 +433,31 @@ class _FoldableWorkspaceDockState extends State<FoldableWorkspaceDock> {
                             color: widget.activeTab == tab
                                 ? const Color(0xFF2B6DF8)
                                 : Colors.transparent,
-                            borderRadius: BorderRadius.circular(8),
+                            borderRadius: BorderRadius.circular(
+                              isLarge ? 10 : 8,
+                            ),
                           ),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               Icon(
                                 _tabIcon(tab),
-                                size: 13,
+                                size: isLarge ? 16 : 13,
                                 color: widget.activeTab == tab
                                     ? Colors.white
                                     : Colors.white70,
                               ),
                               if (!isSideWing ||
-                                  widget.layout.dockViewportRect.width >= 260) ...[
-                                const SizedBox(width: 4),
+                                  widget.layout.dockViewportRect.width >=
+                                      260) ...[
+                                const SizedBox(width: 5),
                                 Flexible(
                                   child: Text(
                                     tab.label,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 11.5,
+                                      fontSize: isLarge ? 13 : 11.5,
                                       fontWeight: widget.activeTab == tab
                                           ? FontWeight.w700
                                           : FontWeight.w500,
@@ -537,20 +541,22 @@ class _FoldableWorkspaceDockState extends State<FoldableWorkspaceDock> {
     required String tooltip,
     required VoidCallback onTap,
   }) {
+    final isLarge = widget.layout.ui.isLargeUi;
+    final sz = isLarge ? 38.0 : 30.0;
     return Tooltip(
       message: tooltip,
       child: GestureDetector(
         key: key,
         onTap: onTap,
         child: Container(
-          width: 30,
-          height: 30,
+          width: sz,
+          height: sz,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: Colors.white.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(isLarge ? 10 : 8),
           ),
-          child: Icon(icon, size: 17, color: Colors.white70),
+          child: Icon(icon, size: isLarge ? 20 : 17, color: Colors.white70),
         ),
       ),
     );

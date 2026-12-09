@@ -121,8 +121,13 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
     super.dispose();
   }
 
-  double _panelWidth(Size size) =>
-      math.min(348.0, math.max(240.0, size.width - widget.railInset - 40));
+  double _panelWidth(Size size) {
+    final targetW = DeviceLayoutResolver.of(
+      context,
+      override: widget.settings.formFactorOverride,
+    ).ui.sessionDrawerWidth;
+    return math.min(targetW, math.max(240.0, size.width - widget.railInset - 40));
+  }
 
   double _portraitMaxHeight(Size size, EdgeInsets pad) => math.min(
     size.height * 0.72,
@@ -591,6 +596,20 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
               widget.onSettingsChanged(s.copyWith(autoShowIme: v)),
         ),
         _LabeledRow(
+          label: '默认弹出键盘',
+          child: _Segmented(
+            key: const ValueKey<String>('controlPanelPreferredKeyboardSeg'),
+            labels: const ['手机键盘', '电脑键盘'],
+            selected: s.preferredKeyboardType.index,
+            onSelect: (i) => widget.onSettingsChanged(
+              s.copyWith(
+                preferredKeyboardType:
+                    PreferredKeyboardType.values[i.clamp(0, 1)],
+              ),
+            ),
+          ),
+        ),
+        _LabeledRow(
           label: '工具栏样式',
           child: _Segmented(
             labels: const ['悬浮球', '悬浮胶囊', '经典栏'],
@@ -631,7 +650,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
               Expanded(
                 child: _GroupButton(
                   icon: Icons.keyboard_alt_outlined,
-                  label: '输入法',
+                  label: '手机键盘',
                   onTap: () {
                     widget.onClose();
                     widget.onOpenKeyboard(KeyboardOverlayMode.systemIme);
@@ -1538,6 +1557,9 @@ class _QuickTile extends StatelessWidget {
         ? OsmiumColors.accentOnGlass
         : Colors.white.withValues(alpha: 0.9);
 
+    final ui = DeviceLayoutResolver.of(context).ui;
+    final large = ui.isLargeUi;
+
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap == null
@@ -1548,7 +1570,7 @@ class _QuickTile extends StatelessWidget {
             },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
-        height: compact ? 54 : 62,
+        height: compact ? (large ? 62 : 54) : ui.drawerQuickTileHeight,
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(compact ? 10 : 13),
@@ -1557,7 +1579,7 @@ class _QuickTile extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: compact ? 18 : 21, color: fg),
+            Icon(icon, size: compact ? (large ? 22 : 18) : (large ? 25 : 21), color: fg),
             SizedBox(height: compact ? 4 : 6),
             Text(
               label,
@@ -1565,7 +1587,7 @@ class _QuickTile extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
-                fontSize: compact ? 11 : 10.5,
+                fontSize: large ? 12.5 : (compact ? 11 : 10.5),
                 fontWeight: FontWeight.w500,
                 color: fg,
               ),
@@ -1590,6 +1612,8 @@ class _GroupButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ui = DeviceLayoutResolver.of(context).ui;
+    final large = ui.isLargeUi;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () {
@@ -1597,10 +1621,10 @@ class _GroupButton extends StatelessWidget {
         onTap();
       },
       child: Container(
-        height: 40,
+        height: ui.drawerControlHeight,
         decoration: BoxDecoration(
           color: Colors.white.withValues(alpha: 0.07),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(large ? 12 : 10),
           border: Border.all(
             color: OsmiumColors.sessionGlassHairline,
             width: 0.75,
@@ -1609,16 +1633,20 @@ class _GroupButton extends StatelessWidget {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 16, color: Colors.white.withValues(alpha: 0.82)),
-            const SizedBox(width: 6),
+            Icon(
+              icon,
+              size: large ? 19 : 16,
+              color: Colors.white.withValues(alpha: 0.85),
+            ),
+            const SizedBox(width: 7),
             Flexible(
               child: Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontFamily: OsmiumTheme.fontFamily,
-                  fontSize: 12.5,
+                  fontSize: large ? 14 : 12.5,
                   fontWeight: FontWeight.w500,
                   color: Colors.white,
                 ),
@@ -1634,6 +1662,7 @@ class _GroupButton extends StatelessWidget {
 /// Equal-width segmented choice; [selected] of -1 highlights nothing.
 class _Segmented extends StatelessWidget {
   const _Segmented({
+    super.key,
     required this.labels,
     required this.selected,
     required this.onSelect,
@@ -1651,8 +1680,10 @@ class _Segmented extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final large = DeviceLayoutResolver.of(context).ui.isLargeUi;
+    final effectiveHeight = large ? math.max(height + 8, 42.0) : height;
     return Container(
-      height: height,
+      height: effectiveHeight,
       padding: const EdgeInsets.all(2.5),
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: 0.22),

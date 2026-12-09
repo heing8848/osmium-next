@@ -92,6 +92,7 @@ class _SessionViewState extends State<SessionView>
   // tri-fold 2+1 side wing / manual split dock toggle + 350ms fold debounce).
   bool _foldDockCollapsed = false;
   bool _manualSplitDock = false;
+  double _tabletDockOccupiedHeight = 0;
   late FoldDockTab _activeFoldDockTab;
   Timer? _metricsDebounceTimer;
 
@@ -534,6 +535,42 @@ class _SessionViewState extends State<SessionView>
       widget.settings.controlMode == ControlMode.directTouch &&
       !widget.signals.hostStatus.value.smartFullscreenEngaged;
 
+  KeyboardOverlayMode get _preferredKeyboardOverlayMode =>
+      widget.settings.preferredKeyboardType == PreferredKeyboardType.pcVirtual
+          ? KeyboardOverlayMode.pcFull
+          : KeyboardOverlayMode.systemIme;
+
+  void _togglePreferredKeyboard() {
+    _setKeyboardMode(
+      widget.keyboardMode == KeyboardOverlayMode.none
+          ? _preferredKeyboardOverlayMode
+          : KeyboardOverlayMode.none,
+    );
+  }
+
+  void _setPreferredKeyboardType(
+    PreferredKeyboardType next, {
+    bool syncActiveKeyboard = true,
+  }) {
+    if (widget.settings.preferredKeyboardType != next) {
+      widget.onSettingsChanged(
+        widget.settings.copyWith(preferredKeyboardType: next),
+      );
+    }
+    widget.controller.showHintToast(
+      next == PreferredKeyboardType.pcVirtual
+          ? '默认键盘已切至：电脑键盘（虚拟 PC 全键盘）'
+          : '默认键盘已切至：手机键盘（系统输入法）',
+    );
+    if (syncActiveKeyboard && widget.keyboardMode != KeyboardOverlayMode.none) {
+      _setKeyboardMode(
+        next == PreferredKeyboardType.pcVirtual
+            ? KeyboardOverlayMode.pcFull
+            : KeyboardOverlayMode.systemIme,
+      );
+    }
+  }
+
   /// Returns true when a normalized tap [tapNorm] actually hits the input area
   /// described by [focus]. Protects against apps (e.g. Antigravity, Codex,
   /// WeChat, browser chats) that keep a blinking caret at the bottom of the
@@ -566,7 +603,7 @@ class _SessionViewState extends State<SessionView>
     _focusAtTap = widget.signals.textFocus.value;
     _tapFallbackTimer?.cancel();
 
-    final wasKeyboardOpen = widget.keyboardMode == KeyboardOverlayMode.systemIme;
+    final wasKeyboardOpen = widget.keyboardMode != KeyboardOverlayMode.none;
     _tapFallbackTimer = Timer(const Duration(milliseconds: 260), () {
       if (!mounted || !_touchAutoImeEnabled) return;
       if (widget.panelOpen ||
@@ -582,7 +619,7 @@ class _SessionViewState extends State<SessionView>
           (focus.caret == null || _tapMatchesInputArea(norm, focus));
 
       if (wasKeyboardOpen &&
-          widget.keyboardMode == KeyboardOverlayMode.systemIme) {
+          widget.keyboardMode != KeyboardOverlayMode.none) {
         final tappedOutsideExistingRect =
             focus.caret != null && !_tapMatchesInputArea(norm, focus);
         if (!focus.active || tappedOutsideExistingRect) {
@@ -594,15 +631,14 @@ class _SessionViewState extends State<SessionView>
           widget.keyboardMode == KeyboardOverlayMode.none &&
           (hitFocusedInput || freshlyFocused)) {
         _imeRaisedByFocus = true;
-        widget.onKeyboardModeChanged(KeyboardOverlayMode.systemIme);
+        widget.onKeyboardModeChanged(_preferredKeyboardOverlayMode);
       }
     });
   }
 
   /// Smartphone-style auto-keyboard in Touch Mode:
-  /// - ONLY raises the soft keyboard when the user actively taps inside an
-  ///   editable input box (never pops up on background focus changes, scrolls,
-  ///   or taps elsewhere on screen while a bottom input caret stays blinking).
+  /// - ONLY raises the user's preferred keyboard (Phone IME or Virtual PC Keyboard)
+  ///   when actively tapping inside an editable input box.
   /// - Tapping outside an editable field immediately lowers the keyboard and
   ///   restores the full-screen viewport.
   /// - In Mouse Mode (`precisionMouse`), keyboard open/close stays fully manual.
@@ -615,7 +651,7 @@ class _SessionViewState extends State<SessionView>
 
     if (focus.active) {
       _lowerTimer?.cancel();
-      // Never auto-raise IME without an explicit recent user tap.
+      // Never auto-raise keyboard without an explicit recent user tap.
       if (!recentTap || tapNorm == null) return;
 
       final hasCaretRect = focus.caret != null;
@@ -626,7 +662,7 @@ class _SessionViewState extends State<SessionView>
       // older host without click hit-test), tapping far away from that input
       // MUST dismiss an open keyboard and MUST NOT re-open a closed keyboard.
       if (hasCaretRect && !caretMatchesTap) {
-        if (widget.keyboardMode == KeyboardOverlayMode.systemIme) {
+        if (widget.keyboardMode != KeyboardOverlayMode.none) {
           _tapFallbackTimer?.cancel();
           _imeRaisedByFocus = false;
           widget.onKeyboardModeChanged(KeyboardOverlayMode.none);
@@ -643,16 +679,16 @@ class _SessionViewState extends State<SessionView>
       if (widget.keyboardMode != KeyboardOverlayMode.none ||
           widget.panelOpen ||
           widget.signals.phase.value != SessionPhase.streaming) {
-        if (widget.keyboardMode == KeyboardOverlayMode.systemIme) {
+        if (widget.keyboardMode != KeyboardOverlayMode.none) {
           _tapFallbackTimer?.cancel();
         }
         return;
       }
       _tapFallbackTimer?.cancel();
       _imeRaisedByFocus = true;
-      widget.onKeyboardModeChanged(KeyboardOverlayMode.systemIme);
+      widget.onKeyboardModeChanged(_preferredKeyboardOverlayMode);
     } else if (recentTap &&
-        widget.keyboardMode == KeyboardOverlayMode.systemIme) {
+        widget.keyboardMode != KeyboardOverlayMode.none) {
       _tapFallbackTimer?.cancel();
       _lowerTimer?.cancel();
       _imeRaisedByFocus = false;
@@ -662,7 +698,7 @@ class _SessionViewState extends State<SessionView>
       _lowerTimer = Timer(const Duration(milliseconds: 240), () {
         if (!mounted || !_imeRaisedByFocus) return;
         _imeRaisedByFocus = false;
-        if (widget.keyboardMode == KeyboardOverlayMode.systemIme) {
+        if (widget.keyboardMode != KeyboardOverlayMode.none) {
           widget.onKeyboardModeChanged(KeyboardOverlayMode.none);
         }
       });
@@ -716,16 +752,12 @@ class _SessionViewState extends State<SessionView>
         widget.keyboardMode == KeyboardOverlayMode.none;
     final railVisible = useEdgeRail && controlsVisible;
     final railExpanded = railVisible && !_railFolded;
-    final railRightInset = railExpanded && isLandscape
-        ? SessionRail.landscapeWidth
-        : 0.0;
-    final railBottomInset = railExpanded && !isLandscape
-        ? SessionRail.portraitHeight
-        : 0.0;
+    final railW = layout.ui.sessionRailWidth;
+    final railH = layout.ui.sessionRailPortraitHeight;
+    final railRightInset = railExpanded && isLandscape ? railW : 0.0;
+    final railBottomInset = railExpanded && !isLandscape ? railH : 0.0;
     final railExtent = railExpanded
-        ? (isLandscape
-              ? SessionRail.landscapeWidth + pad.right
-              : SessionRail.portraitHeight + pad.bottom)
+        ? (isLandscape ? railW + pad.right : railH + pad.bottom)
         : 0.0;
     final primaryRect = splitDockVisible
         ? layout.primaryViewportRect
@@ -741,6 +773,11 @@ class _SessionViewState extends State<SessionView>
         controlsVisible &&
         !splitDockVisible &&
         !_editingGameOverlay;
+    final topDockClearance = tabletDockVisible
+        ? (_tabletDockOccupiedHeight > 0
+            ? _tabletDockOccupiedHeight + 8
+            : layout.ui.tabletDockHeight + 16)
+        : 0.0;
 
     // The session glass is always dark; Miuix switches, sliders and glass
     // rows must draw for it whatever the app theme is.
@@ -811,6 +848,8 @@ class _SessionViewState extends State<SessionView>
                           mousePadAlignY: align.y,
                         ),
                       ),
+                  topOverlayInset: topDockClearance,
+                  layout: layout,
                 ),
               ),
             ),
@@ -929,10 +968,11 @@ class _SessionViewState extends State<SessionView>
               keyboardMode: widget.keyboardMode,
               splitDockExpanded: splitDockVisible,
               onToggleControlMode: widget.onToggleControlMode,
-              onToggleKeyboard: () => _setKeyboardMode(
-                widget.keyboardMode == KeyboardOverlayMode.none
-                    ? KeyboardOverlayMode.pcFull
-                    : KeyboardOverlayMode.none,
+              onToggleKeyboard: _togglePreferredKeyboard,
+              onSwitchPreferredKeyboard: () => _setPreferredKeyboardType(
+                settings.preferredKeyboardType == PreferredKeyboardType.pcVirtual
+                    ? PreferredKeyboardType.systemIme
+                    : PreferredKeyboardType.pcVirtual,
               ),
               onToggleSplitDock: () {
                 setState(() {
@@ -952,6 +992,11 @@ class _SessionViewState extends State<SessionView>
                 widget.controller.sendSystemAction(next ? 6 : 7);
               },
               onOpenControlPanel: widget.onOpenPanel,
+              onOccupiedHeightChanged: (h) {
+                if (mounted && (h - _tabletDockOccupiedHeight).abs() > 0.5) {
+                  setState(() => _tabletDockOccupiedHeight = h);
+                }
+              },
             ),
 
           // UU-style floating virtual gaming controls (WASD joystick + action buttons)
@@ -1063,6 +1108,7 @@ class _SessionViewState extends State<SessionView>
             visible: railVisible,
             folded: _railFolded,
             onFoldChanged: _setRailFolded,
+            layout: layout,
             actions: [
               SessionRailAction(
                 icon: Icons.tune_rounded,
@@ -1089,7 +1135,8 @@ class _SessionViewState extends State<SessionView>
               SessionRailAction(
                 icon: Icons.keyboard_alt_outlined,
                 label: '键盘',
-                onTap: () => _setKeyboardMode(KeyboardOverlayMode.systemIme),
+                active: widget.keyboardMode != KeyboardOverlayMode.none,
+                onTap: _togglePreferredKeyboard,
               ),
               SessionRailAction(
                 icon: settings.controlMode == ControlMode.gameRelative
@@ -1133,6 +1180,10 @@ class _SessionViewState extends State<SessionView>
               settings.copyWith(customKeyCombos: next),
             ),
             visibleHeight: _keyboardBar,
+            layout: layout,
+            preferredKeyboardType: settings.preferredKeyboardType,
+            onPreferredKeyboardTypeChanged: (next) =>
+                _setPreferredKeyboardType(next, syncActiveKeyboard: false),
           ),
 
           // Staged connection transition & error recovery overlay
@@ -1149,7 +1200,7 @@ class _SessionViewState extends State<SessionView>
               _effectiveAuthPromptKind() != 'none' &&
               _dismissedAuthPromptKind != _effectiveAuthPromptKind())
             Positioned(
-              top: pad.top + 10,
+              top: pad.top + 10 + topDockClearance,
               left: 16,
               right: 16,
               child: Center(
@@ -1171,7 +1222,7 @@ class _SessionViewState extends State<SessionView>
 
           // Floating status toast pill
           Positioned(
-            top: pad.top + 54,
+            top: pad.top + (topDockClearance > 0 ? topDockClearance + 10 : 54),
             left: 0,
             right: 0,
             child: RepaintBoundary(child: _ToastHost(signals: widget.signals)),

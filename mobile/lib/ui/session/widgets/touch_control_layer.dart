@@ -8,6 +8,7 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_miuix/miuix.dart';
 
+import '../../../core/layout/device_form_factor.dart';
 import '../../../core/models/host_status.dart';
 import '../../../core/models/osmium_settings.dart';
 import '../../../core/models/session_scenarios.dart';
@@ -94,6 +95,8 @@ class TouchControlLayer extends StatefulWidget {
     this.onMousePadCollapsedChanged,
     this.mousePadAlignment = const Alignment(-0.92, 0.72),
     this.onMousePadAlignmentChanged,
+    this.topOverlayInset = 0.0,
+    this.layout,
   });
 
   final RemoteSessionController controller;
@@ -130,6 +133,8 @@ class TouchControlLayer extends StatefulWidget {
   final ValueChanged<bool>? onMousePadCollapsedChanged;
   final Alignment mousePadAlignment;
   final ValueChanged<Alignment>? onMousePadAlignmentChanged;
+  final double topOverlayInset;
+  final DeviceLayoutMetrics? layout;
 
   @override
   State<TouchControlLayer> createState() => TouchControlLayerState();
@@ -2515,7 +2520,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
                     widget.signals.hostStatus.value.smartFullscreenEngaged &&
                     _manualDesktopOverride))
               Positioned(
-                top: MediaQuery.paddingOf(context).top + 8,
+                top: MediaQuery.paddingOf(context).top + 8 + widget.topOverlayInset,
                 left: 0,
                 right: 0,
                 child: Center(
@@ -2561,7 +2566,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
             // Zoom reset badge; fades in during zoom and hides 3s after
             Positioned(
               key: TouchControlLayer.zoomBadgeKey,
-              top: MediaQuery.paddingOf(context).top + 12,
+              top: MediaQuery.paddingOf(context).top + 12 + widget.topOverlayInset,
               right: MediaQuery.paddingOf(context).right + 16,
               child: IgnorePointer(
                 ignoring: !zoomVisible,
@@ -2642,6 +2647,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   List<Widget> _buildCompactIconMouseOverlays(BuildContext context) {
     final pad = MediaQuery.paddingOf(context);
+    final ui = (widget.layout ?? DeviceLayoutResolver.of(context)).ui;
     final leftHeld =
         _heldDockButtons.contains(_leftButton) || _precisionDragging;
     final rightHeld = _heldDockButtons.contains(_rightButton);
@@ -2649,11 +2655,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
     final scrollSign = widget.reverseScrollDirection ? -1 : 1;
 
     return [
-      // Bottom-center ultra-compact Left / Right circular mouse buttons (zero text)
+      // Bottom-center icon-only Left / Right circular mouse buttons (scaled for tablets)
       Positioned(
         left: pad.left + 12,
         right: pad.right + 12,
-        bottom: pad.bottom + 14,
+        bottom: pad.bottom + (ui.isLargeUi ? 20 : 14),
         child: Center(
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -2662,17 +2668,17 @@ class TouchControlLayerState extends State<TouchControlLayer>
                 key: TouchControlLayer.mousePadLeftKey,
                 zone: _MouseZone.left,
                 active: leftHeld,
-                size: 50,
+                size: ui.mouseButtonSize,
                 onDown: () => _onDockButtonDown(_leftButton),
                 onUp: (cancelled) =>
                     _onDockButtonUp(_leftButton, cancelled: cancelled),
               ),
-              const SizedBox(width: 14),
+              SizedBox(width: ui.isLargeUi ? 20 : 14),
               _IconMouseCircleButton(
                 key: TouchControlLayer.mousePadRightKey,
                 zone: _MouseZone.right,
                 active: rightHeld,
-                size: 50,
+                size: ui.mouseButtonSize,
                 onDown: () => _onDockButtonDown(_rightButton),
                 onUp: (cancelled) =>
                     _onDockButtonUp(_rightButton, cancelled: cancelled),
@@ -2681,13 +2687,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
           ),
         ),
       ),
-      // Right-edge compact Middle-click circle + vertical scroll slider pill (zero text).
-      // Automatically hidden when virtual gaming buttons (GameOverlayLayer) are active so
-      // it never overlaps fire/aim buttons on the right edge.
+      // Right-edge Middle-click circle + vertical scroll slider pill (scaled for tablets).
       if (!widget.gameOverlayEnabled)
         Positioned(
-          right: pad.right + 10,
-          top: pad.top + 12,
+          right: pad.right + (ui.isLargeUi ? 16 : 10),
+          top: pad.top + 12 + widget.topOverlayInset,
           bottom: pad.bottom + 12,
           child: Center(
             child: Row(
@@ -2697,13 +2701,15 @@ class TouchControlLayerState extends State<TouchControlLayer>
                   key: TouchControlLayer.mousePadMiddleKey,
                   zone: _MouseZone.middle,
                   active: middleHeld,
-                  size: 48,
+                  size: ui.mouseMiddleButtonSize,
                   onDown: () => _onDockButtonDown(_middleButton),
                   onUp: (cancelled) =>
                       _onDockButtonUp(_middleButton, cancelled: cancelled),
                 ),
-                const SizedBox(width: 10),
+                SizedBox(width: ui.isLargeUi ? 14 : 10),
                 _CompactVerticalScrollPill(
+                  width: ui.mouseScrollWidth,
+                  height: ui.mouseScrollHeight,
                   enableHaptics: widget.enableHaptics,
                   scrollSensitivity: widget.scrollSensitivity,
                   onWheelDelta: (dy) =>
@@ -2770,7 +2776,7 @@ class _IconMouseCircleButton extends StatelessWidget {
         ),
         child: Center(
           child: CustomPaint(
-            size: const Size(20, 28),
+            size: Size(size * 0.42, size * 0.56),
             painter: _MouseZoneIconPainter(zone: zone, active: active),
           ),
         ),
@@ -2863,11 +2869,15 @@ class _MouseZoneIconPainter extends CustomPainter {
 
 class _CompactVerticalScrollPill extends StatefulWidget {
   const _CompactVerticalScrollPill({
+    this.width = 30,
+    this.height = 146,
     required this.enableHaptics,
     required this.scrollSensitivity,
     required this.onWheelDelta,
   });
 
+  final double width;
+  final double height;
   final bool enableHaptics;
   final double scrollSensitivity;
   final ValueChanged<int> onWheelDelta;
@@ -2912,14 +2922,23 @@ class _CompactVerticalScrollPillState
   Widget build(BuildContext context) {
     final stepPx =
         _baseScrollStepPx / widget.scrollSensitivity.clamp(0.4, 2.5);
+    final w = widget.width;
+    final h = widget.height;
+    final large = w >= 40;
+    final arrowH = large ? 34.0 : 24.0;
+    final arrowIconSize = large ? 24.0 : 18.0;
+    final thumbW = (w * 0.72).clamp(22.0, 36.0);
+    final thumbH = (h * 0.34).clamp(50.0, 74.0);
+    final thumbTravel = (h - arrowH * 2 - thumbH) * 0.42;
+
     return Container(
-      width: 30,
-      height: 146,
+      width: w,
+      height: h,
       decoration: BoxDecoration(
         color: _stripDragging
             ? const Color(0xB81E2B40)
             : const Color(0x8E262930),
-        borderRadius: BorderRadius.circular(15),
+        borderRadius: BorderRadius.circular(w * 0.5),
         border: Border.all(
           color: _stripDragging
               ? const Color(0xCC6EA8FE)
@@ -2942,14 +2961,14 @@ class _CompactVerticalScrollPillState
             onPointerDown: (_) => _startNudge(120),
             onPointerUp: (_) => _stopNudge(),
             onPointerCancel: (_) => _stopNudge(),
-            child: const SizedBox(
-              width: 30,
-              height: 24,
+            child: SizedBox(
+              width: w,
+              height: arrowH,
               child: Center(
                 child: Icon(
                   Icons.arrow_drop_up_rounded,
-                  size: 18,
-                  color: Color(0x99FFFFFF),
+                  size: arrowIconSize,
+                  color: const Color(0x99FFFFFF),
                 ),
               ),
             ),
@@ -2967,8 +2986,12 @@ class _CompactVerticalScrollPillState
               },
               onPointerMove: (e) {
                 _scrollAccumY += e.delta.dy;
-                final nextThumb =
-                    (_thumbOffset + e.delta.dy * 0.52).clamp(-20.0, 20.0);
+                final nextThumb = (_thumbOffset + e.delta.dy * 0.52)
+                    .clamp(
+                      -math.max(20.0, thumbTravel),
+                      math.max(20.0, thumbTravel),
+                    )
+                    .toDouble();
                 if (_scrollAccumY.abs() >= stepPx) {
                   final steps = (_scrollAccumY / stepPx).truncate();
                   _scrollAccumY -= steps * stepPx;
@@ -3006,13 +3029,13 @@ class _CompactVerticalScrollPillState
                   offset: Offset(0, _thumbOffset),
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 90),
-                    width: 22,
-                    height: 50,
+                    width: thumbW,
+                    height: thumbH,
                     decoration: BoxDecoration(
                       color: _stripDragging
                           ? const Color(0xFFF2F6FF)
                           : const Color(0xE2D5DAE3),
-                      borderRadius: BorderRadius.circular(11),
+                      borderRadius: BorderRadius.circular(thumbW * 0.5),
                       boxShadow: const [
                         BoxShadow(
                           color: Color(0x38000000),
@@ -3026,12 +3049,12 @@ class _CompactVerticalScrollPillState
                       children: [
                         Icon(
                           Icons.arrow_drop_up_rounded,
-                          size: 16,
+                          size: large ? 20 : 16,
                           color: const Color(0xFF4A90F7),
                         ),
                         Container(
-                          width: 4.5,
-                          height: 4.5,
+                          width: large ? 5.5 : 4.5,
+                          height: large ? 5.5 : 4.5,
                           decoration: const BoxDecoration(
                             shape: BoxShape.circle,
                             color: Color(0xFF4A90F7),
@@ -3039,7 +3062,7 @@ class _CompactVerticalScrollPillState
                         ),
                         Icon(
                           Icons.arrow_drop_down_rounded,
-                          size: 16,
+                          size: large ? 20 : 16,
                           color: const Color(0xFF4A90F7),
                         ),
                       ],
@@ -3055,14 +3078,14 @@ class _CompactVerticalScrollPillState
             onPointerDown: (_) => _startNudge(-120),
             onPointerUp: (_) => _stopNudge(),
             onPointerCancel: (_) => _stopNudge(),
-            child: const SizedBox(
-              width: 30,
-              height: 24,
+            child: SizedBox(
+              width: w,
+              height: arrowH,
               child: Center(
                 child: Icon(
                   Icons.arrow_drop_down_rounded,
-                  size: 18,
-                  color: Color(0x99FFFFFF),
+                  size: arrowIconSize,
+                  color: const Color(0x99FFFFFF),
                 ),
               ),
             ),

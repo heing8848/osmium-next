@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/layout/device_form_factor.dart';
 import '../../../core/theme/osmium_motion.dart';
 import '../../../core/theme/osmium_theme.dart';
 
@@ -39,6 +40,7 @@ class SessionRail extends StatefulWidget {
     required this.folded,
     required this.onFoldChanged,
     this.visible = true,
+    this.layout,
   });
 
   final List<SessionRailAction> actions;
@@ -47,6 +49,7 @@ class SessionRail extends StatefulWidget {
 
   /// False before streaming starts or while a keyboard overlay is up.
   final bool visible;
+  final DeviceLayoutMetrics? layout;
 
   @override
   State<SessionRail> createState() => _SessionRailState();
@@ -95,6 +98,9 @@ class _SessionRailState extends State<SessionRail>
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
     final pad = MediaQuery.paddingOf(context);
+    final ui = (widget.layout ?? DeviceLayoutResolver.of(context)).ui;
+    final railW = ui.sessionRailWidth;
+    final railH = ui.sessionRailPortraitHeight;
     final isLandscape = screen.width > screen.height;
     final align = isLandscape ? Alignment.centerRight : Alignment.bottomCenter;
     final slideBegin = isLandscape ? const Offset(1, 0) : const Offset(0, 1);
@@ -129,6 +135,9 @@ class _SessionRailState extends State<SessionRail>
               isLandscape: isLandscape,
               screen: screen,
               pad: pad,
+              railWidth: railW,
+              railPortraitHeight: railH,
+              large: ui.isLargeUi,
               actions: widget.actions,
               onAction: (action) {
                 OsmiumHaptics.selection();
@@ -143,9 +152,7 @@ class _SessionRailState extends State<SessionRail>
       builder: (context, child) {
         final t = Curves.easeOutCubic.transform(_reveal.value.clamp(0.0, 1.0));
         if (t == 0) return const SizedBox.shrink();
-        final travel = isLandscape
-            ? SessionRail.landscapeWidth + pad.right
-            : SessionRail.portraitHeight + pad.bottom;
+        final travel = isLandscape ? railW + pad.right : railH + pad.bottom;
         final offset = isLandscape
             ? Offset((1 - t) * travel, 0)
             : Offset(0, (1 - t) * travel);
@@ -177,6 +184,9 @@ class _DockedRailBody extends StatelessWidget {
     required this.isLandscape,
     required this.screen,
     required this.pad,
+    required this.railWidth,
+    required this.railPortraitHeight,
+    required this.large,
     required this.actions,
     required this.onAction,
     required this.onFold,
@@ -185,6 +195,9 @@ class _DockedRailBody extends StatelessWidget {
   final bool isLandscape;
   final Size screen;
   final EdgeInsets pad;
+  final double railWidth;
+  final double railPortraitHeight;
+  final bool large;
   final List<SessionRailAction> actions;
   final ValueChanged<SessionRailAction> onAction;
   final VoidCallback onFold;
@@ -203,12 +216,8 @@ class _DockedRailBody extends StatelessWidget {
       child: BackdropFilter(
         filter: OsmiumGlass.filter(24),
         child: Container(
-          width: isLandscape
-              ? SessionRail.landscapeWidth + pad.right
-              : screen.width,
-          height: isLandscape
-              ? screen.height
-              : SessionRail.portraitHeight + pad.bottom,
+          width: isLandscape ? railWidth + pad.right : screen.width,
+          height: isLandscape ? screen.height : railPortraitHeight + pad.bottom,
           decoration: BoxDecoration(
             color: OsmiumColors.sessionGlassRailFill,
             border: border,
@@ -220,6 +229,7 @@ class _DockedRailBody extends StatelessWidget {
   }
 
   Widget _buildLandscape() {
+    final btnHeight = large ? 62.0 : 52.0;
     return Padding(
       padding: EdgeInsets.fromLTRB(4, pad.top, pad.right, pad.bottom),
       child: Row(
@@ -233,10 +243,12 @@ class _DockedRailBody extends StatelessWidget {
                     _RailButton(
                       action: action,
                       landscape: true,
+                      large: large,
+                      portraitHeight: railPortraitHeight,
                       onTap: () => onAction(action),
                     ),
                 ];
-                if (constraints.maxHeight < actions.length * 52) {
+                if (constraints.maxHeight < actions.length * btnHeight) {
                   return SingleChildScrollView(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -257,11 +269,11 @@ class _DockedRailBody extends StatelessWidget {
               behavior: HitTestBehavior.opaque,
               onTap: onFold,
               child: SizedBox(
-                width: 18,
-                height: 72,
+                width: large ? 24 : 18,
+                height: large ? 84 : 72,
                 child: Icon(
                   Icons.keyboard_arrow_right_rounded,
-                  size: 18,
+                  size: large ? 22 : 18,
                   color: Colors.white.withValues(alpha: 0.56),
                 ),
               ),
@@ -283,6 +295,8 @@ class _DockedRailBody extends StatelessWidget {
               child: _RailButton(
                 action: action,
                 landscape: false,
+                large: large,
+                portraitHeight: railPortraitHeight,
                 onTap: () => onAction(action),
               ),
             ),
@@ -291,11 +305,11 @@ class _DockedRailBody extends StatelessWidget {
             behavior: HitTestBehavior.opaque,
             onTap: onFold,
             child: SizedBox(
-              width: 28,
-              height: SessionRail.portraitHeight,
+              width: large ? 36 : 28,
+              height: railPortraitHeight,
               child: Icon(
                 Icons.keyboard_arrow_down_rounded,
-                size: 18,
+                size: large ? 22 : 18,
                 color: Colors.white.withValues(alpha: 0.56),
               ),
             ),
@@ -310,11 +324,15 @@ class _RailButton extends StatefulWidget {
   const _RailButton({
     required this.action,
     required this.landscape,
+    required this.large,
+    required this.portraitHeight,
     required this.onTap,
   });
 
   final SessionRailAction action;
   final bool landscape;
+  final bool large;
+  final double portraitHeight;
   final VoidCallback onTap;
 
   @override
@@ -331,6 +349,7 @@ class _RailButtonState extends State<_RailButton> {
   @override
   Widget build(BuildContext context) {
     final action = widget.action;
+    final large = widget.large;
     final fg = action.active
         ? OsmiumColors.accentOnGlass
         : Colors.white.withValues(alpha: 0.9);
@@ -342,7 +361,9 @@ class _RailButtonState extends State<_RailButton> {
       onTap: widget.onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 120),
-        height: widget.landscape ? 52 : SessionRail.portraitHeight - 8,
+        height: widget.landscape
+            ? (large ? 62 : 52)
+            : (widget.portraitHeight - 8),
         margin: EdgeInsets.symmetric(horizontal: widget.landscape ? 2 : 3),
         decoration: BoxDecoration(
           color: _pressed
@@ -353,8 +374,8 @@ class _RailButtonState extends State<_RailButton> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(action.icon, size: 21, color: fg),
-            const SizedBox(height: 3),
+            Icon(action.icon, size: large ? 25 : 21, color: fg),
+            SizedBox(height: large ? 4 : 3),
             Text(
               action.label,
               maxLines: 1,
@@ -362,7 +383,7 @@ class _RailButtonState extends State<_RailButton> {
               softWrap: false,
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
-                fontSize: 10.5,
+                fontSize: large ? 12 : 10.5,
                 fontWeight: FontWeight.w500,
                 height: 1.2,
                 color: action.active
