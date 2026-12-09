@@ -1670,11 +1670,13 @@ class AuxTransferChannel {
     final outG = _directOutgoingGroups[groupId];
     if (outG != null) {
       outG.cancel();
+      // Notify receiver so it closes and deletes its pre-allocated .osmium.part file.
+      _sendRemoteTransferOp(groupId, 'cancel');
       final toCancel = _outgoing.values
           .where((t) => t.directGroup?.groupId == groupId)
           .toList();
       for (final tr in toCancel) {
-        _sendTransferCancel(tr.id, 1);
+        _sendTransferCancel(tr.id, 5); // 5 = AuxTransferRejectReason.Cancelled
         tr.closeStream();
         _outgoing.remove(tr.id);
         if (tr.completer != null && !tr.completer!.isCompleted) {
@@ -1693,7 +1695,7 @@ class AuxTransferChannel {
           .where((t) => t.directGroup?.groupId == groupId)
           .toList();
       for (final inc in toCancel) {
-        _sendTransferCancel(inc.id, 1);
+        _sendTransferCancel(inc.id, 5); // 5 = AuxTransferRejectReason.Cancelled
         _incoming.remove(inc.id);
       }
       _emitDirectTransfers();
@@ -1791,9 +1793,25 @@ class AuxTransferChannel {
             _emitDirectTransfers();
           }
           final inc = _incoming.remove(id);
-          if (inc != null && inc.directGroup != null) {
-            inc.directGroup!.cancel();
-            _emitDirectTransfers();
+          if (inc != null) {
+            if (inc.directGroup != null) {
+              inc.directGroup!.cancel();
+              _emitDirectTransfers();
+            } else if (inc.type == AuxTransferType.fileBatch &&
+                !_progressCtrl.isClosed) {
+              _progressCtrl.add(
+                AuxTransferProgressEvent(
+                  type: inc.type,
+                  isOutgoing: false,
+                  summaryName: inc.summaryName,
+                  transferredBytes: inc.receivedBytes,
+                  totalBytes: inc.totalBytes,
+                  completed: true,
+                  failed: true,
+                  message: '传输已取消',
+                ),
+              );
+            }
           }
         }
         break;
@@ -1843,6 +1861,13 @@ class AuxTransferChannel {
     }
     if (type == AuxTransferType.desktopWallpaper &&
         (totalBytes <= 0 || totalBytes > 4 * 1024 * 1024)) {
+      _sendStartAck(id, false, 2);
+      return;
+    }
+    // Guard Mobile RAM against huge clipboard FileBatch pushes (FileBatch buffers
+    // in memory; large files must use disk-streaming FileSegment direct transfer).
+    if (type == AuxTransferType.fileBatch &&
+        (totalBytes < 0 || totalBytes > 64 * 1024 * 1024)) {
       _sendStartAck(id, false, 2);
       return;
     }

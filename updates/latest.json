@@ -1,29 +1,29 @@
 {
-  "version": "next-2.15",
-  "buildNumber": 44,
-  "releasedAt": "2026-12-09",
-  "notes": "Osmium Next next-2.15 正式推出「移动三形态独立专属优化」（手机 / 平板·iPad / 双折与三折叠）：\n1. 平板 / iPad 专属大屏重构：主界面自动切换左侧常驻玻璃侧边栏 + 2~3 列设备墙 + 宽屏高密度快速启动；远控顶部新增可收起 PC 快捷键 Dock（Esc/Tab/Ctrl/Alt/Win/Shift/方向键/F1-F12 与常用开关一键触达）；修复 iPadOS / macOS / 鸿蒙外接鼠标右键(3)与中键(2)互换问题，新增妙控键盘双指触控板平滑滚轮、Apple Pencil 指针支持、本地光标隐藏防双指针与 Cmd→Ctrl 一键映射；\n2. 双折叠 & 三折叠专属「分屏底座」与原生铰链适配：对接 Android DisplayFeature 与鸿蒙 @ohos.display 多折态监听，支持双折 90° 悬停迷你本（上半屏纯画面 + 下半屏 PC 全功能虚拟键盘 / 高精度大触控板+左右中键滚轮条 / 快捷键宏面板一键切换）、双折方屏底部智能补白底座、三折 2+1 独立侧翼控制台及 350ms 折叠防抖不断流；\n3. 全机型可体验的「工作区形态切换」：设置与会话控制面板内置形态切换开关（自动识别 / 手机 / 平板·iPad / 双折悬停 / 三折 2+1 预览），无折叠真机也能一键实测与日常使用。",
+  "version": "next-2.16",
+  "buildNumber": 45,
+  "releasedAt": "2026-12-10",
+  "notes": "Osmium Next next-2.16 彻底根治剪贴板误触发后台大文件传输、传输无法停止及传文件拖垮远控画面清晰度问题：\n1. 根治无感误触发大文件传输：默认关闭“剪贴板复制文件自动互传”（可在设置手动开启且受 20 MB 安全上限保护，同时忽略 Ctrl+X 剪切与独立文件传输窗口的后台剪贴板监控），避免在被控端本地 Ctrl+C/Ctrl+X 复制数十 GB 文件时静默推向主控端；移动端同步增加 64 MB FileBatch 内存保护防止 OOM；\n2. 传输进度全可见 + 一键随时停止：将剪贴板 FileBatch 进度统一并入文件传输列表（FileTransferWindow / 内嵌文件面板 / 全部取消按钮均完整可见可控）；远控顶部新增可交互传输横幅，直接提供「列表」与红色「停止」按钮；修复发送端取消未通知接收端清理 .osmium.part 临时文件与移动端取消状态码错误，并补齐丢包时重复下发取消信令；\n3. 全链路视频优先 QoS，彻底告别传文件导致画面模糊与 0fps：修复原生 KCP 在高优收包线程无节流突发 160 包、CloudRelay _auxQueue 耗尽发送窗口饿死视频流、WebRTC 2MB 缓冲队头阻塞关键帧以及 AuxTransferChannel 避让档无真实节流的问题；视频活跃期间原生 KCP 自动切入 LEDBAT 避让模式（cwnd<=48、0.85x BDP、4~6 包微小突发），同时修正客户端 HUD 码率不再把文件传输吞吐误算入视频码率。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 44,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-Android.apk"
+    "versionCode": 45,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-Android.apk"
   },
   "macos": {
-    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-macOS-arm64.dmg",
-    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-macOS-arm64.dmg",
-    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-macOS-x86_64.dmg",
-    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-macOS-x86_64.dmg"
+    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-macOS-arm64.dmg",
+    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-macOS-arm64.dmg",
+    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-macOS-x86_64.dmg",
+    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-macOS-x86_64.dmg"
   },
   "ios": {
-    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-iOS-iPadOS.ipa",
-    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-iOS-iPadOS.ipa"
+    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-iOS-iPadOS.ipa",
+    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-iOS-iPadOS.ipa"
   },
   "harmonyos": {
-    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-HarmonyOS-NEXT-unsigned.hap",
-    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.15/Osmium-next-2.15-HarmonyOS-NEXT-unsigned.hap"
+    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-HarmonyOS-NEXT-unsigned.hap",
+    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.16/Osmium-next-2.16-HarmonyOS-NEXT-unsigned.hap"
   }
 }

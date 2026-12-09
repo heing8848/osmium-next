@@ -4287,8 +4287,13 @@ namespace
                 }
 
                 ctx->lastRecvAnyPktMs.store(nowMs, std::memory_order_relaxed);
-                ctx->bytesRecvWindow.fetch_add(plain.size());
                 auto type = static_cast<proto::AppPacketType>(plain[0]);
+                if (type == proto::AppPacketType::VideoChunk ||
+                    type == proto::AppPacketType::VideoFecChunk ||
+                    type == proto::AppPacketType::AudioFrame)
+                {
+                    ctx->bytesRecvWindow.fetch_add(plain.size());
+                }
 
                 const bool isVideoData =
                     (type == proto::AppPacketType::VideoChunk && plain.size() > sizeof(proto::VideoChunkHeader));
@@ -7131,8 +7136,13 @@ OSMIUM_API int32_t Osmium_RunClientSession(
             }
             if (r == 0 || plain.size() < sizeof(proto::AppPacketHeader)) continue;
 
-            bytesRecvWindow.fetch_add(plain.size());
             auto type = static_cast<proto::AppPacketType>(plain[0]);
+            if (type == proto::AppPacketType::VideoChunk ||
+                type == proto::AppPacketType::VideoFecChunk ||
+                type == proto::AppPacketType::AudioFrame)
+            {
+                bytesRecvWindow.fetch_add(plain.size());
+            }
 
             const bool isVideoData =
                 (type == proto::AppPacketType::VideoChunk && plain.size() > sizeof(proto::VideoChunkHeader));

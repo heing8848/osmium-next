@@ -1929,7 +1929,7 @@ namespace osmium::mobile
                 }
                 else if (sess->AckCount() >= 8U || sess->WaitSnd() > 0)
                 {
-                    sess->Flush(nowMs, ackSegs, 96U);
+                    sess->Flush(nowMs, ackSegs, EffectiveAuxFlushCap());
                 }
             }
             if (!m_KcpDeliveredQueue.empty())
@@ -1941,7 +1941,7 @@ namespace osmium::mobile
         }
         if (!ackSegs.empty())
         {
-            SendKcpSegments(ackSegs);
+            SendKcpSegments(ackSegs, conv == proto::kKcpConvAux);
         }
         if (conv == proto::kKcpConvControl || !ackSegs.empty())
         {
@@ -1997,7 +1997,7 @@ namespace osmium::mobile
                 }
                 if (!outSegs.empty())
                 {
-                    SendKcpSegments(outSegs);
+                    SendKcpSegments(outSegs, conv == proto::kKcpConvAux);
                 }
                 if (sent)
                 {
@@ -2351,12 +2351,12 @@ namespace osmium::mobile
                         std::lock_guard<std::mutex> kl(m_KcpMutex);
                         if (m_KcpAux && m_KcpAux->AckCount() > 0)
                         {
-                            m_KcpAux->Flush(static_cast<uint32_t>(NowMillis()), tailAcks, 96U);
+                            m_KcpAux->Flush(static_cast<uint32_t>(NowMillis()), tailAcks, EffectiveAuxFlushCap());
                         }
                     }
                     if (!tailAcks.empty())
                     {
-                        SendKcpSegments(tailAcks);
+                        SendKcpSegments(tailAcks, true);
                     }
                 }
                 if (nonBlocking) return 0;

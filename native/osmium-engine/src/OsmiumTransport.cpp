@@ -2734,7 +2734,18 @@ namespace osmium
 
     uint32_t OsmiumTransport::EffectiveAuxFlushCap() const
     {
+        const uint64_t nowMs = NowMillis();
+        const uint64_t lastVidMs = m_LastVideoTxMs.load(std::memory_order_relaxed);
+        const bool videoActive = (lastVidMs != 0 && nowMs >= lastVidMs && (nowMs - lastVidMs) < 1500ULL);
         const int32_t route = m_Route.load(std::memory_order_relaxed);
+        if (videoActive)
+        {
+            // Keep bulk KCP micro-bursts tiny while real-time video is streaming so
+            // NAT/router queues never tail-drop video frames or spike RTT.
+            if (route == static_cast<int32_t>(TransportRoute::LanIPv4)) return 12U;
+            if (route == static_cast<int32_t>(TransportRoute::Tailscale)) return 6U;
+            return 4U;
+        }
         if (route == static_cast<int32_t>(TransportRoute::LanIPv4)) return 64U;
         if (route == static_cast<int32_t>(TransportRoute::Tailscale)) return 32U;
         // WAN P2P (IPv4/IPv6): cap burst size so residential NAT routers (16-64 pkt buffers)
@@ -2748,15 +2759,21 @@ namespace osmium
         {
             return;
         }
+        const uint64_t nowMs = NowMillis();
+        const uint64_t lastVidMs = m_LastVideoTxMs.load(std::memory_order_relaxed);
+        const bool videoActive = (lastVidMs != 0 && nowMs >= lastVidMs && (nowMs - lastVidMs) < 1500ULL);
         const int32_t route = m_Route.load(std::memory_order_relaxed);
         const bool paceWan = allowPacingSleep && (route != static_cast<int32_t>(TransportRoute::LanIPv4));
-        const int paceUs = (route == static_cast<int32_t>(TransportRoute::Tailscale)) ? 120 : 180;
+        const size_t paceStride = videoActive ? 4U : 8U;
+        const int paceUs = videoActive
+            ? ((route == static_cast<int32_t>(TransportRoute::Tailscale)) ? 260 : 380)
+            : ((route == static_cast<int32_t>(TransportRoute::Tailscale)) ? 120 : 180);
         alignas(8) uint8_t pktBuf[sizeof(proto::AppPacketHeader) + 2048];
         size_t sentInBurst = 0;
         for (const auto& seg : segments)
         {
             if (seg.empty()) continue;
-            if (paceWan && sentInBurst > 0 && (sentInBurst % 8U) == 0U)
+            if (paceWan && sentInBurst > 0 && (sentInBurst % paceStride) == 0U)
             {
                 std::this_thread::sleep_for(std::chrono::microseconds(paceUs));
             }
@@ -2800,6 +2817,14 @@ namespace osmium
                 }
                 if (m_KcpAux)
                 {
+                    const uint64_t fullNowMs = NowMillis();
+                    const uint64_t lastVidMs = m_LastVideoTxMs.load(std::memory_order_relaxed);
+                    const bool videoActive =
+                        (lastVidMs != 0 && fullNowMs >= lastVidMs && (fullNowMs - lastVidMs) < 1500ULL);
+                    const int32_t route = m_Route.load(std::memory_order_relaxed);
+                    const uint32_t yieldCwnd =
+                        (route == static_cast<int32_t>(TransportRoute::LanIPv4)) ? 160U : 48U;
+                    m_KcpAux->SetVideoYieldMode(videoActive, yieldCwnd);
                     m_KcpAux->Update(nowMs, auxSegs, EffectiveAuxFlushCap());
                 }
                 if (ctrlSegs.empty() && auxSegs.empty())
@@ -2875,9 +2900,26 @@ namespace osmium
                 {
                     sess->Flush(nowMs, ackSegs, 0U);
                 }
-                else if (sess->AckCount() >= 8U || sess->WaitSnd() > 0)
+                else
                 {
-                    sess->Flush(nowMs, ackSegs, 160U);
+                    const uint64_t fullNowMs = NowMillis();
+                    const uint64_t lastVidMs = m_LastVideoTxMs.load(std::memory_order_relaxed);
+                    const bool videoActive =
+                        (lastVidMs != 0 && fullNowMs >= lastVidMs && (fullNowMs - lastVidMs) < 1500ULL);
+                    if (videoActive)
+                    {
+                        // NEVER burst unpaced bulk file segments from the high-priority recv thread
+                        // while live video is streaming; only drain pure ACKs when needed and let
+                        // paced KcpPumpLoop handle bulk data smoothly.
+                        if (sess->AckCount() >= 8U)
+                        {
+                            sess->Flush(nowMs, ackSegs, 2U);
+                        }
+                    }
+                    else if (sess->AckCount() >= 8U || sess->WaitSnd() > 0)
+                    {
+                        sess->Flush(nowMs, ackSegs, EffectiveAuxFlushCap());
+                    }
                 }
             }
             if (!m_KcpDeliveredQueue.empty())
@@ -2889,9 +2931,9 @@ namespace osmium
         }
         if (!ackSegs.empty())
         {
-            SendKcpSegments(ackSegs);
+            SendKcpSegments(ackSegs, conv == proto::kKcpConvAux);
         }
-        if (conv == proto::kKcpConvControl || !ackSegs.empty())
+        if (conv == proto::kKcpConvControl || conv == proto::kKcpConvAux || !ackSegs.empty())
         {
             m_KcpPumpCv.notify_one();
         }
@@ -2907,6 +2949,11 @@ namespace osmium
         const bool isRelay = m_RelayMode.load(std::memory_order_acquire);
         if (!m_Connected.load() || m_Closed.load() || (!isRelay && m_ActiveSock == INVALID_SOCKET)) return false;
 
+        if (pktType == proto::AppPacketType::VideoChunk || pktType == proto::AppPacketType::VideoFecChunk)
+        {
+            m_LastVideoTxMs.store(NowMillis(), std::memory_order_relaxed);
+        }
+
         if (!isRelay && m_KcpActive.load(std::memory_order_acquire))
         {
             const uint32_t conv = proto::SelectKcpChannel(pktType, payload, payloadLen);
@@ -2919,12 +2966,16 @@ namespace osmium
                 std::vector<std::vector<uint8_t>> outSegs;
                 bool sent = false;
                 bool auxBackpressure = false;
+                const uint64_t fullNowMs = NowMillis();
+                const uint64_t lastVidMs = m_LastVideoTxMs.load(std::memory_order_relaxed);
+                const bool videoActive =
+                    (lastVidMs != 0 && fullNowMs >= lastVidMs && (fullNowMs - lastVidMs) < 1500ULL);
                 {
                     std::lock_guard<std::mutex> kl(m_KcpMutex);
                     kcp::KcpSession* sess = (conv == proto::kKcpConvControl) ? m_KcpCtrl.get() : m_KcpAux.get();
                     if (sess)
                     {
-                        const uint32_t nowMs = static_cast<uint32_t>(NowMillis());
+                        const uint32_t nowMs = static_cast<uint32_t>(fullNowMs);
                         if (conv == proto::kKcpConvControl &&
                             (appMsg[1] & proto::kAppFlagHasActionSeq) == 0 &&
                             proto::IsDroppableStalePress(pktType, appMsg.data(), appMsg.size()) &&
@@ -2934,21 +2985,30 @@ namespace osmium
                         }
                         if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
                         {
-                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? EffectiveAuxFlushCap() : 0U);
+                            // While video is active, let paced KcpPumpLoop drain bulk conv=2 smoothly
+                            // instead of firing unpaced bursts synchronously on the caller thread.
+                            if (conv != proto::kKcpConvAux || !videoActive)
+                            {
+                                sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? EffectiveAuxFlushCap() : 0U);
+                            }
                             sent = true;
                         }
                         else if (conv == proto::kKcpConvAux)
                         {
                             // NEVER fall back to unreliable raw UDP when KCP aux queue is full:
-                            // flush pending segments and return false so AuxTransferChannel applies backpressure.
-                            sess->Flush(nowMs, outSegs, EffectiveAuxFlushCap());
+                            // flush pending segments (unless video active -> let paced pump drain)
+                            // and return false so AuxTransferChannel applies backpressure.
+                            if (!videoActive)
+                            {
+                                sess->Flush(nowMs, outSegs, EffectiveAuxFlushCap());
+                            }
                             auxBackpressure = true;
                         }
                     }
                 }
                 if (!outSegs.empty())
                 {
-                    SendKcpSegments(outSegs);
+                    SendKcpSegments(outSegs, conv == proto::kKcpConvAux);
                 }
                 if (sent)
                 {
@@ -3850,12 +3910,17 @@ namespace osmium
                     std::lock_guard<std::mutex> kl(m_KcpMutex);
                     if (m_KcpAux && m_KcpAux->AckCount() > 0)
                     {
-                        m_KcpAux->Flush(static_cast<uint32_t>(NowMillis()), tailAcks, 160U);
+                        const uint64_t fullNowMs = NowMillis();
+                        const uint64_t lastVidMs = m_LastVideoTxMs.load(std::memory_order_relaxed);
+                        const bool videoActive =
+                            (lastVidMs != 0 && fullNowMs >= lastVidMs && (fullNowMs - lastVidMs) < 1500ULL);
+                        m_KcpAux->Flush(static_cast<uint32_t>(fullNowMs), tailAcks,
+                                        videoActive ? 2U : EffectiveAuxFlushCap());
                     }
                 }
                 if (!tailAcks.empty())
                 {
-                    SendKcpSegments(tailAcks);
+                    SendKcpSegments(tailAcks, true);
                 }
             }
             if (nonBlocking) return 0;

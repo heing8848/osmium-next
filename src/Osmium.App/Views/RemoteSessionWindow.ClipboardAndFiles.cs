@@ -306,7 +306,12 @@ public sealed partial class RemoteSessionWindow : Window
             {
             }
         };
-        channel.SetBandwidthProfile(FileTransferBandwidthProfile.YieldForRemoteControl, notifyPeer: false);
+        int bwMode = App.Engine.SettingsService.Settings.FileTransferBandwidthProfileMode;
+        channel.SetBandwidthProfile(
+            bwMode == 1
+                ? FileTransferBandwidthProfile.StandaloneFullSpeed
+                : FileTransferBandwidthProfile.YieldForRemoteControl,
+            notifyPeer: false);
         AuxTransferChannel.NotifyRemoteVideoSessionStarted();
         channel.EnableFileBrowserHost(
             allowFileTransfer: () => _fileTransferEnabled,
@@ -473,12 +478,19 @@ public sealed partial class RemoteSessionWindow : Window
 
         if (pendingPaths != null && pendingSig != null && CanSendFilesToHostNow())
         {
+            var settings = App.Engine.SettingsService.Settings;
+            if (!settings.AutoSyncClipboardFiles) return;
+            long autoCapBytes = (long)Math.Clamp(settings.ClipboardFileAutoSyncMaxMb, 1, 100) * 1024L * 1024L;
+            long maxBytes = settings.FileTransferMaxSizeMb <= 0
+                ? autoCapBytes
+                : Math.Min(autoCapBytes, (long)Math.Clamp(settings.FileTransferMaxSizeMb, 1, 65535) * 1024L * 1024L);
+            if (!WindowsClipboardHelper.TryComputeFileSelectionSizeWithinCap(pendingPaths, maxBytes, out _))
+                return;
+
             _lastSentFileDropSig = pendingSig;
             var ch = Volatile.Read(ref _auxChannel);
             if (ch != null)
             {
-                int maxMb = App.Engine.SettingsService.Settings.FileTransferMaxSizeMb;
-                long maxBytes = maxMb <= 0 ? 0L : (long)Math.Clamp(maxMb, 1, 65535) * 1024 * 1024;
                 _ = ch.StartSendFilesAsync(pendingPaths, maxBytes);
             }
 
@@ -522,7 +534,15 @@ public sealed partial class RemoteSessionWindow : Window
 
             if (WindowsClipboardHelper.HasDropFiles())
             {
-                if (!CanSendFilesToHostNow())
+                var fileSettings = App.Engine.SettingsService.Settings;
+                // Do not silently push files copied/cut in Explorer unless the user
+                // explicitly enabled AutoSyncClipboardFiles (and never push pre-existing
+                // clipboard files merely on session start or Alt-Tab focus).
+                if (!fileSettings.AutoSyncClipboardFiles ||
+                    forceClipboardSync ||
+                    isActivationTrigger ||
+                    !CanSendFilesToHostNow() ||
+                    WindowsClipboardHelper.IsMoveDropEffect())
                 {
                     Volatile.Write(ref _lastProcessedClipboardSeq, seq);
                     return;
@@ -535,7 +555,16 @@ public sealed partial class RemoteSessionWindow : Window
                 string sig = $"{seq}|{string.Join('|', paths)}";
                 if (string.Equals(sig, _lastSentFileDropSig, StringComparison.Ordinal)) return;
 
-                bool shouldSendNow = _isWindowFocused || isActivationTrigger ||
+                long autoCapBytes = (long)Math.Clamp(fileSettings.ClipboardFileAutoSyncMaxMb, 1, 100) * 1024L * 1024L;
+                long maxBytes = fileSettings.FileTransferMaxSizeMb <= 0
+                    ? autoCapBytes
+                    : Math.Min(autoCapBytes, (long)Math.Clamp(fileSettings.FileTransferMaxSizeMb, 1, 65535) * 1024L * 1024L);
+                if (!WindowsClipboardHelper.TryComputeFileSelectionSizeWithinCap(paths, maxBytes, out _))
+                {
+                    return;
+                }
+
+                bool shouldSendNow = _isWindowFocused ||
                                      IsSmallFileSelection(paths, BackgroundAutoSendThresholdBytes);
                 if (!shouldSendNow)
                 {
@@ -549,8 +578,6 @@ public sealed partial class RemoteSessionWindow : Window
                 }
 
                 _lastSentFileDropSig = sig;
-                int maxMb = App.Engine.SettingsService.Settings.FileTransferMaxSizeMb;
-                long maxBytes = maxMb <= 0 ? 0L : (long)Math.Clamp(maxMb, 1, 65535) * 1024 * 1024;
                 _ = ch.StartSendFilesAsync(paths, maxBytes);
                 return;
             }
@@ -662,14 +689,12 @@ public sealed partial class RemoteSessionWindow : Window
                     _latestTransferStatusText = p.IsOutgoing
                         ? LocalizationService.Format("Session_FileSendingFmt", name, 0)
                         : LocalizationService.Format("Session_FileReceivingFmt", name, 0);
-                    ShowTopToast(_latestTransferStatusText);
                     break;
 
                 case AuxTransferState.Progress:
                     _latestTransferStatusText = p.IsOutgoing
                         ? LocalizationService.Format("Session_FileSendingFmt", name, pct)
                         : LocalizationService.Format("Session_FileReceivingFmt", name, pct);
-                    ShowTopToast(_latestTransferStatusText);
                     break;
 
                 case AuxTransferState.Completed:
@@ -704,10 +729,12 @@ public sealed partial class RemoteSessionWindow : Window
 
                 case AuxTransferState.Cancelled:
                     _latestTransferStatusText = string.Empty;
+                    ShowTopToast("已停止文件传输");
                     break;
             }
 
             UpdateTransferStatusHintUi();
+            UpdateActiveTransferBannerUi();
         });
     }
 
@@ -942,11 +969,75 @@ public sealed partial class RemoteSessionWindow : Window
             }
 
             UpdateDirectTransferBadgeUi();
+            UpdateActiveTransferBannerUi();
             if (_fileTransferPanelOpen)
             {
                 RebuildDirectTransferListUi();
             }
         });
+    }
+
+    private void UpdateActiveTransferBannerUi()
+    {
+        if (ActiveTransferBanner == null || ActiveTransferBannerText == null) return;
+
+        DirectTransferSnapshot? active = null;
+        int activeCount = 0;
+        foreach (string gid in _directTransferOrder)
+        {
+            if (_directTransfers.TryGetValue(gid, out var snap) &&
+                snap.Status is DirectTransferStatus.Queued or DirectTransferStatus.Transferring or DirectTransferStatus.Paused)
+            {
+                active ??= snap;
+                activeCount++;
+            }
+        }
+
+        if (active == null)
+        {
+            ActiveTransferBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        int pct = active.TotalBytes > 0
+            ? Math.Clamp((int)Math.Round(active.TransferredBytes * 100.0 / active.TotalBytes), 0, 100)
+            : 0;
+        string dirLabel = active.IsOutgoing ? "正在发送到被控端" : "正在从被控端接收";
+        string speedPart = active.SpeedBytesPerSec >= 1024
+            ? $" · {FormatTransferSpeed(active.SpeedBytesPerSec)}"
+            : string.Empty;
+        string extraCount = activeCount > 1 ? $" 等{activeCount}项" : string.Empty;
+        ActiveTransferBannerText.Text = $"{dirLabel}：{active.DisplayName}{extraCount} ({pct}%{speedPart})";
+        ActiveTransferBanner.Visibility = Visibility.Visible;
+    }
+
+    private static string FormatTransferSpeed(double bytesPerSec)
+    {
+        if (bytesPerSec >= 1024 * 1024)
+            return $"{bytesPerSec / (1024.0 * 1024.0):F1} MB/s";
+        if (bytesPerSec >= 1024)
+            return $"{bytesPerSec / 1024.0:F0} KB/s";
+        return $"{bytesPerSec:F0} B/s";
+    }
+
+    private void ActiveTransferListBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosed || _remoteSessionEnded) return;
+        ReleaseCursorCapture(manualPause: false);
+        ReleaseHeldRemoteInput(includeKeys: false);
+        OpenOrFocusFileTransferWindow();
+    }
+
+    private void ActiveTransferStopBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var ch = Volatile.Read(ref _auxChannel);
+        ch?.CancelAllFileTransfers();
+        _latestTransferStatusText = string.Empty;
+        if (ActiveTransferBanner != null)
+        {
+            ActiveTransferBanner.Visibility = Visibility.Collapsed;
+        }
+        ShowTopToast("已停止全部文件传输");
     }
 
     private void UpdateDirectTransferBadgeUi()

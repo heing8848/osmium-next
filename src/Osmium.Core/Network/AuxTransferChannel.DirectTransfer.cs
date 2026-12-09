@@ -72,6 +72,44 @@ public sealed partial class AuxTransferChannel
         var list = new List<DirectTransferSnapshot>();
         foreach (var g in _directOutgoingGroups.Values) list.Add(g.ToSnapshot());
         foreach (var g in _directIncomingGroups.Values) list.Add(g.ToSnapshot());
+        // Include any active clipboard/legacy FileBatch transfers so opening
+        // FileTransferWindow mid-transfer always displays progress and Cancel button.
+        foreach (var tr in _outgoing.Values)
+        {
+            if (tr.TransferType == AuxTransferType.FileBatch && !tr.IsDone)
+            {
+                list.Add(new DirectTransferSnapshot(
+                    GroupId: "clipboard-out-active",
+                    IsOutgoing: true,
+                    DisplayName: string.IsNullOrWhiteSpace(tr.SummaryName) ? $"剪贴板文件 ({tr.ItemCount} 项)" : tr.SummaryName,
+                    IsFolder: false,
+                    TotalFiles: Math.Max(1, tr.ItemCount),
+                    CompletedFiles: 0,
+                    TransferredBytes: tr.AckedBytes,
+                    TotalBytes: tr.TotalBytes,
+                    SpeedBytesPerSec: 0,
+                    ActiveThreads: 1,
+                    Status: DirectTransferStatus.Transferring));
+            }
+        }
+        foreach (var inc in _incoming.Values)
+        {
+            if (inc.TransferType == AuxTransferType.FileBatch && !inc.IsDone)
+            {
+                list.Add(new DirectTransferSnapshot(
+                    GroupId: "clipboard-in-active",
+                    IsOutgoing: false,
+                    DisplayName: string.IsNullOrWhiteSpace(inc.SummaryName) ? $"剪贴板文件 ({inc.ItemCount} 项)" : inc.SummaryName,
+                    IsFolder: false,
+                    TotalFiles: Math.Max(1, inc.ItemCount),
+                    CompletedFiles: 0,
+                    TransferredBytes: inc.ReceivedBytes,
+                    TotalBytes: inc.TotalBytes,
+                    SpeedBytesPerSec: 0,
+                    ActiveThreads: 1,
+                    Status: DirectTransferStatus.Transferring));
+            }
+        }
         return list;
     }
 
@@ -360,6 +398,30 @@ public sealed partial class AuxTransferChannel
     {
         if (string.IsNullOrWhiteSpace(groupId)) return;
 
+        if (string.Equals(groupId, "clipboard-out-active", StringComparison.Ordinal))
+        {
+            foreach (var kv in _outgoing)
+            {
+                if (kv.Value.TransferType == AuxTransferType.FileBatch)
+                {
+                    CancelOutgoing(kv.Key, AuxTransferRejectReason.Cancelled, notifyPeer: true);
+                }
+            }
+            return;
+        }
+
+        if (string.Equals(groupId, "clipboard-in-active", StringComparison.Ordinal))
+        {
+            foreach (var kv in _incoming)
+            {
+                if (kv.Value.TransferType == AuxTransferType.FileBatch)
+                {
+                    CancelIncoming(kv.Key, AuxTransferRejectReason.Cancelled, notifyPeer: true);
+                }
+            }
+            return;
+        }
+
         if (_directOutgoingGroups.TryGetValue(groupId, out var outGroup))
         {
             outGroup.Cancel();
@@ -371,6 +433,8 @@ public sealed partial class AuxTransferChannel
                 }
             }
 
+            // Notify receiver so it immediately closes & deletes its pre-allocated .osmium.part file.
+            SendRemoteTransferOp(groupId, "cancel");
             RaiseDirectTransferUpdate(outGroup.ToSnapshot());
         }
 
@@ -401,6 +465,24 @@ public sealed partial class AuxTransferChannel
         foreach (string gid in _directIncomingGroups.Keys.ToList())
         {
             CancelDirectTransfer(gid);
+        }
+
+        // Also stop any active clipboard/legacy FileBatch transfers so "Cancel All"
+        // in FileTransferWindow never leaves an unstoppable background transfer running.
+        foreach (var kv in _outgoing)
+        {
+            if (kv.Value.TransferType == AuxTransferType.FileBatch)
+            {
+                CancelOutgoing(kv.Key, AuxTransferRejectReason.Cancelled, notifyPeer: true);
+            }
+        }
+
+        foreach (var kv in _incoming)
+        {
+            if (kv.Value.TransferType == AuxTransferType.FileBatch)
+            {
+                CancelIncoming(kv.Key, AuxTransferRejectReason.Cancelled, notifyPeer: true);
+            }
         }
     }
 

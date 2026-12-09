@@ -92,6 +92,18 @@ namespace osmium::kcp
             m_MaxQueued = maxQueued;
         }
 
+        void SetVideoYieldMode(bool yield, uint32_t cwndCap = 48U)
+        {
+            m_VideoYieldMode = yield;
+            m_VideoYieldCwndCap = std::max<uint32_t>(cwndCap, 12U);
+            if (yield && m_Cwnd > m_VideoYieldCwndCap)
+            {
+                m_Cwnd = m_VideoYieldCwndCap;
+                m_Ssthresh = m_Cwnd;
+                m_Incr = m_Cwnd * m_Mss;
+            }
+        }
+
         uint32_t Conv() const { return m_Conv; }
 
         uint32_t Cwnd() const { return m_Cwnd; }
@@ -432,6 +444,10 @@ namespace osmium::kcp
             {
                 cwnd = std::min<uint32_t>(m_Cwnd, cwnd);
             }
+            if (m_VideoYieldMode && cwnd > m_VideoYieldCwndCap)
+            {
+                cwnd = m_VideoYieldCwndCap;
+            }
 
             uint32_t unsentBudget = (maxDataSegments > 0) ? maxDataSegments : 0xFFFFFFFFU;
             if (maxDataSegments > 0)
@@ -566,20 +582,38 @@ namespace osmium::kcp
             }
             else if (change && m_NoCwnd == 0)
             {
-                // Trim cwnd on fast-retransmit when RTT is inflated + loss > 10%, OR on sustained
-                // shallow-buffer router tail-drop (> 6% loss even without RTT inflation).
-                const bool rttInflated = (m_MinRttMs > 0) &&
-                    (m_RxSrtt > m_MinRttMs + std::max<int32_t>(25, m_MinRttMs / 2));
-                const bool heavyLoss = (m_WindowDelivered > 32U) &&
-                    (m_WindowRetrans * 10U > m_WindowDelivered);
-                const bool shallowTailDrop = (m_WindowDelivered > 32U) &&
-                    (m_WindowRetrans * 100U > m_WindowDelivered * 6U);
-                if (canReduce && ((rttInflated && heavyLoss) || shallowTailDrop))
+                if (m_VideoYieldMode)
                 {
-                    m_LastCongestionMs = m_Current;
-                    m_Cwnd = std::max<uint32_t>(cwnd * 80U / 100U, 12U);
-                    m_Ssthresh = m_Cwnd;
-                    m_Incr = m_Cwnd * m_Mss;
+                    // Yield aggressively before Video AIMD (1.5-3% loss) notices congestion.
+                    const bool rttInflated = (m_MinRttMs > 0) &&
+                        (m_RxSrtt > m_MinRttMs + std::max<int32_t>(15, m_MinRttMs / 4));
+                    const bool anyLoss = (m_WindowDelivered > 12U) &&
+                        (m_WindowRetrans * 50U > m_WindowDelivered); // > 2% loss
+                    if (canReduce && (rttInflated || anyLoss))
+                    {
+                        m_LastCongestionMs = m_Current;
+                        m_Cwnd = std::max<uint32_t>(cwnd * 65U / 100U, 8U);
+                        m_Ssthresh = m_Cwnd;
+                        m_Incr = m_Cwnd * m_Mss;
+                    }
+                }
+                else
+                {
+                    // Trim cwnd on fast-retransmit when RTT is inflated + loss > 10%, OR on sustained
+                    // shallow-buffer router tail-drop (> 6% loss even without RTT inflation).
+                    const bool rttInflated = (m_MinRttMs > 0) &&
+                        (m_RxSrtt > m_MinRttMs + std::max<int32_t>(25, m_MinRttMs / 2));
+                    const bool heavyLoss = (m_WindowDelivered > 32U) &&
+                        (m_WindowRetrans * 10U > m_WindowDelivered);
+                    const bool shallowTailDrop = (m_WindowDelivered > 32U) &&
+                        (m_WindowRetrans * 100U > m_WindowDelivered * 6U);
+                    if (canReduce && ((rttInflated && heavyLoss) || shallowTailDrop))
+                    {
+                        m_LastCongestionMs = m_Current;
+                        m_Cwnd = std::max<uint32_t>(cwnd * 80U / 100U, 12U);
+                        m_Ssthresh = m_Cwnd;
+                        m_Incr = m_Cwnd * m_Mss;
+                    }
                 }
             }
             if (m_Cwnd < 1)
@@ -739,11 +773,17 @@ namespace osmium::kcp
                     if (m_RateHistory[i] > btlBwSegPerSec) btlBwSegPerSec = m_RateHistory[i];
                 }
 
+                const uint32_t effectiveMaxCwnd = m_VideoYieldMode
+                    ? std::min<uint32_t>(maxCwnd, m_VideoYieldCwndCap)
+                    : maxCwnd;
+
                 if (m_InStartup)
                 {
-                    if (lossPermille >= 80U && m_WindowDelivered >= 32U)
+                    const uint32_t exitLossPermille = m_VideoYieldMode ? 20U : 80U;
+                    if ((lossPermille >= exitLossPermille && m_WindowDelivered >= 16U) ||
+                        (m_VideoYieldMode && m_Cwnd >= effectiveMaxCwnd))
                     {
-                        // BBRv2-style startup exit on real router tail-drop
+                        // BBRv2-style startup exit on real router tail-drop (or early exit while video active)
                         m_InStartup = false;
                     }
                     else if (btlBwSegPerSec > m_StartupPeakBw + m_StartupPeakBw / 5U)
@@ -754,7 +794,7 @@ namespace osmium::kcp
                     else if (m_WindowDelivered >= 32U)
                     {
                         m_StartupFlatRounds++;
-                        if (m_StartupFlatRounds >= 3U || m_Cwnd >= maxCwnd)
+                        if (m_StartupFlatRounds >= 3U || m_Cwnd >= effectiveMaxCwnd)
                         {
                             m_InStartup = false;
                         }
@@ -766,24 +806,46 @@ namespace osmium::kcp
                     // BDP = bottleneck_bw * min_rtt
                     const uint32_t bdp = static_cast<uint32_t>(
                         (static_cast<uint64_t>(btlBwSegPerSec) * static_cast<uint64_t>(minRtt)) / 1000ULL);
-                    // Periodic ProbeBW cycle: drain cleanly on router drops, cruise at ~1.85x BDP,
-                    // and gently probe up to ~2.25x BDP every 6th RTT when loss is low.
                     m_BbrCycle = (m_BbrCycle + 1U) % 6U;
-                    const bool rttInflated = m_RxSrtt > minRtt + std::max<int32_t>(30, minRtt / 2);
                     uint32_t targetCwnd = 0;
-                    if (lossPermille > 60U || (rttInflated && lossPermille > 30U))
+                    if (m_VideoYieldMode)
                     {
-                        targetCwnd = std::max<uint32_t>((bdp * 12U) / 10U + 6U, 12U);
-                    }
-                    else if (m_BbrCycle == 0U && lossPermille <= 30U)
-                    {
-                        targetCwnd = std::max<uint32_t>((bdp * 22U) / 10U + 16U, 32U);
+                        // Scavenger / LEDBAT-style video-yielding BBR: stay below 1.0x BDP and back off
+                        // at >=1.5% loss or +15ms RTT inflation so real-time video never loses bitrate.
+                        const bool rttInflated = m_RxSrtt > minRtt + std::max<int32_t>(15, minRtt / 4);
+                        if (lossPermille >= 15U || rttInflated)
+                        {
+                            targetCwnd = std::max<uint32_t>((bdp * 5U) / 10U + 4U, 8U);
+                        }
+                        else if (m_BbrCycle == 0U && lossPermille <= 5U)
+                        {
+                            targetCwnd = std::max<uint32_t>(bdp + 4U, 12U);
+                        }
+                        else
+                        {
+                            targetCwnd = std::max<uint32_t>((bdp * 85U) / 100U + 4U, 10U);
+                        }
+                        m_Cwnd = std::clamp<uint32_t>(targetCwnd, 8U, effectiveMaxCwnd);
                     }
                     else
                     {
-                        targetCwnd = std::max<uint32_t>((bdp * 18U) / 10U + 12U, 24U);
+                        // Standalone full-speed ProbeBW cycle: drain cleanly on router drops, cruise at ~1.85x BDP,
+                        // and gently probe up to ~2.25x BDP every 6th RTT when loss is low.
+                        const bool rttInflated = m_RxSrtt > minRtt + std::max<int32_t>(30, minRtt / 2);
+                        if (lossPermille > 60U || (rttInflated && lossPermille > 30U))
+                        {
+                            targetCwnd = std::max<uint32_t>((bdp * 12U) / 10U + 6U, 12U);
+                        }
+                        else if (m_BbrCycle == 0U && lossPermille <= 30U)
+                        {
+                            targetCwnd = std::max<uint32_t>((bdp * 22U) / 10U + 16U, 32U);
+                        }
+                        else
+                        {
+                            targetCwnd = std::max<uint32_t>((bdp * 18U) / 10U + 12U, 24U);
+                        }
+                        m_Cwnd = std::clamp<uint32_t>(targetCwnd, 12U, effectiveMaxCwnd);
                     }
-                    m_Cwnd = std::clamp<uint32_t>(targetCwnd, 12U, maxCwnd);
                     m_Ssthresh = m_Cwnd;
                     m_Incr = m_Cwnd * m_Mss;
                 }
@@ -949,6 +1011,8 @@ namespace osmium::kcp
         uint32_t m_StartupPeakBw = 0;
         uint32_t m_StartupFlatRounds = 0;
         uint32_t m_BbrCycle = 0;
+        bool m_VideoYieldMode = false;
+        uint32_t m_VideoYieldCwndCap = 48U;
 
         std::deque<Segment> m_SndQueue;
         std::deque<Segment> m_RcvQueue;

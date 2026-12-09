@@ -148,6 +148,10 @@ public sealed partial class AuxTransferChannel : IDisposable
     private readonly ConcurrentDictionary<uint, (uint TotalChunks, long CompletedAtMs)> _recentlyCompletedIncoming =
         new();
 
+    // Tracks recently cancelled incoming transfer IDs -> last cancel-retransmit tick (ms)
+    // so if a single UDP KindTransferCancel is lost, subsequent chunks immediately re-trigger cancel.
+    private readonly ConcurrentDictionary<uint, long> _recentlyCancelledIncoming = new();
+
     private readonly object _laneLock = new();
     private uint _activeClipboardOutId;
     private uint _activeFileOutId;
@@ -245,9 +249,9 @@ public sealed partial class AuxTransferChannel : IDisposable
         bool full = BandwidthProfile == FileTransferBandwidthProfile.StandaloneFullSpeed;
         int lanes = Math.Max(1, activeLanes);
         int baseWin = chunkSize >= 8192
-            ? (full ? Math.Clamp(192 / lanes, 16, 128) : Math.Clamp(64 / lanes, 12, 48))
-            : (full ? Math.Clamp(768 / lanes, 64, 384) : Math.Clamp(192 / lanes, 32, 128));
-        return Math.Clamp((int)Math.Round(baseWin * WindowScaleMultiplier), 8, MaxReceiveWindowSize);
+            ? (full ? Math.Clamp(192 / lanes, 16, 128) : Math.Clamp(16 / lanes, 4, 12))
+            : (full ? Math.Clamp(768 / lanes, 64, 384) : Math.Clamp(64 / lanes, 16, 48));
+        return Math.Clamp((int)Math.Round(baseWin * WindowScaleMultiplier), 4, MaxReceiveWindowSize);
     }
 
     private int EffectiveMaxBurstForChunk(int chunkSize, int activeLanes = 1)
@@ -255,11 +259,11 @@ public sealed partial class AuxTransferChannel : IDisposable
         bool full = BandwidthProfile == FileTransferBandwidthProfile.StandaloneFullSpeed;
         int lanes = Math.Max(1, activeLanes);
         int baseBurst = chunkSize >= 8192
-            ? (full ? Math.Clamp(24 / lanes, 4, 16) : Math.Clamp(12 / lanes, 3, 8))
+            ? (full ? Math.Clamp(24 / lanes, 4, 16) : Math.Clamp(4 / lanes, 1, 2))
             : (full
                 ? Math.Clamp((_reliableUnderlyingTransport ? 64 : 80) / lanes, 8, 32)
-                : Math.Clamp((_reliableUnderlyingTransport ? 32 : 24) / lanes, 4, 16));
-        return Math.Clamp((int)Math.Round(baseBurst * WindowScaleMultiplier), 3, 96);
+                : Math.Clamp((_reliableUnderlyingTransport ? 12 : 10) / lanes, 3, 8));
+        return Math.Clamp((int)Math.Round(baseBurst * WindowScaleMultiplier), 1, 96);
     }
 
     private int EffectiveAckChunkInterval =>
@@ -904,8 +908,9 @@ public sealed partial class AuxTransferChannel : IDisposable
                 else
                 {
                     fullSpeedYieldStreak = 0;
-                    // Gentle pacing while remote desktop video & mouse are active
-                    _pumpWake.WaitOne(2);
+                    // Real pacing floor (4ms) while remote desktop video & mouse are active so
+                    // ACK wakeups cannot turn bulk file transfers into unpaced packet bursts.
+                    Thread.Sleep(4);
                 }
             }
             else
@@ -1156,7 +1161,19 @@ public sealed partial class AuxTransferChannel : IDisposable
             return;
         }
 
-        if (!_incoming.TryGetValue(transferId, out var inc)) return;
+        if (!_incoming.TryGetValue(transferId, out var inc))
+        {
+            if (_recentlyCancelledIncoming.TryGetValue(transferId, out long lastCancelMs))
+            {
+                long nowMs = Environment.TickCount64;
+                if (nowMs - lastCancelMs >= 250)
+                {
+                    _recentlyCancelledIncoming[transferId] = nowMs;
+                    TransmitTransferCancelPacket(transferId, AuxTransferRejectReason.Cancelled);
+                }
+            }
+            return;
+        }
 
         bool completedNow = false;
         bool failedIo = false;
@@ -1636,6 +1653,7 @@ public sealed partial class AuxTransferChannel : IDisposable
 
         if (notifyPeer && wasActive)
         {
+            _recentlyCancelledIncoming[transferId] = Environment.TickCount64;
             TransmitTransferCancelPacket(transferId, reason);
         }
 
@@ -1673,6 +1691,39 @@ public sealed partial class AuxTransferChannel : IDisposable
         }
         catch
         {
+        }
+
+        // Mirror clipboard/legacy FileBatch progress into DirectTransferUpdated so
+        // FileTransferWindow, embedded FileTransferPanel, and ActiveTransferBanner
+        // always show live progress and 1-click Cancel for EVERY active file transfer.
+        if (progress.TransferType == AuxTransferType.FileBatch)
+        {
+            var status = progress.State switch
+            {
+                AuxTransferState.Started => DirectTransferStatus.Transferring,
+                AuxTransferState.Progress => DirectTransferStatus.Transferring,
+                AuxTransferState.Completed => DirectTransferStatus.Completed,
+                AuxTransferState.Cancelled => DirectTransferStatus.Cancelled,
+                AuxTransferState.Rejected => DirectTransferStatus.Rejected,
+                _ => DirectTransferStatus.Failed
+            };
+            string gid = progress.IsOutgoing ? "clipboard-out-active" : "clipboard-in-active";
+            string name = string.IsNullOrWhiteSpace(progress.SummaryName)
+                ? $"剪贴板文件 ({progress.ItemCount} 项)"
+                : progress.SummaryName;
+            RaiseDirectTransferUpdate(new DirectTransferSnapshot(
+                GroupId: gid,
+                IsOutgoing: progress.IsOutgoing,
+                DisplayName: name,
+                IsFolder: false,
+                TotalFiles: Math.Max(1, progress.ItemCount),
+                CompletedFiles: status == DirectTransferStatus.Completed ? Math.Max(1, progress.ItemCount) : 0,
+                TransferredBytes: progress.TransferredBytes,
+                TotalBytes: progress.TotalBytes,
+                SpeedBytesPerSec: 0,
+                ActiveThreads: status == DirectTransferStatus.Transferring ? 1 : 0,
+                Status: status,
+                ErrorMessage: progress.ErrorMessage));
         }
     }
 

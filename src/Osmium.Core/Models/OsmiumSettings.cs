@@ -708,6 +708,21 @@ public sealed class OsmiumSettings
         set;
     } = true;
 
+    // Default false: prevent Ctrl+C / Ctrl+X on local files in Explorer from
+    // silently starting multi-GB transfers that saturate video bandwidth.
+    public bool AutoSyncClipboardFiles
+    {
+        get;
+        set;
+    } = false;
+
+    // Strict safety cap (MB, 1..100) when AutoSyncClipboardFiles is explicitly enabled.
+    public int ClipboardFileAutoSyncMaxMb
+    {
+        get;
+        set;
+    } = 20;
+
     public FileTransferDirection FileTransferDirection
     {
         get;

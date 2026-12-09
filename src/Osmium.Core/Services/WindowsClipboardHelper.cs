@@ -17,6 +17,7 @@ public static class WindowsClipboardHelper
     private const uint GmemMoveable = 0x0002;
     private const uint GmemZeroInit = 0x0040;
     private const uint DropEffectCopy = 1;
+    private const uint DropEffectMove = 2;
 
     private static readonly uint CfPreferredDropEffect = RegisterClipboardFormatW("Preferred DropEffect");
     private static readonly uint CfPng = RegisterClipboardFormatW("PNG");
@@ -29,6 +30,94 @@ public static class WindowsClipboardHelper
     public static uint GetSequenceNumber() => GetClipboardSequenceNumber();
 
     public static bool HasDropFiles() => IsClipboardFormatAvailable(CfHDrop);
+
+    public static bool IsMoveDropEffect()
+    {
+        if (CfPreferredDropEffect == 0 || !IsClipboardFormatAvailable(CfPreferredDropEffect))
+            return false;
+        if (!TryOpenClipboardWithRetry()) return false;
+        try
+        {
+            IntPtr hData = GetClipboardData(CfPreferredDropEffect);
+            if (hData == IntPtr.Zero) return false;
+            IntPtr ptr = GlobalLock(hData);
+            if (ptr == IntPtr.Zero) return false;
+            try
+            {
+                uint effect = (uint)Marshal.ReadInt32(ptr);
+                return (effect & DropEffectMove) != 0 && (effect & DropEffectCopy) == 0;
+            }
+            finally
+            {
+                GlobalUnlock(hData);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
+    public static bool TryComputeFileSelectionSizeWithinCap(
+        IReadOnlyList<string> paths,
+        long maxBytes,
+        out long totalBytes)
+    {
+        totalBytes = 0;
+        if (paths == null || paths.Count == 0 || maxBytes <= 0) return false;
+        var stack = new Stack<string>();
+        foreach (string p in paths)
+        {
+            if (string.IsNullOrWhiteSpace(p)) continue;
+            if (File.Exists(p))
+            {
+                try
+                {
+                    long len = new FileInfo(p).Length;
+                    totalBytes += len;
+                    if (totalBytes > maxBytes) return false;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+            else if (Directory.Exists(p))
+            {
+                stack.Push(p);
+            }
+        }
+
+        int visitedDirs = 0;
+        while (stack.Count > 0)
+        {
+            if (++visitedDirs > 256) return false;
+            string dir = stack.Pop();
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(dir))
+                {
+                    long len = new FileInfo(file).Length;
+                    totalBytes += len;
+                    if (totalBytes > maxBytes) return false;
+                }
+                foreach (string sub in Directory.EnumerateDirectories(dir))
+                {
+                    stack.Push(sub);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        return totalBytes > 0 && totalBytes <= maxBytes;
+    }
 
     public static bool HasUnicodeText() => IsClipboardFormatAvailable(CfUnicodeText);
 

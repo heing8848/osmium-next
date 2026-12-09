@@ -200,6 +200,17 @@
 
                                 <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
 
+                                <controls:SettingsRowCard x:Name="RowAutoSyncClipboardFiles" IsGrouped="True"
+                                                          ShowIcon="False"
+                                                          Title="剪贴板复制文件自动互传（默认关闭）"
+                                                          Description="默认关闭，防止在被控端 Ctrl+C / Ctrl+X 复制大文件时误触发后台传输；开启后仅自动同步 20 MB 以内小文件，大文件请用文件传输或拖拽">
+                                    <ToggleSwitch x:Name="AutoSyncClipboardFilesSwitch"
+                                                  Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                  Toggled="SettingSwitch_Toggled" />
+                                </controls:SettingsRowCard>
+
+                                <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
                                 <controls:SettingsRowCard x:Name="RowFileTransferDirection" IsGrouped="True"
                                                           ShowIcon="False">
                                     <ComboBox x:Name="FileTransferDirectionCombo"

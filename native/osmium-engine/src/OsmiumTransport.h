@@ -279,6 +279,7 @@ namespace osmium
 
         std::atomic<bool> m_KcpEnabled{false};
         std::atomic<bool> m_KcpActive{false};
+        std::atomic<uint64_t> m_LastVideoTxMs{0};
         std::atomic<uint8_t> m_PeerCaps{0};
         std::mutex m_KcpMutex;
         std::condition_variable m_KcpPumpCv;

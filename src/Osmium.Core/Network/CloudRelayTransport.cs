@@ -61,6 +61,7 @@ public sealed class CloudRelayTransport : IDisposable
     private readonly SemaphoreSlim _sendSignal = new(0, 1);
     private int _signalPending;
     private int _queuedVideoBytes;
+    private long _lastVideoEnqueuedMs;
     private int _droppedVideoGroupId;
     private int _disposed;
 
@@ -707,6 +708,7 @@ public sealed class CloudRelayTransport : IDisposable
         }
         else
         {
+            Volatile.Write(ref _lastVideoEnqueuedMs, Environment.TickCount64);
             bool isKeyframe = dropGroupId <= -2;
             if (!isKeyframe && dropGroupId == Volatile.Read(ref _droppedVideoGroupId))
             {
@@ -956,12 +958,35 @@ public sealed class CloudRelayTransport : IDisposable
                         if (!_ctrlQueue.IsEmpty || Volatile.Read(ref _queuedAudioCount) > 0) break;
                     }
 
-                    while (offset < MaxBatchPayloadBytes &&
+                    // Strictly prioritize real-time video over bulk AuxData file transfers:
+                    // never allow _auxQueue to exhaust _sendWindow and starve _videoQueue to 0fps.
+                    bool videoActive = Volatile.Read(ref _queuedVideoBytes) > 0 ||
+                                       (Environment.TickCount64 - Volatile.Read(ref _lastVideoEnqueuedMs)) < 1000;
+                    int auxBatchLimit = videoActive ? Math.Min(MaxBatchPayloadBytes, 16384) : MaxBatchPayloadBytes;
+                    int auxSentInBatch = 0;
+
+                    while (offset < auxBatchLimit &&
                            _ctrlQueue.IsEmpty &&
                            Volatile.Read(ref _queuedAudioCount) == 0 &&
-                           _auxQueue.TryDequeue(out var aux))
+                           (!videoActive || Volatile.Read(ref _queuedVideoBytes) == 0))
                     {
+                        if (Volatile.Read(ref _flowControl) && _isHost)
+                        {
+                            // Keep at least 64 KB of relay send window reserved exclusively for video.
+                            int reserveForVideo = videoActive ? 65536 : 0;
+                            if (_sendWindow.Available - offset < reserveForVideo + 2048)
+                            {
+                                break;
+                            }
+                        }
+
+                        if (!_auxQueue.TryDequeue(out var aux))
+                        {
+                            break;
+                        }
+
                         Interlocked.Decrement(ref _queuedAuxCount);
+                        auxSentInBatch++;
                         try
                         {
                             int needed = 2 + aux.Len;
@@ -980,6 +1005,7 @@ public sealed class CloudRelayTransport : IDisposable
                             ArrayPool<byte>.Shared.Return(aux.Buf);
                         }
 
+                        if (videoActive && auxSentInBatch >= 1) break;
                         if (!_ctrlQueue.IsEmpty || Volatile.Read(ref _queuedAudioCount) > 0) break;
                     }
 

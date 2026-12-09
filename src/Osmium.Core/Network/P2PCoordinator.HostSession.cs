@@ -1623,9 +1623,12 @@ public sealed partial class P2PCoordinator : IDisposable
 
             if (auxCh != null)
             {
-                StartHostClipboardWatcher(auxCh);
-                StartHostForegroundWatcher(auxCh);
-                SendHostDesktopWallpaper(auxCh);
+                if (!confirmedHostInfo.IsFileTransferOnly)
+                {
+                    StartHostClipboardWatcher(auxCh);
+                    StartHostForegroundWatcher(auxCh);
+                    SendHostDesktopWallpaper(auxCh);
+                }
             }
 
             if (shouldRefreshTempCode)
@@ -1769,9 +1772,14 @@ public sealed partial class P2PCoordinator : IDisposable
                 }
 
                 // 1. File drop clipboard sync (Host -> Controller)
+                // Disabled by default (AutoSyncClipboardFiles = false) so Ctrl+C / Ctrl+X
+                // on local files in Host Explorer never silently blasts multi-GB files
+                // across the remote desktop session and crushes video quality.
                 if (WindowsClipboardHelper.HasDropFiles())
                 {
-                    if (!_hostRemoteFileTransferEnabled || !_settings.Settings.HostAllowFileTransfer)
+                    if (!_settings.Settings.AutoSyncClipboardFiles ||
+                        !_hostRemoteFileTransferEnabled ||
+                        !_settings.Settings.HostAllowFileTransfer)
                     {
                         lastSeq = curSeq;
                         continue;
@@ -1779,6 +1787,12 @@ public sealed partial class P2PCoordinator : IDisposable
 
                     var dir = (FileTransferDirection)_hostRemoteFileTransferDirection;
                     if (dir != FileTransferDirection.Bidirectional && dir != FileTransferDirection.HostToControllerOnly)
+                    {
+                        lastSeq = curSeq;
+                        continue;
+                    }
+
+                    if (WindowsClipboardHelper.IsMoveDropEffect())
                     {
                         lastSeq = curSeq;
                         continue;
@@ -1797,9 +1811,16 @@ public sealed partial class P2PCoordinator : IDisposable
                     lastSeq = curSeq;
                     if (paths.Any(WindowsClipboardHelper.IsInsideStagingDir)) continue;
 
+                    long autoCapBytes = (long)Math.Clamp(_settings.Settings.ClipboardFileAutoSyncMaxMb, 1, 100) * 1024L * 1024L;
                     long maxBytes = _hostRemoteMaxFileTransferMb <= 0
-                        ? 0L
-                        : (long)Math.Clamp(_hostRemoteMaxFileTransferMb, 1, 65535) * 1024 * 1024;
+                        ? autoCapBytes
+                        : Math.Min(autoCapBytes, (long)Math.Clamp(_hostRemoteMaxFileTransferMb, 1, 65535) * 1024L * 1024L);
+                    if (!WindowsClipboardHelper.TryComputeFileSelectionSizeWithinCap(paths, maxBytes, out _))
+                    {
+                        _log.Info($"Host skipped clipboard file auto-sync: selection exceeds {maxBytes / (1024 * 1024)} MB safety cap");
+                        continue;
+                    }
+
                     _ = channel.StartSendFilesAsync(paths, maxBytes);
                     continue;
                 }

@@ -57,6 +57,7 @@ public sealed class WebRtcPeerTransport : IDisposable
     private Task? _audioSendTask;
     private bool _remoteDescSet;
     private bool _preferTailscale = true;
+    private long _lastVideoEnqueuedMs;
     private int _disposed;
 
     public string EndpointLabel
@@ -785,6 +786,7 @@ public sealed class WebRtcPeerTransport : IDisposable
         }
         else
         {
+            Volatile.Write(ref _lastVideoEnqueuedMs, Environment.TickCount64);
             bool isKeyframe = dropGroupId <= -2;
             if (!isKeyframe && dropGroupId == Volatile.Read(ref _droppedVideoGroupId))
             {
@@ -983,13 +985,10 @@ public sealed class WebRtcPeerTransport : IDisposable
                                 : (mediaOpen ? media : ctrl);
                             if (targetCh != null && targetCh.readyState == RTCDataChannelState.open)
                             {
-                                ulong cap = isKeyframe ? (ulong)MaxBufferedControlBytes : (ulong)MaxBufferedMediaBytes;
-                                if (targetCh.bufferedAmount > cap)
+                                ulong cap = isKeyframe ? (ulong)MaxBufferedControlBytes * 2UL : (ulong)MaxBufferedMediaBytes;
+                                if (!isKeyframe && targetCh.bufferedAmount > cap)
                                 {
-                                    if (!isKeyframe)
-                                    {
-                                        Volatile.Write(ref _droppedVideoGroupId, vid.GroupId);
-                                    }
+                                    Volatile.Write(ref _droppedVideoGroupId, vid.GroupId);
                                 }
                                 else
                                 {
@@ -1006,15 +1005,19 @@ public sealed class WebRtcPeerTransport : IDisposable
                         }
                     }
 
-                    // Drain bulk AuxData without EVER dropping packets when SCTP buffer is full.
-                    if (ctrlOpen && _ctrlQueue.IsEmpty && _auxQueue.TryPeek(out _))
+                    // Drain bulk AuxData without EVER dropping packets or head-of-line blocking keyframes.
+                    bool videoActive = Volatile.Read(ref _queuedVideoBytes) > 0 ||
+                                       (Environment.TickCount64 - Volatile.Read(ref _lastVideoEnqueuedMs)) < 1000;
+                    ulong auxBufCap = videoActive ? 131072UL : (ulong)MaxBufferedControlBytes;
+                    int auxMaxPerLoop = videoActive ? 2 : 32;
+                    if (ctrlOpen && _ctrlQueue.IsEmpty && (!videoActive || Volatile.Read(ref _queuedVideoBytes) == 0) && _auxQueue.TryPeek(out _))
                     {
                         int auxSent = 0;
-                        while (auxSent < 32 && ctrl!.readyState == RTCDataChannelState.open && _ctrlQueue.IsEmpty)
+                        while (auxSent < auxMaxPerLoop && ctrl!.readyState == RTCDataChannelState.open && _ctrlQueue.IsEmpty)
                         {
-                            if (ctrl.bufferedAmount > (ulong)MaxBufferedControlBytes)
+                            if (ctrl.bufferedAmount > auxBufCap)
                             {
-                                await Task.Delay(2, ct);
+                                await Task.Delay(videoActive ? 4 : 2, ct);
                                 didWork = true;
                                 break;
                             }

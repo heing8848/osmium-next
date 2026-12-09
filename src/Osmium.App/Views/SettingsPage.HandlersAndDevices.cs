@@ -771,6 +771,8 @@ public sealed partial class SettingsPage : Page
         s.EnableSharedClipboard = SharedClipboardDefaultSwitch.IsOn;
         s.SharedClipboardSyncImages = SharedClipboardImagesSwitch.IsOn;
         s.EnableFileTransfer = FileTransferDefaultSwitch.IsOn;
+        if (AutoSyncClipboardFilesSwitch != null)
+            s.AutoSyncClipboardFiles = AutoSyncClipboardFilesSwitch.IsOn;
 
         if (yuvChanged)
         {

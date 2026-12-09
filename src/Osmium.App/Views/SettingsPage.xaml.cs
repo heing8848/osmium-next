@@ -562,6 +562,8 @@ public sealed partial class SettingsPage : Page
         SharedClipboardImagesSwitch.IsOn = s.SharedClipboardSyncImages;
         SelectByTag(SharedClipboardMaxSizeCombo, Math.Clamp(s.SharedClipboardMaxSizeMb, 2, 32).ToString());
         FileTransferDefaultSwitch.IsOn = s.EnableFileTransfer;
+        if (AutoSyncClipboardFilesSwitch != null)
+            AutoSyncClipboardFilesSwitch.IsOn = s.AutoSyncClipboardFiles;
         SelectByTag(FileTransferDirectionCombo, ((int)s.FileTransferDirection).ToString());
         SelectByTag(FileTransferMaxSizeCombo,
             s.FileTransferMaxSizeMb <= 0 ? "0" : Math.Clamp(s.FileTransferMaxSizeMb, 64, 2048).ToString());
