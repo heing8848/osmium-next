@@ -608,8 +608,9 @@ class SignalingClient {
                   'type': 'osmium_probe_ack',
                   'deviceId': myId,
                   'deviceName': _deviceName,
+                  'osVersion': PlatformInfo.osDisplayName,
                   'allowRemote': _allowRemote,
-                  'platform': 'android',
+                  'platform': PlatformInfo.wirePlatform,
                   'tcpPort': _activeDirectPeerPort > 0
                       ? _activeDirectPeerPort
                       : defaultDirectPeerPort,
@@ -744,7 +745,7 @@ class SignalingClient {
               'deviceName': _deviceName,
               'osVersion': PlatformInfo.osDisplayName,
               'allowRemote': _allowRemote,
-              'platform': 'android',
+              'platform': PlatformInfo.wirePlatform,
               'version': OsmiumConstants.protocolVersion,
               'tcpPort': _activeDirectPeerPort > 0 ? _activeDirectPeerPort : defaultDirectPeerPort,
               'sameAccountVerified': sameAccountVerified,
@@ -1348,7 +1349,14 @@ class SignalingClient {
           var osVer = (ack['osVersion'] ?? '').toString().trim();
           if (osVer.isEmpty) {
             final plat = (ack['platform'] ?? '').toString().trim().toLowerCase();
-            osVer = plat == 'android' ? 'Android' : 'Windows';
+            osVer = switch (plat) {
+              'ipados' => 'iPadOS',
+              'ios' => 'iOS',
+              'macos' => 'macOS',
+              'harmonyos' || 'ohos' => 'HarmonyOS',
+              'android' => 'Android',
+              _ => 'Windows',
+            };
           }
           final allowRemote = ack['allowRemote'] != false;
           final tcpPort = (ack['tcpPort'] as num?)?.toInt() ?? t.$2;
@@ -2786,6 +2794,13 @@ class SignalingClient {
     'community-relay-recovery',
   ];
 
+  static const List<String> localAuxOnlyTransportCaps = [
+    'kcp-v1',
+    'community-relay-v2',
+    'community-relay-queue',
+    'community-relay-recovery',
+  ];
+
   bool sendConnectRequest({
     required String sessionId,
     required String targetDeviceId,
@@ -2795,6 +2810,7 @@ class SignalingClient {
     required bool sameAccountConnect,
     required bool viewOnly,
     bool relayOnly = false,
+    bool fileTransferOnly = false,
   }) {
     final direct = _directSessions[sessionId];
     if (direct != null) {
@@ -2834,6 +2850,8 @@ class SignalingClient {
         'enableEncryption': enableEncryption,
         'sameAccountConnect': sameAccountConnect,
         'viewOnly': viewOnly,
+        'fileTransferOnly': fileTransferOnly,
+        'sessionType': fileTransferOnly ? 'file_transfer' : 'desktop',
         'userId': userId,
         'proofNonce': nonce,
         'accountProof': accountProof,
@@ -2851,6 +2869,8 @@ class SignalingClient {
       'sameAccountConnect': sameAccountConnect,
       'viewOnly': viewOnly,
       'relayOnly': relayOnly,
+      'fileTransferOnly': fileTransferOnly,
+      'sessionType': fileTransferOnly ? 'file_transfer' : 'desktop',
       'candidates': const <dynamic>[],
     });
   }
@@ -2861,6 +2881,7 @@ class SignalingClient {
     required String authTagBase64,
     String? candidatesJson,
     String? audioCandidatesJson,
+    bool includeAudioCap = true,
   }) {
     final payload = <String, dynamic>{
       'type': 'connect_auth',
@@ -2874,12 +2895,15 @@ class SignalingClient {
         parsed = jsonDecode(candidatesJson);
       } catch (_) {}
       dynamic parsedAudio = const <dynamic>[];
-      try {
-        parsedAudio = jsonDecode(audioCandidatesJson ?? '[]');
-      } catch (_) {}
+      if (includeAudioCap) {
+        try {
+          parsedAudio = jsonDecode(audioCandidatesJson ?? '[]');
+        } catch (_) {}
+      }
       payload['candidates'] = parsed;
       payload['audioCandidates'] = parsedAudio;
-      payload['transportCaps'] = localTransportCaps;
+      payload['transportCaps'] =
+          includeAudioCap ? localTransportCaps : localAuxOnlyTransportCaps;
     }
     final direct = _directSessions[sessionId];
     if (direct != null) {

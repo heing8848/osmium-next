@@ -7,6 +7,8 @@ import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/utils/platform_info.dart';
+
 enum AuxTransferType {
   clipboardText(1),
   clipboardImage(2),
@@ -977,10 +979,23 @@ class AuxTransferChannel {
       _directTransfersCtrl.stream;
   Stream<Map<String, dynamic>> get hostContextStream => _hostContextCtrl.stream;
 
-  String get downloadDirectoryPath => _downloadDirPath;
+  String get downloadDirectoryPath =>
+      _downloadDirPath.isNotEmpty ? _downloadDirPath : PlatformInfo.defaultDownloadDir;
 
   Future<String> _resolveDownloadDirectory() async {
     if (_downloadDirPath.isNotEmpty) return _downloadDirPath;
+    // Prefer pre-resolved native visible directory (on iOS/iPadOS this is
+    // <AppContainer>/Documents/OsmiumReceived, visible in Apple "Files" app —
+    // eliminates the race condition that previously latched tmp/OsmiumDownloads!).
+    final nativeDl = PlatformInfo.defaultDownloadDir;
+    if (nativeDl.isNotEmpty) {
+      try {
+        final dir = Directory(nativeDl);
+        if (!dir.existsSync()) dir.createSync(recursive: true);
+        _downloadDirPath = dir.path;
+        return _downloadDirPath;
+      } catch (_) {}
+    }
     if (Platform.isAndroid) {
       try {
         final pub = Directory('/storage/emulated/0/Download/Osmium');
@@ -1021,11 +1036,31 @@ class AuxTransferChannel {
 
   String _syncDownloadDir() {
     if (_downloadDirPath.isNotEmpty) return _downloadDirPath;
+    final nativeDl = PlatformInfo.defaultDownloadDir;
+    if (nativeDl.isNotEmpty) {
+      try {
+        final dir = Directory(nativeDl);
+        if (!dir.existsSync()) dir.createSync(recursive: true);
+        _downloadDirPath = dir.path;
+        return _downloadDirPath;
+      } catch (_) {}
+    }
     if (Platform.isAndroid) {
       try {
         final pub = Directory('/storage/emulated/0/Download/Osmium');
         if (!pub.existsSync()) pub.createSync(recursive: true);
         _downloadDirPath = pub.path;
+        return _downloadDirPath;
+      } catch (_) {}
+    }
+    if (Platform.isIOS) {
+      // Even if getDeviceProfile() hasn't run yet, derive <AppContainer>/Documents/OsmiumReceived
+      // from Directory.systemTemp (<AppContainer>/tmp) so files NEVER hide in invisible tmp/!
+      try {
+        final containerRoot = Directory.systemTemp.parent;
+        final docs = Directory('${containerRoot.path}/Documents/OsmiumReceived');
+        if (!docs.existsSync()) docs.createSync(recursive: true);
+        _downloadDirPath = docs.path;
         return _downloadDirPath;
       } catch (_) {}
     }

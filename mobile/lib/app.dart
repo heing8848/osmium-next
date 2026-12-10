@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart';
@@ -16,8 +17,8 @@ class OsmiumApp extends ConsumerWidget {
   static const PageTransitionsTheme _pageTransitions = PageTransitionsTheme(
     builders: {
       TargetPlatform.android: OsmiumPageTransitionsBuilder(),
-      TargetPlatform.iOS: OsmiumPageTransitionsBuilder(),
-      TargetPlatform.macOS: OsmiumPageTransitionsBuilder(),
+      TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+      TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
       TargetPlatform.windows: OsmiumPageTransitionsBuilder(),
       TargetPlatform.linux: OsmiumPageTransitionsBuilder(),
       TargetPlatform.fuchsia: OsmiumPageTransitionsBuilder(),

@@ -360,6 +360,28 @@ class MainActivity : FlutterActivity() {
                     val info = packageManager.getPackageInfo(packageName, 0)
                     result.success(PackageInfoCompat.getLongVersionCode(info))
                 }
+                "getDeviceProfile" -> {
+                    val sw = resources.configuration.smallestScreenWidthDp
+                    val isTablet = sw >= 600
+                    val model = (Build.MODEL ?: "").trim()
+                    val deviceName = try {
+                        Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)?.trim()
+                    } catch (_: Exception) {
+                        null
+                    }.takeUnless { it.isNullOrEmpty() }
+                        ?: model.ifEmpty { if (isTablet) "Android Tablet" else "Android Phone" }
+                    result.success(
+                        mapOf(
+                            "os" to "Android",
+                            "idiom" to if (isTablet) "tablet" else "phone",
+                            "platform" to "android",
+                            "model" to model,
+                            "deviceName" to deviceName,
+                            "documentsDir" to "/storage/emulated/0",
+                            "defaultDownloadDir" to "/storage/emulated/0/Download/Osmium"
+                        )
+                    )
+                }
                 "getInitialDeepLink" -> {
                     val link = initialDeepLink
                     initialDeepLink = null
@@ -487,6 +509,54 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                     }
+                }
+                "shareLocalFile" -> {
+                    val filePath = call.argument<String>("path")?.trim() ?: ""
+                    if (filePath.isEmpty()) {
+                        result.success(false)
+                    } else {
+                        ioExecutor.execute {
+                            val prepared = prepareLocalFileUri(filePath)
+                            runOnUiThread {
+                                if (prepared == null || prepared.second == "resource/folder") {
+                                    result.success(false)
+                                } else {
+                                    try {
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = prepared.second
+                                            putExtra(Intent.EXTRA_STREAM, prepared.first)
+                                            clipData = ClipData.newRawUri(prepared.third, prepared.first)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        startActivity(Intent.createChooser(share, prepared.third))
+                                        result.success(true)
+                                    } catch (_: Exception) {
+                                        result.success(false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                "revealInFiles" -> {
+                    val filePath = call.argument<String>("path")?.trim() ?: ""
+                    val dirPath = try {
+                        val f = File(filePath)
+                        if (f.isDirectory) f.absolutePath else (f.parentFile?.absolutePath ?: "/storage/emulated/0/Download/Osmium")
+                    } catch (_: Exception) {
+                        "/storage/emulated/0/Download/Osmium"
+                    }
+                    ioExecutor.execute {
+                        val prepared = prepareLocalFileUri(dirPath)
+                        runOnUiThread {
+                            result.success(
+                                prepared != null && launchOpenLocalFileOnUiThread(prepared.first, prepared.second, prepared.third)
+                            )
+                        }
+                    }
+                }
+                "saveToPhotos" -> {
+                    result.success(false)
                 }
                 "showMirroredNotification" -> {
                     val title = call.argument<String>("title")?.trim() ?: ""

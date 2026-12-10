@@ -63,17 +63,21 @@ public sealed partial class MainWindow : Window
                 if (_isHiddenInTray) RestoreFromTray();
                 for (int i = 0; i < 15 && Content.XamlRoot == null; i++) await Task.Delay(30);
 
-                string body = LocalizationService.Format(
-                    "Dialog_IncomingBody",
-                    args.ClientName,
-                    DeviceIdentity.FormatDeviceId(args.ClientDeviceId),
-                    args.ObservedClientIp);
+                string body = args.FileTransferOnly
+                    ? $"{args.ClientName} ({DeviceIdentity.FormatDeviceId(args.ClientDeviceId)}, {args.ObservedClientIp}) 请求建立独立文件传输通道。\n仅用于互传文件，不会控制屏幕、开启虚拟屏或接管键鼠。"
+                    : LocalizationService.Format(
+                        "Dialog_IncomingBody",
+                        args.ClientName,
+                        DeviceIdentity.FormatDeviceId(args.ClientDeviceId),
+                        args.ObservedClientIp);
 
                 var dlg = new ContentDialog
                 {
                     XamlRoot = Content.XamlRoot,
                     RequestedTheme = RootShellGrid.RequestedTheme,
-                    Title = LocalizationService.GetString("Dialog_IncomingTitle"),
+                    Title = args.FileTransferOnly
+                        ? "收到文件传输请求"
+                        : LocalizationService.GetString("Dialog_IncomingTitle"),
                     Content = body,
                     PrimaryButtonText = LocalizationService.GetString("Dialog_Allow"),
                     CloseButtonText = LocalizationService.GetString("Dialog_Deny"),

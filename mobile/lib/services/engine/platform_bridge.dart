@@ -179,12 +179,67 @@ class PlatformBridge {
     }
   }
 
+  Future<Map<String, dynamic>?> getDeviceProfile() async {
+    if (!PlatformInfo.supportsNativeVideoBridge) return null;
+    try {
+      final raw = await _methodChannel.invokeMapMethod<dynamic, dynamic>(
+        'getDeviceProfile',
+      );
+      if (raw == null) return null;
+      return raw.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> openLocalFile(String path) async {
     if (!PlatformInfo.supportsNativeVideoBridge || path.trim().isEmpty) {
       return false;
     }
     try {
       return await _methodChannel.invokeMethod<bool>('openLocalFile', {
+            'path': path.trim(),
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> shareLocalFile(String path) async {
+    if (!PlatformInfo.supportsNativeVideoBridge || path.trim().isEmpty) {
+      return false;
+    }
+    try {
+      return await _methodChannel.invokeMethod<bool>('shareLocalFile', {
+            'path': path.trim(),
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> revealInFiles(String path) async {
+    if (!PlatformInfo.supportsNativeVideoBridge) {
+      return false;
+    }
+    try {
+      return await _methodChannel.invokeMethod<bool>('revealInFiles', {
+            'path': path.trim(),
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> saveToPhotos(String path) async {
+    if (!PlatformInfo.isIOS || path.trim().isEmpty) {
+      return false;
+    }
+    try {
+      return await _methodChannel.invokeMethod<bool>('saveToPhotos', {
             'path': path.trim(),
           }) ??
           false;

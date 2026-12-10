@@ -1,18 +1,81 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../constants/osmium_constants.dart';
 
-/// Cross-platform OS identification and physical keyboard mapping helpers
-/// shared across Android, iOS/iPadOS, macOS (arm64/x86_64), and HarmonyOS.
+/// Cross-platform OS identification, native hardware profile, friendly path
+/// formatting, and physical keyboard mapping helpers shared across Android,
+/// iOS/iPadOS, macOS (arm64/x86_64), and HarmonyOS.
 class PlatformInfo {
   PlatformInfo._();
 
-  static bool get isOhos => Platform.operatingSystem == 'ohos';
-  static bool get isApple => Platform.isIOS || Platform.isMacOS;
+  static String? _nativeOs;
+  static String? _nativeIdiom; // 'phone' | 'tablet' | 'desktop'
+  static String? _nativePlatform; // 'ios' | 'ipados' | 'macos' | 'android' | 'harmonyos'
+  static String? _nativeModel;
+  static String? _nativeDeviceName;
+  static String? _nativeDocumentsDir;
+  static String? _nativeDefaultDownloadDir;
+  static String? _nativeHomeDir;
+
+  /// Applies hardware & path metadata retrieved from the native platform bridge
+  /// (`getDeviceProfile`) on startup.
+  static void applyNativeProfile(Map<String, dynamic> profile) {
+    String? str(String k) {
+      final v = profile[k]?.toString().trim();
+      return (v == null || v.isEmpty) ? null : v;
+    }
+
+    _nativeOs = str('os') ?? _nativeOs;
+    _nativeIdiom = str('idiom')?.toLowerCase() ?? _nativeIdiom;
+    _nativePlatform = str('platform')?.toLowerCase() ?? _nativePlatform;
+    _nativeModel = str('model') ?? _nativeModel;
+    _nativeDeviceName = str('deviceName') ?? _nativeDeviceName;
+    _nativeDocumentsDir = str('documentsDir') ?? _nativeDocumentsDir;
+    _nativeDefaultDownloadDir =
+        str('defaultDownloadDir') ?? _nativeDefaultDownloadDir;
+    _nativeHomeDir = str('homeDir') ?? _nativeHomeDir;
+  }
+
+  @visibleForTesting
+  static void resetNativeProfileForTest() {
+    _nativeOs = null;
+    _nativeIdiom = null;
+    _nativePlatform = null;
+    _nativeModel = null;
+    _nativeDeviceName = null;
+    _nativeDocumentsDir = null;
+    _nativeDefaultDownloadDir = null;
+    _nativeHomeDir = null;
+  }
+
+  static bool get isOhos =>
+      _nativePlatform == 'harmonyos' || Platform.operatingSystem == 'ohos';
+  static bool get isIOS =>
+      _nativePlatform == 'ios' ||
+      _nativePlatform == 'ipados' ||
+      (_nativePlatform == null && Platform.isIOS);
+  static bool get isMacOS =>
+      _nativePlatform == 'macos' ||
+      (_nativePlatform == null && Platform.isMacOS);
+  static bool get isAndroid =>
+      _nativePlatform == 'android' ||
+      (_nativePlatform == null && Platform.isAndroid);
+  static bool get isApple => isIOS || isMacOS;
   static bool get isDesktop =>
-      Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+      isMacOS ||
+      (_nativePlatform == null && (Platform.isWindows || Platform.isLinux));
+
+  static bool get isIPad =>
+      isIOS &&
+      (_nativeIdiom == 'tablet' ||
+          _nativePlatform == 'ipados' ||
+          _nativeOs == 'iPadOS');
+  static bool get isIPhone => isIOS && !isIPad;
+  static bool get isAndroidTablet => isAndroid && _nativeIdiom == 'tablet';
+  static bool get isTabletHardware => isIPad || isAndroidTablet;
 
   static bool get supportsNativeVideoBridge =>
       Platform.isAndroid || Platform.isIOS || Platform.isMacOS || isOhos;
@@ -21,8 +84,9 @@ class PlatformInfo {
       Platform.isAndroid || Platform.isIOS;
 
   static String get osDisplayName {
+    if (_nativeOs != null && _nativeOs!.isNotEmpty) return _nativeOs!;
     if (Platform.isAndroid) return 'Android';
-    if (Platform.isIOS) return 'iOS';
+    if (Platform.isIOS) return isIPad ? 'iPadOS' : 'iOS';
     if (Platform.isMacOS) return 'macOS';
     if (isOhos) return 'HarmonyOS';
     if (Platform.isWindows) return 'Windows';
@@ -30,12 +94,131 @@ class PlatformInfo {
     return Platform.operatingSystem;
   }
 
+  /// Lowercase platform identifier used in LAN/Tailscale direct peer discovery.
+  static String get wirePlatform {
+    if (_nativePlatform != null && _nativePlatform!.isNotEmpty) {
+      return _nativePlatform!;
+    }
+    if (isIPad) return 'ipados';
+    if (isIOS) return 'ios';
+    if (isMacOS) return 'macos';
+    if (isAndroid) return 'android';
+    if (isOhos) return 'harmonyos';
+    return Platform.operatingSystem.toLowerCase();
+  }
+
   static String get defaultDeviceName {
-    if (Platform.isAndroid) return 'Android Phone';
-    if (Platform.isIOS) return 'iPhone / iPad';
-    if (Platform.isMacOS) return 'Mac';
+    if (_nativeDeviceName != null && _nativeDeviceName!.isNotEmpty) {
+      return _nativeDeviceName!;
+    }
+    if (isIPad) return 'iPad';
+    if (isIPhone) return 'iPhone';
+    if (isMacOS) return 'Mac';
+    if (isAndroidTablet) {
+      return (_nativeModel != null && _nativeModel!.isNotEmpty)
+          ? _nativeModel!
+          : 'Android Tablet';
+    }
+    if (isAndroid) {
+      return (_nativeModel != null && _nativeModel!.isNotEmpty)
+          ? _nativeModel!
+          : 'Android Phone';
+    }
     if (isOhos) return 'HarmonyOS Device';
     return 'Osmium Client';
+  }
+
+  /// Short localized noun for THIS device (used everywhere instead of hardcoded "手机").
+  static String get deviceShortNoun {
+    if (isIPad) return 'iPad';
+    if (isIPhone) return 'iPhone';
+    if (isMacOS) return 'Mac';
+    if (isAndroidTablet) return '平板';
+    if (isAndroid) return '手机';
+    if (isOhos) return _nativeIdiom == 'tablet' ? '平板' : '手机';
+    return '本机';
+  }
+
+  /// Short label for the OS soft keyboard on this device (e.g. "iPad 键盘", "iPhone 键盘", "平板键盘", "手机键盘").
+  static String get systemKeyboardShortLabel {
+    if (isIPad) return 'iPad 键盘';
+    if (isIPhone) return 'iPhone 键盘';
+    if (isMacOS) return '系统输入法';
+    if (isAndroidTablet) return '平板键盘';
+    if (isAndroid) return '手机键盘';
+    return '系统键盘';
+  }
+
+  static String get systemKeyboardFullLabel =>
+      isMacOS ? 'Mac 系统输入法' : '$systemKeyboardShortLabel（系统输入法）';
+
+  static String get defaultDownloadDir => _nativeDefaultDownloadDir ?? '';
+  static String get documentsDir => _nativeDocumentsDir ?? '';
+  static String get homeDir => _nativeHomeDir ?? '';
+
+  /// Converts an internal OS file path (like an iOS sandbox UUID container path)
+  /// into a clear, user-friendly location string.
+  static String formatDisplayPath(String rawPath) {
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty) {
+      return friendlyReceiveDirLabel('');
+    }
+    if (isIOS) {
+      final applePlace = isIPad ? '我的 iPad' : '我的 iPhone';
+      final normalized = trimmed.replaceAll('\\', '/');
+      final docsIdx = normalized.indexOf('/Documents/');
+      if (docsIdx >= 0) {
+        final rel = normalized.substring(docsIdx + '/Documents/'.length);
+        return rel.isEmpty
+            ? '「文件」App → $applePlace → Osmium Next'
+            : '「文件」App → $applePlace → Osmium Next → $rel';
+      }
+      if (normalized.endsWith('/Documents')) {
+        return '「文件」App → $applePlace → Osmium Next';
+      }
+      return '「文件」App → $applePlace → Osmium Next → ${trimmed.split('/').last}';
+    }
+    if (isMacOS) {
+      final home = homeDir;
+      if (home.isNotEmpty && trimmed.startsWith(home)) {
+        return '~${trimmed.substring(home.length)}';
+      }
+      return trimmed;
+    }
+    if (isAndroid && trimmed.startsWith('/storage/emulated/0')) {
+      final rel = trimmed.substring('/storage/emulated/0'.length);
+      return rel.isEmpty ? '内部存储' : '内部存储$rel';
+    }
+    return trimmed;
+  }
+
+  static String friendlyReceiveDirLabel(String rawPath) {
+    if (rawPath.trim().isNotEmpty) {
+      return formatDisplayPath(rawPath);
+    }
+    if (isIOS) {
+      final applePlace = isIPad ? '我的 iPad' : '我的 iPhone';
+      return '「文件」App → $applePlace → Osmium Next → OsmiumReceived';
+    }
+    if (isMacOS) {
+      return '~/Downloads/Osmium';
+    }
+    if (isAndroid) {
+      return '内部存储/Download/Osmium';
+    }
+    return '应用下载目录';
+  }
+
+  static bool isMediaFilePath(String path) {
+    final lower = path.trim().toLowerCase();
+    final dot = lower.lastIndexOf('.');
+    if (dot < 0 || dot >= lower.length - 1) return false;
+    final ext = lower.substring(dot + 1);
+    const mediaExts = {
+      'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff',
+      'mp4', 'mov', 'm4v', 'avi', 'mkv', 'webm', '3gp',
+    };
+    return mediaExts.contains(ext);
   }
 
   /// Maps Flutter [PhysicalKeyboardKey] (preferred for layout-independent games

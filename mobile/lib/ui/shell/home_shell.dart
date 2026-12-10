@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
@@ -212,7 +213,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
   }
 
   Future<void> _checkForUpdate() async {
-    if (_checkingForUpdate) return;
+    if (!Platform.isAndroid || _checkingForUpdate) return;
     _checkingForUpdate = true;
     try {
       final bridge = ref.read(platformBridgeProvider);

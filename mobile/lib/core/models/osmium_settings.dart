@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import '../constants/osmium_constants.dart';
 import '../layout/device_form_factor.dart';
+import '../utils/platform_info.dart';
 import 'session_scenarios.dart';
 
 enum ControlMode {
@@ -31,12 +32,12 @@ enum PreferredKeyboardType {
 
 extension PreferredKeyboardTypeLabels on PreferredKeyboardType {
   String get label => switch (this) {
-    PreferredKeyboardType.systemIme => '手机键盘（系统输入法）',
+    PreferredKeyboardType.systemIme => PlatformInfo.systemKeyboardFullLabel,
     PreferredKeyboardType.pcVirtual => '电脑键盘（虚拟 PC 全键盘）',
   };
 
   String get shortLabel => switch (this) {
-    PreferredKeyboardType.systemIme => '手机键盘',
+    PreferredKeyboardType.systemIme => PlatformInfo.systemKeyboardShortLabel,
     PreferredKeyboardType.pcVirtual => '电脑键盘',
   };
 

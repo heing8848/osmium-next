@@ -129,6 +129,26 @@ private final class OsmiumMacPlatformBridge: NSObject {
     case "getAppVersionCode":
       let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
       result(Int(raw) ?? 1)
+    case "getDeviceProfile":
+      let dlBase = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads", isDirectory: true)
+      let osmDl = dlBase.appendingPathComponent("Osmium", isDirectory: true)
+      if !FileManager.default.fileExists(atPath: osmDl.path) {
+        try? FileManager.default.createDirectory(at: osmDl, withIntermediateDirectories: true)
+      }
+      let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents", isDirectory: true)
+      let hostName = (Host.current().localizedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      result([
+        "os": "macOS",
+        "idiom": "desktop",
+        "platform": "macos",
+        "model": "Mac",
+        "deviceName": hostName.isEmpty ? "Mac" : hostName,
+        "documentsDir": docs.path,
+        "defaultDownloadDir": osmDl.path,
+        "homeDir": NSHomeDirectory(),
+      ])
     case "getInitialDeepLink":
       result(nil)
     case "getInitialSharedFiles":
@@ -151,6 +171,15 @@ private final class OsmiumMacPlatformBridge: NSObject {
       } else {
         result(false)
       }
+    case "shareLocalFile", "revealInFiles":
+      if let path = args?["path"] as? String, !path.isEmpty, FileManager.default.fileExists(atPath: path) {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        result(true)
+      } else {
+        result(false)
+      }
+    case "saveToPhotos":
+      result(false)
     case "createSurface":
       result(createSurface())
     case "resizeSurface":

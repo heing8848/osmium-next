@@ -89,6 +89,9 @@ namespace osmium::proto
     constexpr uint8_t kPeerCapVideoFec = 0x80;
     constexpr uint8_t kPeerCapInputStateSync = 0x40;
     constexpr uint8_t kPeerCapCursorStream = 0x20;
+    // Standalone File-Transfer / Aux-Only channel: host runs headless AuxData loop with zero
+    // DXGI capture, zero video encoding, zero audio capture, zero virtual display, and zero HID/input.
+    constexpr uint8_t kPeerCapAuxOnly = 0x10;
     constexpr uint8_t kLocalPeerCaps = kPeerCapVideoFec | kPeerCapInputStateSync | kPeerCapCursorStream;
 
     constexpr uint8_t kCursorFlagVisible = 0x01;

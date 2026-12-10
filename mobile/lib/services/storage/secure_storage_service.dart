@@ -51,14 +51,15 @@ class SecureStorageService {
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
 
-  // Unsigned/ad-hoc macOS builds lack a paid Apple Developer keychain-access-groups
-  // entitlement (-34018), so fall back cleanly to SharedPreferences when Keychain fails.
+  // Unsigned/sideloaded iOS IPAs and ad-hoc macOS builds lack a paid Apple
+  // Developer keychain-access-groups entitlement (-34018), so fall back cleanly
+  // to SharedPreferences when Keychain fails.
   Future<String?> _readSafe(String key) async {
     try {
       final v = await _storage.read(key: key);
       if (v != null && v.isNotEmpty) return v;
     } catch (_) {}
-    if (Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
+    if (Platform.isIOS || Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
       try {
         final prefs = await SharedPreferences.getInstance();
         return prefs.getString('$_kFallbackPrefix$key');
@@ -72,7 +73,7 @@ class SecureStorageService {
       await _storage.write(key: key, value: value);
       return;
     } catch (_) {
-      if (Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
+      if (Platform.isIOS || Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('$_kFallbackPrefix$key', value);
         return;
@@ -85,7 +86,7 @@ class SecureStorageService {
     try {
       await _storage.delete(key: key);
     } catch (_) {}
-    if (Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
+    if (Platform.isIOS || Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.remove('$_kFallbackPrefix$key');

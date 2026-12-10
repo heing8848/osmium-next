@@ -563,10 +563,19 @@ public static class NativeMethods
         out OsmiumClientConfig outNegotiatedProfile);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int Osmium_IsTransportAuxOnly(IntPtr transport);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int Osmium_StartHostSession(
         IntPtr transport,
         in OsmiumHostConfig config,
         in OsmiumClientConfig negotiatedClientProfile,
+        in OsmiumHostCallbacks callbacks,
+        out IntPtr outHostHandle);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int Osmium_StartHostAuxOnly(
+        IntPtr transport,
         in OsmiumHostCallbacks callbacks,
         out IntPtr outHostHandle);
 

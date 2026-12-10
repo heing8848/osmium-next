@@ -14,6 +14,7 @@ import '../../core/models/device_identity.dart';
 import '../../core/models/osmium_settings.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
+import '../../core/utils/platform_info.dart';
 import '../../state/app_controller.dart';
 import '../auth/captcha_webview_page.dart';
 import '../auth/login_page.dart';
@@ -1624,12 +1625,18 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
     final formFactorSection = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const OsmiumSectionHeader('设备形态与折叠屏适配'),
+        OsmiumSectionHeader(
+          PlatformInfo.isApple ? '大屏与外接键盘适配' : '设备形态与折叠屏适配',
+        ),
         OsmiumSurfaceCard(
           child: Column(
             children: [
               MiuixOverlayDropdownPreference(
-                title: '工作区形态（手机 / 平板 / 折叠屏）',
+                title: PlatformInfo.isMacOS
+                    ? '工作区形态（自动 / Mac 桌面）'
+                    : (PlatformInfo.isApple
+                          ? '工作区形态（自动 / ${layout.deviceNoun} / 分屏底座）'
+                          : '工作区形态（手机 / 平板 / 折叠屏）'),
                 summary:
                     '当前生效：${layout.badgeLabel} · ${s.formFactorOverride.description}',
                 startAction: const OsmiumPrefIcon(Icons.devices_fold_rounded),
@@ -1650,8 +1657,10 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               ),
               const OsmiumCardDivider(),
               MiuixOverlayDropdownPreference(
-                title: '折叠底座默认面板',
-                summary: '双折下半屏 / 三折 2+1 侧翼默认打开的操控面板（支持一键切换）',
+                title: PlatformInfo.isApple ? '分屏键鼠底座默认面板' : '折叠底座默认面板',
+                summary: PlatformInfo.isApple
+                    ? '手动开启分屏键鼠底座时默认打开的操控面板（支持一键切换）'
+                    : '双折下半屏 / 三折 2+1 侧翼默认打开的操控面板（支持一键切换）',
                 startAction: const OsmiumPrefIcon(Icons.keyboard_alt_outlined),
                 items: FoldDockTab.values
                     .map((e) => e.label)
@@ -1668,44 +1677,48 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                   );
                 },
               ),
+              if (!PlatformInfo.isApple) ...[
+                const OsmiumCardDivider(),
+                MiuixSwitchPreference(
+                  title: '半折悬停自动弹出底座',
+                  summary: '检测到双折 90° 悬停或三折局部折叠时，自动将折痕下方/侧翼转为键盘触控底座',
+                  startAction: const OsmiumPrefIcon(Icons.laptop_mac_rounded),
+                  value: s.foldableAutoTabletopDock,
+                  onChanged: (v) =>
+                      _update(s.copyWith(foldableAutoTabletopDock: v)),
+                ),
+                const OsmiumCardDivider(),
+                MiuixSwitchPreference(
+                  title: '双折方屏底部智能底座',
+                  summary: '大折叠全展开（近 1:1/4:3 方屏）时，将 16:9 画面下方留白转为可收起键鼠底座',
+                  startAction: const OsmiumPrefIcon(Icons.splitscreen_rounded),
+                  value: s.foldableSquareBottomDock,
+                  onChanged: (v) =>
+                      _update(s.copyWith(foldableSquareBottomDock: v)),
+                ),
+              ],
               const OsmiumCardDivider(),
               MiuixSwitchPreference(
-                title: '半折悬停自动弹出底座',
-                summary: '检测到双折 90° 悬停或三折局部折叠时，自动将折痕下方/侧翼转为键盘触控底座',
-                startAction: const OsmiumPrefIcon(Icons.laptop_mac_rounded),
-                value: s.foldableAutoTabletopDock,
-                onChanged: (v) =>
-                    _update(s.copyWith(foldableAutoTabletopDock: v)),
-              ),
-              const OsmiumCardDivider(),
-              MiuixSwitchPreference(
-                title: '双折方屏底部智能底座',
-                summary: '大折叠全展开（近 1:1/4:3 方屏）时，将 16:9 画面下方留白转为可收起键鼠底座',
-                startAction: const OsmiumPrefIcon(Icons.splitscreen_rounded),
-                value: s.foldableSquareBottomDock,
-                onChanged: (v) =>
-                    _update(s.copyWith(foldableSquareBottomDock: v)),
-              ),
-              const OsmiumCardDivider(),
-              MiuixSwitchPreference(
-                title: '平板 / iPad 顶部 PC 快捷按键栏',
+                title: '${layout.deviceNoun}顶部 PC 快捷按键栏',
                 summary: '大屏远控顶部提供可收起的 Esc/Tab/Ctrl/Alt/Win/F1-F12 与常用开关栏',
                 startAction: const OsmiumPrefIcon(Icons.tablet_mac_rounded),
                 value: s.tabletShortcutBarEnabled,
                 onChanged: (v) =>
                     _update(s.copyWith(tabletShortcutBarEnabled: v)),
               ),
-              const OsmiumCardDivider(),
-              MiuixSwitchPreference(
-                title: 'iPad / Mac 外接键盘 Cmd 映射为 Ctrl',
-                summary: '连接 Windows 时让妙控键盘 Cmd+C/V/Z/A 直接等同 Ctrl 快捷键',
-                startAction: const OsmiumPrefIcon(
-                  Icons.keyboard_command_key_rounded,
+              if (PlatformInfo.isApple) ...[
+                const OsmiumCardDivider(),
+                MiuixSwitchPreference(
+                  title: 'iPad / Mac 外接键盘 Cmd 映射为 Ctrl',
+                  summary: '连接 Windows 时让妙控键盘 Cmd+C/V/Z/A 直接等同 Ctrl 快捷键',
+                  startAction: const OsmiumPrefIcon(
+                    Icons.keyboard_command_key_rounded,
+                  ),
+                  value: s.mapCmdToCtrlOnRemote,
+                  onChanged: (v) =>
+                      _update(s.copyWith(mapCmdToCtrlOnRemote: v)),
                 ),
-                value: s.mapCmdToCtrlOnRemote,
-                onChanged: (v) =>
-                    _update(s.copyWith(mapCmdToCtrlOnRemote: v)),
-              ),
+              ],
             ],
           ),
         ),
@@ -1733,7 +1746,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               const OsmiumCardDivider(),
               MiuixOverlayDropdownPreference(
                 key: const ValueKey<String>('settingsPreferredKeyboardPref'),
-                title: '默认弹出键盘（手机 / 电脑）',
+                title: '默认弹出键盘（${layout.systemKeyboardShortLabel} / 电脑键盘）',
                 summary: s.preferredKeyboardType.description,
                 startAction: const OsmiumPrefIcon(Icons.keyboard_rounded),
                 items: PreferredKeyboardType.values
@@ -2201,12 +2214,16 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
     final notificationHostSection = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const OsmiumSectionHeader('跨设备通知与被控模式'),
+        OsmiumSectionHeader(
+          PlatformInfo.isAndroid ? '跨设备通知与被控模式' : '跨设备通知与信息助手',
+        ),
         OsmiumSurfaceCard(
           child: Column(
             children: [
               MiuixSwitchPreference(
-                title: '跨设备通知同步（直连常驻）',
+                title: PlatformInfo.isAndroid
+                    ? '跨设备通知同步（直连常驻）'
+                    : '跨设备通知同步（局域网 / Tailscale）',
                 summary: '同一 Wi-Fi / Tailscale 下双向直传通知与验证码，免登录可用',
                 startAction: const OsmiumPrefIcon(
                   Icons.notifications_active_outlined,
@@ -2245,29 +2262,31 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                   await _refreshNativePermissionStates();
                 },
               ),
-              const OsmiumCardDivider(),
-              MiuixArrowPreference(
-                title: '通知读取权限（同步设备通知到电脑）',
-                summary: '若 Android 13+ 灰显，请在应用信息右上角点「允许受限设置」',
-                startAction: const OsmiumPrefIcon(
-                  Icons.mark_chat_unread_outlined,
-                ),
-                endActions: [
-                  MiuixText(
-                    _notifListenerEnabled ? '已授权' : '去开启',
-                    style: theme.textStyles.body2,
-                    color: _notifListenerEnabled
-                        ? const Color(0xFF10B981)
-                        : colors.primary,
+              if (PlatformInfo.isAndroid) ...[
+                const OsmiumCardDivider(),
+                MiuixArrowPreference(
+                  title: '通知读取权限（同步设备通知到电脑）',
+                  summary: '若 Android 13+ 灰显，请在应用信息右上角点「允许受限设置」',
+                  startAction: const OsmiumPrefIcon(
+                    Icons.mark_chat_unread_outlined,
                   ),
-                ],
-                onClick: () async {
-                  OsmiumHaptics.selection();
-                  await ref
-                      .read(platformBridgeProvider)
-                      .openNotificationListenerSettings();
-                },
-              ),
+                  endActions: [
+                    MiuixText(
+                      _notifListenerEnabled ? '已授权' : '去开启',
+                      style: theme.textStyles.body2,
+                      color: _notifListenerEnabled
+                          ? const Color(0xFF10B981)
+                          : colors.primary,
+                    ),
+                  ],
+                  onClick: () async {
+                    OsmiumHaptics.selection();
+                    await ref
+                        .read(platformBridgeProvider)
+                        .openNotificationListenerSettings();
+                  },
+                ),
+              ],
               const OsmiumCardDivider(),
               MiuixArrowPreference(
                 title: '发送测试通知到其他设备',
@@ -2323,101 +2342,107 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 value: s.autoExtractOtp,
                 onChanged: (v) => _update(s.copyWith(autoExtractOtp: v)),
               ),
-              const OsmiumCardDivider(),
-              MiuixSwitchPreference(
-                title: '允许本机被远程控制（Android 被控）',
-                startAction: const OsmiumPrefIcon(Icons.phonelink_setup_rounded),
-                value: s.allowRemoteControl,
-                onChanged: (v) async {
-                  _update(s.copyWith(allowRemoteControl: v));
-                  if (v && !_screenCaptureReady) {
+              if (PlatformInfo.isAndroid) ...[
+                const OsmiumCardDivider(),
+                MiuixSwitchPreference(
+                  title: '允许本机被远程控制（Android 被控）',
+                  startAction: const OsmiumPrefIcon(
+                    Icons.phonelink_setup_rounded,
+                  ),
+                  value: s.allowRemoteControl,
+                  onChanged: (v) async {
+                    _update(s.copyWith(allowRemoteControl: v));
+                    if (v && !_screenCaptureReady) {
+                      await ref
+                          .read(platformBridgeProvider)
+                          .requestScreenCapturePermission();
+                      await _refreshNativePermissionStates();
+                    }
+                  },
+                ),
+                const OsmiumCardDivider(),
+                MiuixArrowPreference(
+                  title: '屏幕共享授权（MediaProjection）',
+                  startAction: const OsmiumPrefIcon(
+                    Icons.cast_connected_rounded,
+                  ),
+                  endActions: [
+                    MiuixText(
+                      _screenCaptureReady ? '已就绪' : '点击授权',
+                      style: theme.textStyles.body2,
+                      color: _screenCaptureReady
+                          ? const Color(0xFF10B981)
+                          : colors.primary,
+                    ),
+                  ],
+                  onClick: () async {
+                    OsmiumHaptics.selection();
                     await ref
                         .read(platformBridgeProvider)
                         .requestScreenCapturePermission();
                     await _refreshNativePermissionStates();
-                  }
-                },
-              ),
-              const OsmiumCardDivider(),
-              MiuixArrowPreference(
-                title: '屏幕共享授权（MediaProjection）',
-                startAction: const OsmiumPrefIcon(Icons.cast_connected_rounded),
-                endActions: [
-                  MiuixText(
-                    _screenCaptureReady ? '已就绪' : '点击授权',
-                    style: theme.textStyles.body2,
-                    color: _screenCaptureReady
-                        ? const Color(0xFF10B981)
-                        : colors.primary,
-                  ),
-                ],
-                onClick: () async {
-                  OsmiumHaptics.selection();
-                  await ref
-                      .read(platformBridgeProvider)
-                      .requestScreenCapturePermission();
-                  await _refreshNativePermissionStates();
-                },
-              ),
-              const OsmiumCardDivider(),
-              MiuixArrowPreference(
-                title: '远程触控权限（无障碍服务）',
-                startAction: const OsmiumPrefIcon(Icons.touch_app_outlined),
-                endActions: [
-                  MiuixText(
-                    _accessibilityEnabled ? '已开启' : '去开启',
-                    style: theme.textStyles.body2,
-                    color: _accessibilityEnabled
-                        ? const Color(0xFF10B981)
-                        : colors.primary,
-                  ),
-                ],
-                onClick: () async {
-                  OsmiumHaptics.selection();
-                  await ref
-                      .read(platformBridgeProvider)
-                      .openAccessibilitySettings();
-                },
-              ),
-              if (s.allowRemoteControl || app.hostController.isActive) ...[
-                const OsmiumCardDivider(),
-                MiuixBasicComponent(
-                  title: '本机被控状态',
-                  startAction: const OsmiumPrefIcon(Icons.sensors_rounded),
-                  endActions: [
-                    Flexible(
-                      child: MiuixText(
-                        app.hostController.statusText,
-                        style: theme.textStyles.body2,
-                        color: app.hostController.isStreaming
-                            ? const Color(0xFF10B981)
-                            : colors.onSurfaceVariantSummary,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-              if (app.hostController.isActive) ...[
-                const OsmiumCardDivider(),
-                MiuixArrowPreference(
-                  title: '断开当前远程控制',
-                  startAction: const OsmiumPrefIcon(Icons.link_off_rounded),
-                  titleColor: MiuixBasicComponentColors(
-                    color: OsmiumColors.dangerFg(isDark),
-                    disabledColor: colors.disabledOnSecondaryVariant,
-                  ),
-                  onClick: () {
-                    OsmiumHaptics.confirm();
-                    unawaited(
-                      app.hostController.stopActiveSession(
-                        notifyPeer: true,
-                        reason: 'Android host user disconnected',
-                      ),
-                    );
                   },
                 ),
+                const OsmiumCardDivider(),
+                MiuixArrowPreference(
+                  title: '远程触控权限（无障碍服务）',
+                  startAction: const OsmiumPrefIcon(Icons.touch_app_outlined),
+                  endActions: [
+                    MiuixText(
+                      _accessibilityEnabled ? '已开启' : '去开启',
+                      style: theme.textStyles.body2,
+                      color: _accessibilityEnabled
+                          ? const Color(0xFF10B981)
+                          : colors.primary,
+                    ),
+                  ],
+                  onClick: () async {
+                    OsmiumHaptics.selection();
+                    await ref
+                        .read(platformBridgeProvider)
+                        .openAccessibilitySettings();
+                  },
+                ),
+                if (s.allowRemoteControl || app.hostController.isActive) ...[
+                  const OsmiumCardDivider(),
+                  MiuixBasicComponent(
+                    title: '本机被控状态',
+                    startAction: const OsmiumPrefIcon(Icons.sensors_rounded),
+                    endActions: [
+                      Flexible(
+                        child: MiuixText(
+                          app.hostController.statusText,
+                          style: theme.textStyles.body2,
+                          color: app.hostController.isStreaming
+                              ? const Color(0xFF10B981)
+                              : colors.onSurfaceVariantSummary,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                if (app.hostController.isActive) ...[
+                  const OsmiumCardDivider(),
+                  MiuixArrowPreference(
+                    title: '断开当前远程控制',
+                    startAction: const OsmiumPrefIcon(Icons.link_off_rounded),
+                    titleColor: MiuixBasicComponentColors(
+                      color: OsmiumColors.dangerFg(isDark),
+                      disabledColor: colors.disabledOnSecondaryVariant,
+                    ),
+                    onClick: () {
+                      OsmiumHaptics.confirm();
+                      unawaited(
+                        app.hostController.stopActiveSession(
+                          notifyPeer: true,
+                          reason: 'Host user disconnected',
+                        ),
+                      );
+                    },
+                  ),
+                ],
               ],
             ],
           ),
@@ -2508,8 +2533,14 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
         [controlSection],
       ),
       (
-        Icons.devices_fold_rounded,
-        '平板与折叠屏',
+        PlatformInfo.isMacOS
+            ? Icons.laptop_mac_rounded
+            : (PlatformInfo.isIPad
+                  ? Icons.tablet_mac_rounded
+                  : Icons.devices_fold_rounded),
+        PlatformInfo.isMacOS
+            ? 'Mac 桌面与快捷键'
+            : (PlatformInfo.isIPad ? 'iPad 与外接键盘' : '平板与折叠屏'),
         layout.badgeLabel,
         [formFactorSection],
       ),
@@ -2539,7 +2570,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
       ),
       (
         Icons.notifications_active_outlined,
-        '通知、被控与外观',
+        PlatformInfo.isAndroid ? '通知、被控与外观' : '通知与外观',
         '跨设备通知 · 安全 · 关于',
         [notificationHostSection, securityAppearanceSection],
       ),

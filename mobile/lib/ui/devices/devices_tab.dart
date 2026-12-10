@@ -2393,12 +2393,20 @@ class _DeviceWallpaperCard extends StatelessWidget {
                                   child: _CardDockChip(
                                     icon: device.isComputerDevice
                                         ? Icons.desktop_windows_rounded
-                                        : Icons.smartphone_rounded,
+                                        : (device.osVersion
+                                                  .toLowerCase()
+                                                  .contains('ipad')
+                                              ? Icons.tablet_mac_rounded
+                                              : Icons.smartphone_rounded),
                                     label: selfAccountControlling
                                         ? '接管画面'
                                         : (device.isComputerDevice
                                               ? '进入桌面'
-                                              : '控制手机'),
+                                              : (device.osVersion
+                                                        .toLowerCase()
+                                                        .contains('ipad')
+                                                    ? '控制 iPad'
+                                                    : '控制设备')),
                                     compact: compact,
                                     ui: ui,
                                     primary: true,

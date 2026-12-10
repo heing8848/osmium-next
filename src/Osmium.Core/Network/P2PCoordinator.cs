@@ -546,6 +546,7 @@ public sealed partial class P2PCoordinator : IDisposable
     public event Action<HostSessionActiveInfo>? HostSessionStarted;
     public event Action<OsmiumHostStats>? HostStatsUpdated;
     public event Action<string>? HostSessionEnded;
+    public event Action? FileTransferHostChanged;
 
     public event Action<string>? ClientStageUpdated;
     public event Action? ClientStreamStarted;
@@ -918,13 +919,12 @@ public sealed partial class P2PCoordinator : IDisposable
         string? prevDesktopTarget = null;
         void MarkClientSessionActive()
         {
-            if (countedActiveClient) return;
+            // Standalone file transfer runs in an independent aux-only channel and must NEVER
+            // mark this PC as "controlling another device" or disable local incoming controls.
+            if (fileTransferOnly || countedActiveClient) return;
             countedActiveClient = true;
             Interlocked.Increment(ref _activeClientSessionCount);
-            if (!fileTransferOnly)
-            {
-                prevDesktopTarget = Interlocked.Exchange(ref _activeClientDesktopTargetId, normalizedTarget);
-            }
+            prevDesktopTarget = Interlocked.Exchange(ref _activeClientDesktopTargetId, normalizedTarget);
             RemoteSessionStateChanged?.Invoke();
         }
 
@@ -1271,12 +1271,15 @@ public sealed partial class P2PCoordinator : IDisposable
                     int ok = NativeMethods.Osmium_CreateTransport(stunHost, stunPort, _settings.Settings.Network.PreferTailscale ? 1 : 0, out IntPtr h, sb, sb.Capacity);
                     return ok != 0 && h != IntPtr.Zero ? (h, sb.ToString()) : (IntPtr.Zero, string.Empty);
                 });
-                preAudioTransportTask = Task.Run(() =>
+                if (!fileTransferOnly)
                 {
-                    var sb = new StringBuilder(4096);
-                    int ok = NativeMethods.Osmium_CreateTransport(stunHost, stunPort, _settings.Settings.Network.PreferTailscale ? 1 : 0, out IntPtr h, sb, sb.Capacity);
-                    return ok != 0 && h != IntPtr.Zero ? (h, sb.ToString()) : (IntPtr.Zero, string.Empty);
-                });
+                    preAudioTransportTask = Task.Run(() =>
+                    {
+                        var sb = new StringBuilder(4096);
+                        int ok = NativeMethods.Osmium_CreateTransport(stunHost, stunPort, _settings.Settings.Network.PreferTailscale ? 1 : 0, out IntPtr h, sb, sb.Capacity);
+                        return ok != 0 && h != IntPtr.Zero ? (h, sb.ToString()) : (IntPtr.Zero, string.Empty);
+                    });
+                }
 
                 bool reqSent = await _signaling.SendConnectRequestAsync(
                     sessionId,
@@ -1287,7 +1290,8 @@ public sealed partial class P2PCoordinator : IDisposable
                     _account.CurrentLtoken,
                     sameAccountConnect,
                     viewOnly,
-                    relayOnly);
+                    relayOnly,
+                    fileTransferOnly);
                 if (!reqSent)
                 {
                     ReleasePreTransportsForRetry();
@@ -1446,7 +1450,7 @@ public sealed partial class P2PCoordinator : IDisposable
                         }
 
                         string rejCodeUpper = (rej.Code ?? string.Empty).Trim().ToUpperInvariant();
-                        if (sameAccountConnect &&
+                        if (!fileTransferOnly && sameAccountConnect &&
                             (rejCodeUpper == "HOST_BUSY" || rejCodeUpper == "SESSION_BUSY" || rejCodeUpper == "BUSY"))
                         {
                             var peerDev = _account.FindPeerDevice(normalizedTarget);
@@ -1588,8 +1592,9 @@ public sealed partial class P2PCoordinator : IDisposable
                         normalizedTarget,
                         Convert.ToBase64String(authTag),
                         relayOnly ? "[]" : localCandidatesJson,
-                        relayOnly ? "[]" : localAudioCandidatesJson,
-                        ct))
+                        (relayOnly || fileTransferOnly) ? "[]" : localAudioCandidatesJson,
+                        ct,
+                        includeAudioCap: !fileTransferOnly))
                 {
                     return FailRetry(Tr("Conn_Offline", "Device is offline; please check network connection or server URL"));
                 }
@@ -1606,7 +1611,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     {
                         var rej = await rejectTcs.Task;
                         string rejCodeUpper = (rej.Code ?? string.Empty).Trim().ToUpperInvariant();
-                        if (sameAccountConnect &&
+                        if (!fileTransferOnly && sameAccountConnect &&
                             (rejCodeUpper == "HOST_BUSY" || rejCodeUpper == "SESSION_BUSY" || rejCodeUpper == "BUSY"))
                         {
                             var peerDev = _account.FindPeerDevice(normalizedTarget);
@@ -1658,7 +1663,8 @@ public sealed partial class P2PCoordinator : IDisposable
 
                 // Configure and start independent audio channel setup IN PARALLEL with video punching
                 // so audio adds ZERO connection latency and can never affect video!
-                if (audioTransport != IntPtr.Zero)
+                // Standalone file-transfer sessions skip audio completely.
+                if (!fileTransferOnly && audioTransport != IntPtr.Zero)
                 {
                     byte[] audioAesKey = DeriveAudioAesKey(aesKey);
                     try
@@ -2125,7 +2131,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     BackgroundGamepad = s.BackgroundGamepad ? 1 : 0,
                     MuteOnFocusLoss = s.MuteOnFocusLoss ? 1 : 0,
                     KeepAwake = s.KeepAwake ? 1 : 0,
-                    EnableVirtualSpeaker = s.MuteHostSpeakers ? 1 : 0,
+                    EnableVirtualSpeaker = (!fileTransferOnly && s.MuteHostSpeakers) ? 1 : 0,
                     EnableVirtualMic = (!fileTransferOnly && s.EnableVirtualMic) ? 1 : 0,
                     LocalMicDeviceId = string.IsNullOrWhiteSpace(s.PreferredLocalMicDeviceId)
                         ? null
@@ -2207,8 +2213,13 @@ public sealed partial class P2PCoordinator : IDisposable
                     }
                 }
 
-                _settings.RecordRecentSession(normalizedTarget, hostWhom);
-                ClientStageUpdated?.Invoke(Tr("Conn_Starting", "Starting remote desktop..."));
+                if (!fileTransferOnly)
+                {
+                    _settings.RecordRecentSession(normalizedTarget, hostWhom);
+                }
+                ClientStageUpdated?.Invoke(fileTransferOnly
+                    ? "正在打开独立文件传输通道..."
+                    : Tr("Conn_Starting", "Starting remote desktop..."));
 
                 if (LaunchRemoteSessionAsync != null)
                 {

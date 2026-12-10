@@ -12,6 +12,7 @@ import '../../../core/models/osmium_settings.dart';
 import '../../../core/models/session_scenarios.dart';
 import '../../../core/theme/osmium_motion.dart';
 import '../../../core/theme/osmium_theme.dart';
+import '../../../core/utils/platform_info.dart';
 import '../../../services/session/remote_session_controller.dart';
 import '../../../services/storage/secure_storage_service.dart';
 import 'connect_transition_overlay.dart';
@@ -339,7 +340,7 @@ class _SessionViewState extends State<SessionView>
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '安全说明：仅加密保存在当前手机本地安全存储，绝不上传服务器；Windows 安全性 / UAC 弹窗始终需你手动点击按钮才会填入。',
+                  '安全说明：仅加密保存在当前${PlatformInfo.deviceShortNoun}本地安全存储，绝不上传服务器；Windows 安全性 / UAC 弹窗始终需你手动点击按钮才会填入。',
                   style: TextStyle(
                     color: Colors.white.withValues(alpha: 0.56),
                     fontSize: 11.5,
@@ -560,7 +561,7 @@ class _SessionViewState extends State<SessionView>
     widget.controller.showHintToast(
       next == PreferredKeyboardType.pcVirtual
           ? '默认键盘已切至：电脑键盘（虚拟 PC 全键盘）'
-          : '默认键盘已切至：手机键盘（系统输入法）',
+          : '默认键盘已切至：${PlatformInfo.systemKeyboardFullLabel}',
     );
     if (syncActiveKeyboard && widget.keyboardMode != KeyboardOverlayMode.none) {
       _setKeyboardMode(

@@ -11,6 +11,7 @@ import '../../core/models/device_identity.dart';
 import '../../core/models/mirrored_notification.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
+import '../../core/utils/platform_info.dart';
 import '../../state/app_controller.dart';
 import '../shared/home_widgets.dart';
 
@@ -236,7 +237,9 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
                     Text(
                       app.settings.enableNotificationMirroring
                           ? (app.signaling.activeDirectPeerPort > 0
-                                ? 'TCP ${app.signaling.activeDirectPeerPort} 后台监听中 · 划掉后仍可接收通知${app.pendingNotificationRetryCount > 0 ? ' · 待补发 ${app.pendingNotificationRetryCount} 条' : ''}'
+                                ? (PlatformInfo.isAndroid
+                                      ? 'TCP ${app.signaling.activeDirectPeerPort} 后台监听中 · 划掉后仍可接收通知${app.pendingNotificationRetryCount > 0 ? ' · 待补发 ${app.pendingNotificationRetryCount} 条' : ''}'
+                                      : 'TCP ${app.signaling.activeDirectPeerPort} 局域网 / Tailscale 直连监听中 · 验证码与消息秒达${app.pendingNotificationRetryCount > 0 ? ' · 待补发 ${app.pendingNotificationRetryCount} 条' : ''}')
                                 : '局域网 / Tailscale 直连优先 · 自动识别验证码')
                           : '已暂停系统通知自动镜像（仍可使用信息传递助手）',
                       style: TextStyle(

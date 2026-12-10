@@ -109,6 +109,12 @@ public sealed class IncomingConnectEventArgs : EventArgs
         init;
     }
 
+    public bool FileTransferOnly
+    {
+        get;
+        init;
+    }
+
     public required string CandidatesJson
     {
         get;
@@ -1273,13 +1279,14 @@ public sealed partial class SignalingClient : IDisposable
         string? ltoken = null,
         bool sameAccountConnect = false,
         bool viewOnly = false,
-        bool relayOnly = false)
+        bool relayOnly = false,
+        bool fileTransferOnly = false)
     {
         if (IsDirectSession(sessionId))
         {
             return await TrySendDirectConnectRequestAsync(
                 sessionId, targetDeviceId, clientPublicKeyBase64, candidatesJson,
-                enableEncryption, sameAccountConnect, viewOnly);
+                enableEncryption, sameAccountConnect, viewOnly, fileTransferOnly);
         }
 
         using var candDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson);
@@ -1295,6 +1302,8 @@ public sealed partial class SignalingClient : IDisposable
             sameAccountConnect,
             viewOnly,
             relayOnly,
+            fileTransferOnly,
+            sessionType = fileTransferOnly ? "file_transfer" : "desktop",
             candidates = candDoc.RootElement
         });
     }
@@ -1370,18 +1379,22 @@ public sealed partial class SignalingClient : IDisposable
     private static readonly string[] LocalTransportCaps =
         ["kcp-v1", "audio-sep-v2", "community-relay-v2", "community-relay-queue", "community-relay-recovery"];
 
+    private static readonly string[] LocalAuxOnlyTransportCaps =
+        ["kcp-v1", "community-relay-v2", "community-relay-queue", "community-relay-recovery"];
+
     public async Task<bool> SendConnectAuthAsync(
         string sessionId,
         string targetDeviceId,
         string authTagBase64,
         string? candidatesJson = null,
         string? audioCandidatesJson = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool includeAudioCap = true)
     {
         if (IsDirectSession(sessionId))
         {
             return await TrySendDirectConnectAuthAsync(
-                sessionId, authTagBase64, candidatesJson, audioCandidatesJson, ct);
+                sessionId, authTagBase64, candidatesJson, includeAudioCap ? audioCandidatesJson : "[]", ct);
         }
 
         if (candidatesJson == null)
@@ -1397,7 +1410,7 @@ public sealed partial class SignalingClient : IDisposable
 
         using var candDoc = JsonDocument.Parse(string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson);
         using var audioCandDoc =
-            JsonDocument.Parse(string.IsNullOrWhiteSpace(audioCandidatesJson) ? "[]" : audioCandidatesJson);
+            JsonDocument.Parse(!includeAudioCap || string.IsNullOrWhiteSpace(audioCandidatesJson) ? "[]" : audioCandidatesJson);
         return await SendJsonAsync(new
         {
             type = "connect_auth",
@@ -1406,7 +1419,7 @@ public sealed partial class SignalingClient : IDisposable
             authTag = authTagBase64,
             candidates = candDoc.RootElement,
             audioCandidates = audioCandDoc.RootElement,
-            transportCaps = LocalTransportCaps
+            transportCaps = includeAudioCap ? LocalTransportCaps : LocalAuxOnlyTransportCaps
         }, ct);
     }
 

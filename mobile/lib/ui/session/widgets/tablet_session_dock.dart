@@ -186,14 +186,20 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
-                    Icons.tablet_mac_rounded,
+                  Icon(
+                    widget.layout.isMacDesktop
+                        ? Icons.laptop_mac_rounded
+                        : Icons.tablet_mac_rounded,
                     size: 17,
-                    color: Color(0xFF8AB4FF),
+                    color: const Color(0xFF8AB4FF),
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    widget.layout.isAppleTablet ? 'iPad 快捷栏' : '大屏快捷栏',
+                    widget.layout.isMacDesktop
+                        ? 'Mac 快捷栏'
+                        : (widget.layout.isAppleTablet
+                              ? 'iPad 快捷栏'
+                              : '平板快捷栏'),
                     style: const TextStyle(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w600,
@@ -350,7 +356,9 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
                               ),
                             ),
                             child: Text(
-                              isPcDefault ? '默认:电脑' : '默认:手机',
+                              isPcDefault
+                                  ? '默认:电脑'
+                                  : '默认:${widget.layout.deviceNoun}',
                               style: TextStyle(
                                 fontSize: ui.isSpaciousTablet ? 12.5 : 11.5,
                                 fontWeight: FontWeight.w600,
@@ -378,7 +386,9 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
                       ui: ui,
                       key: const ValueKey<String>('tabletDockKeyboardBtn'),
                       icon: Icons.keyboard_rounded,
-                      tooltip: isPcDefault ? '打开电脑键盘' : '打开手机键盘',
+                      tooltip: isPcDefault
+                          ? '打开电脑键盘'
+                          : '打开${widget.layout.systemKeyboardShortLabel}',
                       active: widget.keyboardMode != KeyboardOverlayMode.none,
                       onTap: widget.onToggleKeyboard,
                     ),
@@ -484,9 +494,11 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
     return ValueListenableBuilder<SessionStatsSnapshot>(
       valueListenable: widget.signals.stats,
       builder: (context, snap, _) {
-        final label = widget.layout.isAppleTablet
-            ? 'iPad'
-            : (widget.layout.isTriFold ? '三折全展' : '平板');
+        final label = widget.layout.isMacDesktop
+            ? 'Mac'
+            : (widget.layout.isAppleTablet
+                  ? 'iPad'
+                  : (widget.layout.isTriFold ? '三折全展' : '平板'));
         final rttText = snap.rttMs > 0 ? '${snap.rttMs}ms' : '--';
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -498,7 +510,9 @@ class _TabletSessionDockState extends State<TabletSessionDock> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                Icons.tablet_mac_rounded,
+                widget.layout.isMacDesktop
+                    ? Icons.laptop_mac_rounded
+                    : Icons.tablet_mac_rounded,
                 size: ui.isSpaciousTablet ? 16 : 15,
                 color: const Color(0xFF91B8FF),
               ),

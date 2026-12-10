@@ -466,6 +466,11 @@ public sealed partial class MainWindow : Window
     {
         if (!App.Engine.Coordinator.IsHostStreaming)
         {
+            if (App.Engine.Coordinator.ActiveFileTransferHostCount > 0)
+            {
+                string peer = App.Engine.Coordinator.ActiveFileTransferPeerName ?? "远端设备";
+                return $"Osmium - 独立文件通道活跃（{peer}）";
+            }
             return "Osmium";
         }
 

@@ -93,7 +93,7 @@ class AndroidHostController extends ChangeNotifier {
         sessionId: ev.sessionId,
         targetClientDeviceId: ev.clientDeviceId,
         code: 'REMOTE_DISABLED',
-        reason: 'Android device disabled remote control',
+        reason: 'Device disabled remote control',
       );
       return;
     }
@@ -103,7 +103,7 @@ class AndroidHostController extends ChangeNotifier {
         sessionId: ev.sessionId,
         targetClientDeviceId: ev.clientDeviceId,
         code: 'TRANSPORT_ERROR',
-        reason: 'Android host engine unavailable',
+        reason: 'Host engine unavailable on this platform',
       );
       return;
     }
@@ -114,7 +114,7 @@ class AndroidHostController extends ChangeNotifier {
         sessionId: ev.sessionId,
         targetClientDeviceId: ev.clientDeviceId,
         code: 'INVALID_ACCESS_CODE',
-        reason: 'Android被控模式目前仅支持同账号设备免密直连',
+        reason: '移动端被控模式目前仅支持同账号设备免密直连',
       );
       return;
     }
@@ -125,7 +125,7 @@ class AndroidHostController extends ChangeNotifier {
         sessionId: ev.sessionId,
         targetClientDeviceId: ev.clientDeviceId,
         code: 'REMOTE_DISABLED',
-        reason: '请先在被控手机 Osmium「我的」页面点击授权屏幕共享',
+        reason: '请先在被控设备 Osmium「设置」页面点击授权屏幕共享',
       );
       _setStatus('收到 ${ev.clientName} 连接请求，但尚未授权屏幕共享', active: false, streaming: false);
       return;

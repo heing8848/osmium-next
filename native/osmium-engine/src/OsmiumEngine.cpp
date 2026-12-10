@@ -318,6 +318,7 @@ namespace
         std::atomic<bool> autoShowPrivacyPending{false};
         std::atomic<bool> virtualDisplayIsPrimary{true};
         std::atomic<bool> auxOnlyPauseVideo{false};
+        bool auxOnlySession = false;
         std::atomic<bool> captureUsesDuplication{false};
         std::atomic<bool> reconfigNeeded{false};
         std::atomic<bool> forceCaptureReinit{false};
@@ -3270,6 +3271,129 @@ namespace
         }
     }
 
+    // Pure headless recv loop for standalone File-Transfer / Aux-Only host sessions.
+    // Handles ONLY Ping/Pong, idempotent AuthRequest, AuxData, and Disconnect.
+    // Hard-ignores ALL input, virtual display, virtual audio, privacy, video, and system actions
+    // so file transfers NEVER interfere with the host PC's screen, monitors, audio, or keyboard/mouse.
+    void HostAuxOnlyRecvLoop(HostSessionContext* ctx)
+    {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        std::vector<uint8_t> plain;
+        uint64_t lastPeerRxMs = NowMillis();
+        constexpr uint64_t kAuxKeepaliveTimeoutDirectMs = 25000;
+        constexpr uint64_t kAuxKeepaliveTimeoutRelayMs = 38000;
+
+        while (!ctx->stopFlag.load(std::memory_order_acquire))
+        {
+            int r = ctx->transport->ReceiveEncrypted(plain, 12);
+            if (r < 0)
+            {
+                if (!ctx->stopFlag.load(std::memory_order_acquire) && ctx->callbacks.onEnded)
+                {
+                    ctx->callbacks.onEnded(-1, "Transport closed");
+                }
+                break;
+            }
+
+            const uint64_t nowMs = NowMillis();
+            if (r == 0 || plain.size() < sizeof(proto::AppPacketHeader))
+            {
+                const uint64_t transportAuthRxMs = ctx->transport->GetLastAuthRxMs();
+                const uint64_t effectiveLastRxMs =
+                    (transportAuthRxMs > lastPeerRxMs && transportAuthRxMs <= nowMs) ? transportAuthRxMs : lastPeerRxMs;
+                const uint64_t keepaliveTimeoutMs =
+                    (ctx->transport->GetTransportRoute() == static_cast<int32_t>(TransportRoute::CloudRelay))
+                        ? kAuxKeepaliveTimeoutRelayMs
+                        : kAuxKeepaliveTimeoutDirectMs;
+                if (nowMs >= effectiveLastRxMs && nowMs - effectiveLastRxMs >= keepaliveTimeoutMs)
+                {
+                    OSM_LOG_WARN("Aux-only file peer keepalive timeout (%llu ms, route=%d); closing file channel",
+                                 keepaliveTimeoutMs, ctx->transport->GetTransportRoute());
+                    ctx->stopFlag.store(true, std::memory_order_release);
+                    if (ctx->callbacks.onEnded)
+                    {
+                        ctx->callbacks.onEnded(-2, "Client connection timed out");
+                    }
+                    break;
+                }
+                continue;
+            }
+
+            bool closed = false;
+            for (int burst = 0; burst < 64 && !ctx->stopFlag.load(std::memory_order_acquire); ++burst)
+            {
+                if (burst > 0)
+                {
+                    r = ctx->transport->ReceiveEncrypted(plain, 0);
+                    if (r < 0)
+                    {
+                        if (!ctx->stopFlag.load(std::memory_order_acquire) && ctx->callbacks.onEnded)
+                        {
+                            ctx->callbacks.onEnded(-1, "Transport closed");
+                        }
+                        closed = true;
+                        break;
+                    }
+                    if (r == 0 || plain.size() < sizeof(proto::AppPacketHeader)) break;
+                }
+
+                lastPeerRxMs = nowMs;
+                const auto type = static_cast<proto::AppPacketType>(plain[0]);
+
+                if (type == proto::AppPacketType::AuxData && plain.size() > sizeof(proto::AppPacketHeader))
+                {
+                    if (ctx->callbacks.onAuxData)
+                    {
+                        {
+                            std::lock_guard<std::mutex> al(ctx->hostAuxMutex);
+                            if (ctx->pendingHostAuxData.size() >= 65536)
+                            {
+                                ctx->pendingHostAuxData.pop_front();
+                            }
+                            ctx->pendingHostAuxData.emplace_back(
+                                plain.data() + sizeof(proto::AppPacketHeader),
+                                plain.data() + plain.size());
+                        }
+                        ctx->hostAuxCv.notify_one();
+                    }
+                }
+                else if (type == proto::AppPacketType::Ping && plain.size() >= sizeof(proto::PingPongPayload))
+                {
+                    auto pong = *reinterpret_cast<const proto::PingPongPayload*>(plain.data());
+                    if ((pong.hdr.flags & proto::kPingFlagHasTelemetry) != 0)
+                    {
+                        ctx->transport->RecordRttMs(pong.hdr.reserved);
+                    }
+                    pong.hdr.flags = 0;
+                    pong.hdr.reserved = 0;
+                    pong.hostTimeUs = NowMicros();
+                    ctx->transport->SendEncrypted(proto::AppPacketType::Pong, &pong, sizeof(pong));
+                }
+                else if (type == proto::AppPacketType::AuthRequest)
+                {
+                    proto::AuthResponsePayload resp{};
+                    resp.hdr.flags = proto::kPeerCapAuxOnly;
+                    resp.accepted = 1;
+                    resp.errorCode = 0;
+                    CopyStringSafe(resp.message, sizeof(resp.message), "Authenticated");
+                    ctx->transport->SendEncrypted(proto::AppPacketType::AuthResponse, &resp, sizeof(resp));
+                }
+                else if (type == proto::AppPacketType::Disconnect)
+                {
+                    ctx->stopFlag.store(true, std::memory_order_release);
+                    if (ctx->callbacks.onEnded)
+                    {
+                        ctx->callbacks.onEnded(0, "Peer disconnected");
+                    }
+                    closed = true;
+                    break;
+                }
+                // All other packet types (video/audio/input/virtual-display/system-actions) are strictly ignored.
+            }
+            if (closed) break;
+        }
+    }
+
     void HostAudioRecvLoop(HostSessionContext* ctx, OsmiumTransport* audioTransport)
     {
         if (!ctx || !audioTransport) return;
@@ -5866,7 +5990,13 @@ OSMIUM_API int32_t Osmium_AuthenticateClient(
     auto* t = static_cast<OsmiumTransport*>(transport);
 
     proto::AuthRequestPayload req{};
-    req.hdr.flags = proto::kLocalPeerCaps;
+    const bool isAuxOnlyProfile =
+        requestedProfile != nullptr &&
+        requestedProfile->targetWidth == 320 &&
+        requestedProfile->targetHeight == 180 &&
+        requestedProfile->fps > 0 && requestedProfile->fps <= 2 &&
+        requestedProfile->bitrateKbps > 0 && requestedProfile->bitrateKbps <= 64;
+    req.hdr.flags = isAuxOnlyProfile ? proto::kPeerCapAuxOnly : proto::kLocalPeerCaps;
     memcpy(req.authTag, authTag32, 32);
     if (requestedProfile)
     {
@@ -5949,7 +6079,16 @@ OSMIUM_API int32_t Osmium_WaitClientAuthHost(
             if (matched)
             {
                 t->SetPeerCaps(req->hdr.flags);
-                resp.hdr.flags = proto::kLocalPeerCaps;
+                const bool peerWantsAuxOnly =
+                    ((req->hdr.flags & proto::kPeerCapAuxOnly) != 0) ||
+                    (req->desiredWidth == 320 && req->desiredHeight == 180 &&
+                     req->desiredFps > 0 && req->desiredFps <= 2 &&
+                     req->desiredBitrateKbps > 0 && req->desiredBitrateKbps <= 64);
+                if (peerWantsAuxOnly)
+                {
+                    t->SetPeerCaps(static_cast<uint8_t>(req->hdr.flags | proto::kPeerCapAuxOnly));
+                }
+                resp.hdr.flags = peerWantsAuxOnly ? proto::kPeerCapAuxOnly : proto::kLocalPeerCaps;
                 resp.accepted = 1;
                 resp.errorCode = 0;
                 CopyStringSafe(resp.message, sizeof(resp.message), "Authenticated");
@@ -5986,6 +6125,41 @@ OSMIUM_API int32_t Osmium_WaitClientAuthHost(
     return 0;
 }
 
+OSMIUM_API int32_t Osmium_IsTransportAuxOnly(void* transport)
+{
+    if (!transport) return 0;
+    auto* t = static_cast<OsmiumTransport*>(transport);
+    return (t->GetPeerCaps() & proto::kPeerCapAuxOnly) != 0 ? 1 : 0;
+}
+
+OSMIUM_API int32_t Osmium_StartHostAuxOnly(
+    void* transport,
+    const OsmiumHostCallbacks* callbacks,
+    void** outHostHandle)
+{
+    if (!transport || !outHostHandle) return 0;
+
+    auto* ctx = new HostSessionContext();
+    ctx->transport = static_cast<OsmiumTransport*>(transport);
+    ctx->auxOnlySession = true;
+    ctx->auxOnlyPauseVideo.store(true, std::memory_order_release);
+    ctx->config = OsmiumHostConfig{};
+    ctx->config.captureAudio = 0;
+    ctx->config.allowInputControl = 0;
+    ctx->config.captureCursor = 0;
+    ctx->config.allowRemoteDriverMgmt = 0;
+    ctx->config.enableVirtualDisplay = 0;
+    if (callbacks) ctx->callbacks = *callbacks;
+
+    ctx->auxThread = std::thread(HostAuxCallbackLoop, ctx);
+    ctx->recvThread = std::thread(HostAuxOnlyRecvLoop, ctx);
+
+    OSM_LOG_INFO("Headless Aux-Only host channel started (route=%d; zero capture/audio/VDD/HID)",
+                 ctx->transport->GetTransportRoute());
+    *outHostHandle = ctx;
+    return 1;
+}
+
 OSMIUM_API int32_t Osmium_StartHostSession(
     void* transport,
     const OsmiumHostConfig* config,
@@ -5994,6 +6168,13 @@ OSMIUM_API int32_t Osmium_StartHostSession(
     void** outHostHandle)
 {
     if (!transport || !config || !outHostHandle) return 0;
+
+    // Belt-and-suspenders guard: if the authenticated peer requested an Aux-Only file channel,
+    // NEVER spin up DXGI capture, video encoder, WASAPI audio, Virtual Display, or USB/IP HID.
+    if (Osmium_IsTransportAuxOnly(transport) != 0)
+    {
+        return Osmium_StartHostAuxOnly(transport, callbacks, outHostHandle);
+    }
 
     auto* ctx = new HostSessionContext();
     ctx->transport = static_cast<OsmiumTransport*>(transport);
@@ -6062,6 +6243,7 @@ OSMIUM_API int32_t Osmium_AttachHostAudioTransport(void* hostHandle, void* audio
 {
     if (!hostHandle || !audioTransport) return 0;
     auto* ctx = static_cast<HostSessionContext*>(hostHandle);
+    if (ctx->auxOnlySession) return 0;
     auto* at = static_cast<OsmiumTransport*>(audioTransport);
     std::lock_guard<std::mutex> lock(ctx->audioAttachMutex);
     if (ctx->stopFlag.load(std::memory_order_acquire)) return 0;
@@ -6095,6 +6277,36 @@ OSMIUM_API void Osmium_StopHostSessionEx(void* hostHandle, int32_t keepVirtualDi
     auto* ctx = static_cast<HostSessionContext*>(hostHandle);
     try
     {
+        if (ctx->auxOnlySession)
+        {
+            ctx->stopFlag.store(true, std::memory_order_release);
+            ctx->hostAuxCv.notify_all();
+            if (ctx->transport)
+            {
+                proto::AppPacketHeader bye{};
+                for (int i = 0; i < 3; ++i)
+                {
+                    ctx->transport->SendEncrypted(proto::AppPacketType::Disconnect, &bye, sizeof(bye));
+                    if (i < 2) Sleep(2);
+                }
+                ctx->transport->Close();
+            }
+            auto safeJoinAux = [](std::thread& t)
+            {
+                if (!t.joinable()) return;
+                try
+                {
+                    if (t.get_id() == std::this_thread::get_id()) t.detach();
+                    else t.join();
+                }
+                catch (...) {}
+            };
+            safeJoinAux(ctx->recvThread);
+            safeJoinAux(ctx->auxThread);
+            delete ctx;
+            return;
+        }
+
         ctx->stopFlag.store(true, std::memory_order_release);
         ctx->vddCv.notify_all();
         ctx->sysActionCv.notify_all();
@@ -6197,7 +6409,7 @@ OSMIUM_API void Osmium_HostConfigurePrivacyScreen(
 {
     if (!hostHandle) return;
     auto* ctx = static_cast<HostSessionContext*>(hostHandle);
-    if (!ctx->config.allowInputControl) return;
+    if (ctx->auxOnlySession || !ctx->config.allowInputControl) return;
     std::wstring ctrlWide;
     if (controllerNameUtf8 && *controllerNameUtf8)
     {

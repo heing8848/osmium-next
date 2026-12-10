@@ -313,10 +313,21 @@ OSMIUM_API int32_t Osmium_WaitClientAuthHost(
     int32_t timeoutMs,
     OsmiumClientConfig* outNegotiatedProfile);
 
+// Returns 1 if the authenticated peer explicitly requested an Aux-Only (standalone file-transfer) channel.
+OSMIUM_API int32_t Osmium_IsTransportAuxOnly(void* transport);
+
 OSMIUM_API int32_t Osmium_StartHostSession(
     void* transport,
     const OsmiumHostConfig* config,
     const OsmiumClientConfig* negotiatedClientProfile,
+    const OsmiumHostCallbacks* callbacks,
+    void** outHostHandle);
+
+// Starts a completely headless host session for standalone File Transfer & AuxData only:
+// zero DXGI screen capture, zero GPU video encoder, zero WASAPI audio, zero Virtual Display,
+// zero USB/IP HID devices, zero privacy screen, and zero input injection.
+OSMIUM_API int32_t Osmium_StartHostAuxOnly(
+    void* transport,
     const OsmiumHostCallbacks* callbacks,
     void** outHostHandle);
 

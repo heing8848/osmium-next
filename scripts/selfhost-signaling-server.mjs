@@ -409,12 +409,16 @@ export function createOsmiumSignalingServer(options = {}) {
             return;
           }
 
+          const fileTransferOnly =
+            Boolean(msg.fileTransferOnly) ||
+            String(msg.sessionType || '').toLowerCase() === 'file_transfer';
           const session = {
             sessionId,
             clientDeviceId: boundDeviceId,
             hostDeviceId: targetId,
             defaultStunHost: stunHost || hostOnly,
             webrtcRequested: Boolean(msg.webrtcRequested || msg.webrtc),
+            fileTransferOnly,
             clientVersion: devices.get(boundDeviceId)?.clientVersion || '1.1.2',
             hostVersion: '',
             versionChecked: false,
@@ -431,7 +435,9 @@ export function createOsmiumSignalingServer(options = {}) {
           };
           sessions.set(sessionId, session);
           getOrCreateRelayRoom(session, 'video');
-          getOrCreateRelayRoom(session, 'audio');
+          if (!fileTransferOnly) {
+            getOrCreateRelayRoom(session, 'audio');
+          }
 
           hostRec.conn.sendJson({
             type: 'connect_request',
@@ -442,6 +448,8 @@ export function createOsmiumSignalingServer(options = {}) {
             enableEncryption: msg.enableEncryption !== false,
             viewOnlyRequested: Boolean(msg.viewOnly),
             webrtcRequested: session.webrtcRequested,
+            fileTransferOnly,
+            sessionType: fileTransferOnly ? 'file_transfer' : 'desktop',
             candidates: Array.isArray(msg.candidates) ? msg.candidates : [],
             observedClientIp: conn.remoteIp,
           });

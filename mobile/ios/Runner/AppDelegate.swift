@@ -1,6 +1,8 @@
 import CoreGraphics
 import CoreVideo
 import Flutter
+import Photos
+import QuickLook
 import UIKit
 import UserNotifications
 
@@ -71,6 +73,18 @@ private final class OsmiumSimpleStreamHandler: NSObject, FlutterStreamHandler {
   }
 }
 
+private final class OsmiumQuickLookSource: NSObject, QLPreviewControllerDataSource {
+  let fileUrl: URL
+  init(fileUrl: URL) {
+    self.fileUrl = fileUrl
+    super.init()
+  }
+  func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+  func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+    return fileUrl as NSURL
+  }
+}
+
 private final class OsmiumIosPlatformBridge: NSObject {
   private let registrar: FlutterPluginRegistrar
   private let inputHandler = OsmiumSimpleStreamHandler()
@@ -82,6 +96,7 @@ private final class OsmiumIosPlatformBridge: NSObject {
   private var lastSelfClipboardWriteMs: Int64 = 0
   private var initialDeepLink: String?
   private var clipboardObserver: NSObjectProtocol?
+  private var activeQuickLookSource: OsmiumQuickLookSource?
 
   init(registrar: FlutterPluginRegistrar) {
     self.registrar = registrar
@@ -140,6 +155,8 @@ private final class OsmiumIosPlatformBridge: NSObject {
     case "getAppVersionCode":
       let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
       result(Int(raw) ?? 1)
+    case "getDeviceProfile":
+      result(buildDeviceProfile())
     case "getInitialDeepLink":
       let link = initialDeepLink
       initialDeepLink = nil
@@ -161,7 +178,17 @@ private final class OsmiumIosPlatformBridge: NSObject {
         result(false)
       }
     case "openLocalFile":
-      result(false)
+      let path = (args?["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      openLocalFileOnMain(path, result: result)
+    case "shareLocalFile":
+      let path = (args?["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      shareLocalFileOnMain(path, result: result)
+    case "revealInFiles":
+      let path = (args?["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      revealInFilesOnMain(path, result: result)
+    case "saveToPhotos":
+      let path = (args?["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      saveToPhotosAsync(path, result: result)
     case "createSurface":
       result(createSurface())
     case "resizeSurface":
@@ -259,11 +286,189 @@ private final class OsmiumIosPlatformBridge: NSObject {
     tex.clear()
   }
 
+  private func ensureVisibleDownloadDirectory() -> (docs: URL, received: URL) {
+    let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+      ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents", isDirectory: true)
+    let received = docs.appendingPathComponent("OsmiumReceived", isDirectory: true)
+    if !FileManager.default.fileExists(atPath: received.path) {
+      try? FileManager.default.createDirectory(at: received, withIntermediateDirectories: true)
+    }
+    return (docs, received)
+  }
+
+  private func buildDeviceProfile() -> [String: Any] {
+    let isPad = UIDevice.current.userInterfaceIdiom == .pad
+    let dirs = ensureVisibleDownloadDirectory()
+    let rawName = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallbackName = isPad ? "iPad" : "iPhone"
+    let deviceName = rawName.isEmpty ? fallbackName : rawName
+    return [
+      "os": isPad ? "iPadOS" : "iOS",
+      "idiom": isPad ? "tablet" : "phone",
+      "platform": isPad ? "ipados" : "ios",
+      "model": isPad ? "iPad" : "iPhone",
+      "deviceName": deviceName,
+      "documentsDir": dirs.docs.path,
+      "defaultDownloadDir": dirs.received.path,
+    ]
+  }
+
+  private func topMostViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let keyWindow = scenes
+      .flatMap { $0.windows }
+      .first(where: { $0.isKeyWindow })
+      ?? scenes.flatMap { $0.windows }.first
+    var top = keyWindow?.rootViewController
+    while let presented = top?.presentedViewController {
+      top = presented
+    }
+    return top
+  }
+
+  private func configurePopoverIfNeeded(_ vc: UIViewController, host: UIViewController) {
+    if let popover = vc.popoverPresentationController {
+      popover.sourceView = host.view
+      popover.sourceRect = CGRect(
+        x: host.view.bounds.midX,
+        y: host.view.bounds.midY,
+        width: 1,
+        height: 1
+      )
+      popover.permittedArrowDirections = []
+    }
+  }
+
+  private func openLocalFileOnMain(_ path: String, result: @escaping FlutterResult) {
+    guard !path.isEmpty else {
+      result(false)
+      return
+    }
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else {
+      result(false)
+      return
+    }
+    if isDir.boolValue {
+      revealInFilesOnMain(path, result: result)
+      return
+    }
+    let fileUrl = URL(fileURLWithPath: path)
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, let host = self.topMostViewController() else {
+        result(false)
+        return
+      }
+      if QLPreviewController.canPreview(fileUrl as NSURL) {
+        let source = OsmiumQuickLookSource(fileUrl: fileUrl)
+        self.activeQuickLookSource = source
+        let ql = QLPreviewController()
+        ql.dataSource = source
+        ql.modalPresentationStyle = .fullScreen
+        host.present(ql, animated: true) {
+          result(true)
+        }
+      } else {
+        // Unsupported Quick Look format (e.g. .exe/.apk/.gguf): present native Share / Open-In sheet
+        let activity = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
+        self.configurePopoverIfNeeded(activity, host: host)
+        host.present(activity, animated: true) {
+          result(true)
+        }
+      }
+    }
+  }
+
+  private func shareLocalFileOnMain(_ path: String, result: @escaping FlutterResult) {
+    guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
+      result(false)
+      return
+    }
+    let fileUrl = URL(fileURLWithPath: path)
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, let host = self.topMostViewController() else {
+        result(false)
+        return
+      }
+      let activity = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
+      self.configurePopoverIfNeeded(activity, host: host)
+      host.present(activity, animated: true) {
+        result(true)
+      }
+    }
+  }
+
+  private func revealInFilesOnMain(_ path: String, result: @escaping FlutterResult) {
+    let dirs = ensureVisibleDownloadDirectory()
+    var targetDir = dirs.received
+    if !path.isEmpty {
+      var isDir: ObjCBool = false
+      if FileManager.default.fileExists(atPath: path, isDirectory: &isDir) {
+        let u = URL(fileURLWithPath: path)
+        targetDir = isDir.boolValue ? u : u.deletingLastPathComponent()
+      }
+    }
+    let fileSchemeUrl = targetDir.absoluteString
+    let filesAppUrlString = fileSchemeUrl.replacingOccurrences(of: "file://", with: "shareddocuments://")
+    guard let filesUrl = URL(string: filesAppUrlString) else {
+      result(false)
+      return
+    }
+    DispatchQueue.main.async {
+      UIApplication.shared.open(filesUrl, options: [:]) { ok in
+        result(ok)
+      }
+    }
+  }
+
+  private func saveToPhotosAsync(_ path: String, result: @escaping FlutterResult) {
+    guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
+      result(false)
+      return
+    }
+    let url = URL(fileURLWithPath: path)
+    let ext = url.pathExtension.lowercased()
+    let isVideo = ["mp4", "mov", "m4v", "avi", "mkv", "webm", "3gp"].contains(ext)
+    let isImage = ["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff"].contains(ext)
+    guard isImage || isVideo else {
+      result(false)
+      return
+    }
+    let performSave = {
+      PHPhotoLibrary.shared().performChanges({
+        if isVideo {
+          PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+        } else {
+          PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
+        }
+      }) { success, _ in
+        DispatchQueue.main.async { result(success) }
+      }
+    }
+    if #available(iOS 14, *) {
+      PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+        if status == .authorized || status == .limited {
+          performSave()
+        } else {
+          DispatchQueue.main.async { result(false) }
+        }
+      }
+    } else {
+      PHPhotoLibrary.requestAuthorization { status in
+        if status == .authorized {
+          performSave()
+        } else {
+          DispatchQueue.main.async { result(false) }
+        }
+      }
+    }
+  }
+
   private func applyOrientationLock(_ mode: Int) {
     let isPad = UIDevice.current.userInterfaceIdiom == .pad
     AppDelegate.orientationMask = switch mode {
-    case 1: isPad ? .all : .portrait
-    case 2: isPad ? .landscape : .landscape
+    case 1: .portrait
+    case 2: .landscape
     default: isPad ? .all : .allButUpsideDown
     }
     if #available(iOS 16.0, *) {
@@ -287,20 +492,56 @@ private final class OsmiumIosPlatformBridge: NSObject {
       let h = img.size.height * scale
       img.draw(in: CGRect(x: (side - w) / 2, y: (side - h) / 2, width: w, height: h))
     }
-    guard let jpeg = scaled.jpegData(compressionQuality: 0.78) else { return nil }
-    return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
+    var best: Data?
+    for q in [CGFloat(0.78), 0.65, 0.50, 0.35] {
+      if let jpeg = scaled.jpegData(compressionQuality: q) {
+        best = jpeg
+        if jpeg.count <= 48 * 1024 { break }
+      }
+    }
+    guard let finalJpeg = best else { return nil }
+    return "data:image/jpeg;base64,\(finalJpeg.base64EncodedString())"
+  }
+}
+
+private final class OsmiumNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    if #available(iOS 14.0, *) {
+      completionHandler([.banner, .list, .sound, .badge])
+    } else {
+      completionHandler([.alert, .sound, .badge])
+    }
   }
 }
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  static weak var shared: AppDelegate?
   static var orientationMask: UIInterfaceOrientationMask = .allButUpsideDown
+  private let notificationDelegate = OsmiumNotificationDelegate()
   private var osmiumBridge: OsmiumIosPlatformBridge?
+  private var pendingSceneUrl: URL?
+
+  func handleSceneIncomingUrl(_ url: URL) {
+    if let bridge = osmiumBridge {
+      bridge.handleIncomingUrl(url)
+    } else {
+      pendingSceneUrl = url
+    }
+  }
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    AppDelegate.shared = self
+    AppDelegate.orientationMask =
+      UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
+    UNUserNotificationCenter.current().delegate = notificationDelegate
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
@@ -316,14 +557,19 @@ private final class OsmiumIosPlatformBridge: NSObject {
     open url: URL,
     options: [UIApplication.OpenURLOptionsKey: Any] = [:]
   ) -> Bool {
-    osmiumBridge?.handleIncomingUrl(url)
+    handleSceneIncomingUrl(url)
     return super.application(app, open: url, options: options)
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "OsmiumIosPlatformBridge") {
-      osmiumBridge = OsmiumIosPlatformBridge(registrar: registrar)
+      let bridge = OsmiumIosPlatformBridge(registrar: registrar)
+      osmiumBridge = bridge
+      if let url = pendingSceneUrl {
+        pendingSceneUrl = nil
+        bridge.handleIncomingUrl(url)
+      }
     }
   }
 }

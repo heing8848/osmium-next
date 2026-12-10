@@ -12,6 +12,7 @@ import '../../../core/models/osmium_settings.dart';
 import '../../../core/models/session_scenarios.dart';
 import '../../../core/theme/osmium_motion.dart';
 import '../../../core/theme/osmium_theme.dart';
+import '../../../core/utils/platform_info.dart';
 import '../../../services/session/aux_channel.dart';
 import '../../../services/session/remote_session_controller.dart';
 import 'session_signals.dart';
@@ -599,7 +600,13 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
           label: '默认弹出键盘',
           child: _Segmented(
             key: const ValueKey<String>('controlPanelPreferredKeyboardSeg'),
-            labels: const ['手机键盘', '电脑键盘'],
+            labels: [
+              DeviceLayoutResolver.of(
+                context,
+                override: s.formFactorOverride,
+              ).systemKeyboardShortLabel,
+              '电脑键盘',
+            ],
             selected: s.preferredKeyboardType.index,
             onSelect: (i) => widget.onSettingsChanged(
               s.copyWith(
@@ -631,18 +638,19 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             onChanged: (v) =>
                 widget.onSettingsChanged(s.copyWith(floatingBubbleOpacity: v)),
           ),
-        _ToggleRow(
-          label: '外接鼠标捕获',
-          value: ctrl.pointerCaptureActive,
-          onChanged: (_) async {
-            await ctrl.togglePointerCapture();
-            if (mounted) {
-              widget.onSettingsChanged(
-                s.copyWith(pointerCaptureEnabled: ctrl.pointerCaptureActive),
-              );
-            }
-          },
-        ),
+        if (!PlatformInfo.isIOS)
+          _ToggleRow(
+            label: '外接鼠标捕获',
+            value: ctrl.pointerCaptureActive,
+            onChanged: (_) async {
+              await ctrl.togglePointerCapture();
+              if (mounted) {
+                widget.onSettingsChanged(
+                  s.copyWith(pointerCaptureEnabled: ctrl.pointerCaptureActive),
+                );
+              }
+            },
+          ),
         Padding(
           padding: const EdgeInsets.only(top: 4, bottom: 8),
           child: Row(
@@ -650,7 +658,10 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
               Expanded(
                 child: _GroupButton(
                   icon: Icons.keyboard_alt_outlined,
-                  label: '手机键盘',
+                  label: DeviceLayoutResolver.of(
+                    context,
+                    override: s.formFactorOverride,
+                  ).systemKeyboardShortLabel,
                   onTap: () {
                     widget.onClose();
                     widget.onOpenKeyboard(KeyboardOverlayMode.systemIme);
@@ -757,15 +768,17 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
           ],
         ),
         const SizedBox(height: 8),
-        _ToggleRow(
-          label: '半折悬停自动展开底座',
-          value: s.foldableAutoTabletopDock,
-          onChanged: (v) => widget.onSettingsChanged(
-            s.copyWith(foldableAutoTabletopDock: v),
+        if (!PlatformInfo.isApple)
+          _ToggleRow(
+            label: '半折悬停自动展开底座',
+            value: s.foldableAutoTabletopDock,
+            onChanged: (v) => widget.onSettingsChanged(
+              s.copyWith(foldableAutoTabletopDock: v),
+            ),
           ),
-        ),
         _ToggleRow(
-          label: '平板顶部 PC 快捷按键栏',
+          label:
+              '${DeviceLayoutResolver.of(context, override: s.formFactorOverride).deviceNoun}顶部 PC 快捷按键栏',
           value: s.tabletShortcutBarEnabled,
           onChanged: (v) => widget.onSettingsChanged(
             s.copyWith(tabletShortcutBarEnabled: v),
@@ -855,18 +868,20 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
               ),
             ),
           ),
-          _ToggleRow(
-            label: '跟随手机方向旋转',
-            value: s.virtualDisplayAutoOrientation,
-            onChanged: (v) {
-              final next = s.copyWith(virtualDisplayAutoOrientation: v);
-              widget.onSettingsChanged(next);
-              ctrl.applySettings(next);
-              if (virtualOn && v) {
-                ctrl.configureVirtualDisplay(enabled: true, silentToast: true);
-              }
-            },
-          ),
+          if (!PlatformInfo.isMacOS)
+            _ToggleRow(
+              label:
+                  '跟随${DeviceLayoutResolver.of(context, override: s.formFactorOverride).deviceNoun}方向旋转',
+              value: s.virtualDisplayAutoOrientation,
+              onChanged: (v) {
+                final next = s.copyWith(virtualDisplayAutoOrientation: v);
+                widget.onSettingsChanged(next);
+                ctrl.applySettings(next);
+                if (virtualOn && v) {
+                  ctrl.configureVirtualDisplay(enabled: true, silentToast: true);
+                }
+              },
+            ),
           _LabeledRow(
             label: '方向',
             child: _Segmented(

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -20,6 +21,81 @@ public sealed partial class P2PCoordinator : IDisposable
     private RemoteUsbDriveHost? _hostRemoteUsbDrive;
     private RemoteUsbIpHost? _hostRemoteUsbIp;
 
+    // Dedicated independent File-Transfer Host channel(s) — completely isolated from the
+    // Remote Desktop Control slot (_activeHostHandle). File transfers NEVER trigger Virtual Display,
+    // DXGI capture, video encoding, audio capture, privacy screen, red taskbar, wallpaper blur,
+    // settings lock, or remote-session takeover!
+    private sealed class FileTransferHostSession
+    {
+        public required string SessionId { get; init; }
+        public required string PeerDeviceId { get; init; }
+        public required string PeerName { get; init; }
+        public IntPtr Handle;
+        public IntPtr Transport;
+        public CloudRelayTransport? Relay;
+        public WebRtcPeerTransport? WebRtc;
+        public AuxTransferChannel? AuxChannel;
+        public OsmiumHostEndedDelegate? EndedDelegate;
+        public OsmiumAuxDataDelegate? AuxDataDelegate;
+        public readonly ReaderWriterLockSlim NativeHandleLock = new(LockRecursionPolicy.NoRecursion);
+        public int Disposed;
+    }
+
+    private readonly ConcurrentDictionary<string, FileTransferHostSession> _fileHostSessions =
+        new(StringComparer.Ordinal);
+
+    public int ActiveFileTransferHostCount => _fileHostSessions.Count;
+    public string? ActiveFileTransferPeerName => _fileHostSessions.Values.FirstOrDefault()?.PeerName;
+
+    public void StopAllFileTransferHostSessions(bool notifyPeers = true, string reason = "Host closed file transfer channel")
+    {
+        foreach (string sid in _fileHostSessions.Keys.ToArray())
+        {
+            StopFileTransferHostSession(sid, notifyPeers, reason);
+        }
+    }
+
+    private void StopFileTransferHostSession(string sessionId, bool notifyPeer, string reason)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return;
+        if (!_fileHostSessions.TryRemove(sessionId, out var sess)) return;
+        if (Interlocked.Exchange(ref sess.Disposed, 1) != 0) return;
+
+        IntPtr handle = Interlocked.Exchange(ref sess.Handle, IntPtr.Zero);
+        IntPtr transport = Interlocked.Exchange(ref sess.Transport, IntPtr.Zero);
+        try { sess.AuxChannel?.Dispose(); } catch { }
+
+        if (handle != IntPtr.Zero)
+        {
+            sess.NativeHandleLock.EnterWriteLock();
+            sess.NativeHandleLock.ExitWriteLock();
+            try
+            {
+                NativeMethods.Osmium_StopHostSession(handle);
+            }
+            catch (Exception ex)
+            {
+                _log.Error($"Osmium_StopHostSession(AuxOnly) failed: {ex}");
+            }
+        }
+
+        try { sess.Relay?.Dispose(); } catch { }
+        try { sess.WebRtc?.Dispose(); } catch { }
+        if (transport != IntPtr.Zero)
+        {
+            NativeMethods.Osmium_DestroyTransport(transport);
+        }
+        try { sess.NativeHandleLock.Dispose(); } catch { }
+
+        if (notifyPeer && !string.IsNullOrEmpty(sess.PeerDeviceId))
+        {
+            _ = _signaling.SendSessionEndAsync(sess.SessionId, sess.PeerDeviceId, reason, role: "host", failed: false);
+        }
+
+        _log.Info($"Dedicated file-transfer host channel closed ({sess.SessionId}, peer={sess.PeerName}): {reason}");
+        FileTransferHostChanged?.Invoke();
+    }
+
     private void OnIncomingConnect(IncomingConnectEventArgs args)
     {
         _ = Task.Run(() => HandleIncomingConnectAsync(args));
@@ -29,25 +105,37 @@ public sealed partial class P2PCoordinator : IDisposable
     {
         try
         {
-            if (!EffectiveAllowRemoteControl)
+            if (args.FileTransferOnly)
             {
-                await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "REMOTE_DISABLED",
-                    "Host disabled remote control");
-                return;
+                if (!_settings.Settings.HostAllowFileTransfer)
+                {
+                    await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "FILE_TRANSFER_DISABLED",
+                        "Host disabled file transfer");
+                    return;
+                }
             }
-
-            string normalizedIncomingClient = DeviceIdentity.NormalizeDeviceId(args.ClientDeviceId);
-            string? activeDesktopTarget = _activeClientDesktopTargetId;
-            if (!string.IsNullOrEmpty(activeDesktopTarget) &&
-                string.Equals(activeDesktopTarget, normalizedIncomingClient, StringComparison.OrdinalIgnoreCase))
+            else
             {
-                await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "CIRCULAR_SESSION",
-                    "Cannot form circular remote control loop between the same two devices");
-                return;
+                if (!EffectiveAllowRemoteControl)
+                {
+                    await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "REMOTE_DISABLED",
+                        "Host disabled remote control");
+                    return;
+                }
+
+                string normalizedIncomingClient = DeviceIdentity.NormalizeDeviceId(args.ClientDeviceId);
+                string? activeDesktopTarget = _activeClientDesktopTargetId;
+                if (!string.IsNullOrEmpty(activeDesktopTarget) &&
+                    string.Equals(activeDesktopTarget, normalizedIncomingClient, StringComparison.OrdinalIgnoreCase))
+                {
+                    await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "CIRCULAR_SESSION",
+                        "Cannot form circular remote control loop between the same two devices");
+                    return;
+                }
             }
 
             bool tookOverSession = false;
-            if (HasActiveHostPipeline)
+            if (!args.FileTransferOnly && HasActiveHostPipeline)
             {
                 bool incomingSameAccount =
                     args.SameAccountVerified ||
@@ -99,7 +187,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     return;
                 }
 
-                if (!EffectiveAllowRemoteControl)
+                if (!args.FileTransferOnly && !EffectiveAllowRemoteControl)
                 {
                     await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "REMOTE_DISABLED",
                         "Host disabled remote control");
@@ -238,13 +326,16 @@ public sealed partial class P2PCoordinator : IDisposable
                         sb.Capacity);
                     return ok != 0 && h != IntPtr.Zero ? (h, sb.ToString()) : (IntPtr.Zero, string.Empty);
                 });
-                preAudioTransportTask = Task.Run(() =>
+                if (!args.FileTransferOnly)
                 {
-                    var sb = new StringBuilder(4096);
-                    int ok = NativeMethods.Osmium_CreateTransport(preStunHost, preStunPort, _settings.Settings.Network.PreferTailscale ? 1 : 0, out IntPtr h, sb,
-                        sb.Capacity);
-                    return ok != 0 && h != IntPtr.Zero ? (h, sb.ToString()) : (IntPtr.Zero, string.Empty);
-                });
+                    preAudioTransportTask = Task.Run(() =>
+                    {
+                        var sb = new StringBuilder(4096);
+                        int ok = NativeMethods.Osmium_CreateTransport(preStunHost, preStunPort, _settings.Settings.Network.PreferTailscale ? 1 : 0, out IntPtr h, sb,
+                            sb.Capacity);
+                        return ok != 0 && h != IntPtr.Zero ? (h, sb.ToString()) : (IntPtr.Zero, string.Empty);
+                    });
+                }
 
                 ConnectAuthEventArgs authMsg;
                 using (var authTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
@@ -517,7 +608,8 @@ public sealed partial class P2PCoordinator : IDisposable
                     aesKey = DeriveSessionAesKey(hostEcdh, clientPubBytes, sessionToken);
 
                     // Setup independent audio transport IN PARALLEL with video punching (zero extra latency!)
-                    if (audioTransport != IntPtr.Zero)
+                    // Standalone file-transfer sessions skip audio completely.
+                    if (!args.FileTransferOnly && audioTransport != IntPtr.Zero)
                     {
                         byte[] audioAesKey = DeriveAudioAesKey(aesKey);
                         try
@@ -960,6 +1052,182 @@ public sealed partial class P2PCoordinator : IDisposable
                 }
 
                 var s = _settings.Settings;
+                bool isFileOnlyProfile = negotiatedProfile.TargetWidth == 320 &&
+                                         negotiatedProfile.TargetHeight == 180 &&
+                                         negotiatedProfile.Fps <= 2 &&
+                                         negotiatedProfile.BitrateKbps <= 64;
+                bool isFileTransferOnly = args.FileTransferOnly ||
+                                          NativeMethods.Osmium_IsTransportAuxOnly(transport) != 0 ||
+                                          isFileOnlyProfile;
+
+                if (isFileTransferOnly)
+                {
+                    // Tear down any speculative audio transport immediately (e.g. if signaling stripped fileTransferOnly)
+                    try { hostAudioCts?.Cancel(); } catch { }
+                    if (audioTransport != IntPtr.Zero)
+                    {
+                        IntPtr audioToDestroy = audioTransport;
+                        audioTransport = IntPtr.Zero;
+                        var audioRelayToDispose = hostAudioRelay;
+                        hostAudioRelay = null;
+                        var audioCtsToDispose = hostAudioCts;
+                        hostAudioCts = null;
+                        if (hostAudioTask != null && !hostAudioTask.IsCompleted)
+                        {
+                            _ = hostAudioTask.ContinueWith(_ =>
+                            {
+                                audioRelayToDispose?.Dispose();
+                                audioCtsToDispose?.Dispose();
+                                NativeMethods.Osmium_DestroyTransport(audioToDestroy);
+                            }, TaskScheduler.Default);
+                        }
+                        else
+                        {
+                            audioRelayToDispose?.Dispose();
+                            audioCtsToDispose?.Dispose();
+                            NativeMethods.Osmium_DestroyTransport(audioToDestroy);
+                        }
+                    }
+                    else
+                    {
+                        hostAudioRelay?.Dispose();
+                        hostAudioRelay = null;
+                        hostAudioCts?.Dispose();
+                        hostAudioCts = null;
+                    }
+
+                    if (!s.HostAllowFileTransfer)
+                    {
+                        await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId,
+                            "FILE_TRANSFER_DISABLED", "Host disabled file transfer");
+                        return;
+                    }
+
+                    // Replace any previous stale file-transfer channel from the same peer ONLY
+                    // (never touches _activeHostHandle remote-desktop control!).
+                    foreach (var existing in _fileHostSessions.Values.ToArray())
+                    {
+                        if (string.Equals(existing.PeerDeviceId, args.ClientDeviceId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            StopFileTransferHostSession(existing.SessionId, notifyPeer: false,
+                                reason: "Replaced by newer file transfer connection");
+                        }
+                    }
+
+                    bool ftSameAccount = args.SameAccountVerified ||
+                                         (_account.IsLoggedIn &&
+                                          !string.IsNullOrWhiteSpace(args.ControllerUserId) &&
+                                          string.Equals(args.ControllerUserId, _account.CurrentUserId,
+                                              StringComparison.OrdinalIgnoreCase));
+                    string ftRawDev = !string.IsNullOrWhiteSpace(args.ControllerDeviceName)
+                        ? args.ControllerDeviceName
+                        : args.ClientName;
+                    string ftPeerDisplay = ftSameAccount
+                        ? _account.ResolveAccountDeviceName(args.ClientDeviceId, ftRawDev)
+                        : (!string.IsNullOrWhiteSpace(args.ControllerUserName) ? args.ControllerUserName : args.ClientName);
+
+                    var fileSess = new FileTransferHostSession
+                    {
+                        SessionId = args.SessionId,
+                        PeerDeviceId = args.ClientDeviceId,
+                        PeerName = ftPeerDisplay,
+                        Transport = transport,
+                        Relay = hostRelay,
+                        WebRtc = hostWebRtc
+                    };
+
+                    var fileAux = new AuxTransferChannel(
+                        isController: false,
+                        sendRaw: (data, len) =>
+                        {
+                            if (Volatile.Read(ref fileSess.Disposed) != 0) return false;
+                            fileSess.NativeHandleLock.EnterReadLock();
+                            try
+                            {
+                                IntPtr h = Volatile.Read(ref fileSess.Handle);
+                                if (h == IntPtr.Zero) return false;
+                                return NativeMethods.Osmium_HostSendAuxData(h, data, len) != 0;
+                            }
+                            finally
+                            {
+                                fileSess.NativeHandleLock.ExitReadLock();
+                            }
+                        },
+                        log: _log,
+                        reliableUnderlyingTransport: reliableUnderlying);
+
+                    fileAux.DirectDownloadDirectory = s.ResolveFileReceiveDirectory();
+                    fileAux.ConfigureTransferTuning(
+                        threadsOverride: s.FileTransferThreads,
+                        bufferSizeKb: s.FileTransferBufferSizeKb,
+                        windowScaleMode: s.FileTransferWindowScale,
+                        multiThreadMinMb: s.FileTransferMultiThreadMinMb);
+                    fileAux.GetHostAllowsFileTransfer = () => _settings.Settings.HostAllowFileTransfer;
+                    fileAux.EnableFileBrowserHost(
+                        allowFileTransfer: () => _settings.Settings.HostAllowFileTransfer,
+                        getMaxBytes: () => 0L);
+
+                    // Strict channel isolation: ONLY FileControl & FileSegment are permitted on the
+                    // standalone File-Transfer channel (zero clipboard mutation, zero USB/IP).
+                    fileAux.ValidateIncomingTransfer = (type, totalBytes) =>
+                    {
+                        if (!_settings.Settings.HostAllowFileTransfer) return AuxTransferRejectReason.Disabled;
+                        if (type == AuxTransferType.FileControl)
+                        {
+                            return totalBytes <= 8L * 1024 * 1024
+                                ? AuxTransferRejectReason.None
+                                : AuxTransferRejectReason.TooLarge;
+                        }
+                        if (type == AuxTransferType.FileSegment)
+                        {
+                            return AuxTransferRejectReason.None;
+                        }
+                        return AuxTransferRejectReason.Disabled;
+                    };
+
+                    fileSess.AuxChannel = fileAux;
+                    fileSess.EndedDelegate = (code, msg) =>
+                    {
+                        _log.Info($"Dedicated file-transfer host channel ended ({code}): {msg}");
+                        _ = Task.Run(() => StopFileTransferHostSession(fileSess.SessionId, notifyPeer: true, reason: msg));
+                    };
+                    fileSess.AuxDataDelegate = (dataPtr, length) =>
+                    {
+                        if (dataPtr == IntPtr.Zero || length <= 0 || Volatile.Read(ref fileSess.Disposed) != 0) return;
+                        byte[] copy = new byte[length];
+                        Marshal.Copy(dataPtr, copy, 0, length);
+                        fileAux.HandleIncomingPacket(copy);
+                    };
+
+                    var fileCallbacks = new OsmiumHostCallbacks
+                    {
+                        OnStatsUpdated = IntPtr.Zero,
+                        OnEnded = Marshal.GetFunctionPointerForDelegate(fileSess.EndedDelegate),
+                        OnLog = IntPtr.Zero,
+                        OnConfirmDriverAction = IntPtr.Zero,
+                        OnAuxData = Marshal.GetFunctionPointerForDelegate(fileSess.AuxDataDelegate)
+                    };
+
+                    if (NativeMethods.Osmium_StartHostAuxOnly(transport, in fileCallbacks, out IntPtr fileHandle) == 0)
+                    {
+                        fileAux.Dispose();
+                        fileSess.NativeHandleLock.Dispose();
+                        return;
+                    }
+
+                    Volatile.Write(ref fileSess.Handle, fileHandle);
+                    _fileHostSessions[args.SessionId] = fileSess;
+                    startedHost = true;
+                    transport = IntPtr.Zero;
+                    hostRelay = null;
+                    hostWebRtc = null;
+
+                    _log.Info($"Dedicated file-transfer host channel started (session={args.SessionId}, peer={ftPeerDisplay}, route={transportRoute}; zero VDD/capture/audio/UI lock)");
+                    FileTransferHostChanged?.Invoke();
+                    await _signaling.SendSessionConfirmAsync(args.SessionId);
+                    return;
+                }
+
                 bool viewOnly = args.ViewOnlyRequested;
                 _hostViewOnlySession = viewOnly;
                 _hostRemoteSharedClipboardEnabled = true;
@@ -1239,11 +1507,6 @@ public sealed partial class P2PCoordinator : IDisposable
                         ? _account.CurrentUsername
                         : localDeviceName);
 
-                bool isFileOnlyProfile = negotiatedProfile.TargetWidth == 320 &&
-                                         negotiatedProfile.TargetHeight == 180 &&
-                                         negotiatedProfile.Fps <= 2 &&
-                                         negotiatedProfile.BitrateKbps <= 64;
-
                 if (s.HostAllowPrivacyScreen && hostCfg.AllowInputControl != 0)
                 {
                     int privacyMode = Math.Clamp(s.HostPrivacyMode, 0, 2);
@@ -1258,7 +1521,7 @@ public sealed partial class P2PCoordinator : IDisposable
                         : null;
                     string logoCandidate = Path.Combine(AppContext.BaseDirectory, "Assets", "osmium_logo.png");
                     string? logoPath = File.Exists(logoCandidate) ? logoCandidate : null;
-                    int autoShow = (!isFileOnlyProfile && s.HostAutoEnablePrivacyOnConnect) ? 1 : 0;
+                    int autoShow = s.HostAutoEnablePrivacyOnConnect ? 1 : 0;
                     try
                     {
                         NativeMethods.Osmium_HostConfigurePrivacyScreen(
@@ -1294,7 +1557,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     HostDisplayName = localHostDisplay,
                     ActiveEndpoint = epSb.ToString(),
                     TransportRoute = transportRoute,
-                    IsFileTransferOnly = isFileOnlyProfile
+                    IsFileTransferOnly = false
                 };
 
                 startedHost = true;
@@ -1577,6 +1840,12 @@ public sealed partial class P2PCoordinator : IDisposable
     {
         if (string.IsNullOrWhiteSpace(args.SessionId)) return;
 
+        if (_fileHostSessions.ContainsKey(args.SessionId))
+        {
+            _log.Info($"Dedicated file-transfer host channel mutually confirmed: {args.SessionId}");
+            FileTransferHostChanged?.Invoke();
+        }
+
         HostSessionActiveInfo? confirmedHostInfo = null;
         bool shouldRefreshTempCode = false;
         AuxTransferChannel? auxCh = null;
@@ -1598,11 +1867,6 @@ public sealed partial class P2PCoordinator : IDisposable
                 HostSessionStartedAtUtc = DateTimeOffset.UtcNow;
                 ActiveHostSessionInfo = confirmedHostInfo;
                 auxCh = Volatile.Read(ref _hostAuxChannel);
-                if (confirmedHostInfo != null && auxCh != null &&
-                    auxCh.BandwidthProfile == FileTransferBandwidthProfile.StandaloneFullSpeed)
-                {
-                    confirmedHostInfo.IsFileTransferOnly = true;
-                }
             }
         }
 
@@ -1665,6 +1929,12 @@ public sealed partial class P2PCoordinator : IDisposable
         // independent sockets with explicit in-band Disconnect packets and native keepalive
         // watchdogs. Never tear down a live media session solely because the signaling socket blipped.
         bool peerSignalingOffline = string.Equals(reason, SignalingClient.PeerOfflineReason, StringComparison.Ordinal);
+
+        if (!peerSignalingOffline && !string.IsNullOrEmpty(sessionId) && _fileHostSessions.ContainsKey(sessionId))
+        {
+            _log.Info($"Peer signaled session_end for dedicated file channel ({sessionId}): {reason}");
+            _ = Task.Run(() => StopFileTransferHostSession(sessionId, notifyPeer: false, reason: reason));
+        }
 
         bool matchesHost;
         lock (_hostLock)
@@ -2357,5 +2627,6 @@ public sealed partial class P2PCoordinator : IDisposable
         _signaling.SessionEstablishedReceived -= OnSignalingSessionEstablished;
         _signaling.ConnectCooldownUpdated -= OnSignalingConnectCooldownUpdated;
         StopHostSession();
+        StopAllFileTransferHostSessions();
     }
 }

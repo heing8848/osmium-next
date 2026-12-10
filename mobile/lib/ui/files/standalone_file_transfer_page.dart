@@ -13,6 +13,7 @@ import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
+import '../../core/utils/platform_info.dart';
 import '../../services/session/aux_channel.dart';
 import '../../services/session/remote_session_controller.dart';
 import '../../state/app_controller.dart';
@@ -53,8 +54,9 @@ class _StandaloneFileTransferPageState
   String? _remoteError;
   bool _initialRemoteLoaded = false;
 
-  // Local phone browser state
-  String _localPath = '/storage/emulated/0/Download';
+  // Local device browser state
+  String _localPath = PlatformInfo.isAndroid ? '/storage/emulated/0/Download' : '';
+  String _localMinRoot = PlatformInfo.isAndroid ? '/storage/emulated/0' : '';
   List<FileSystemEntity> _localEntries = const [];
   final Set<String> _selectedLocalPaths = <String>{};
   String? _focusedLocalPath;
@@ -64,6 +66,7 @@ class _StandaloneFileTransferPageState
   // Remote file double-tap auto-open tracking (groupId -> expected local path)
   final Map<String, String> _pendingAutoOpenGroups = <String, String>{};
   final Set<String> _openedAutoGroups = <String>{};
+  final Set<String> _refreshedCompletedGroups = <String>{};
 
   // New folder dialog state
   bool _mkdirDialogVisible = false;
@@ -83,14 +86,61 @@ class _StandaloneFileTransferPageState
     unawaited(_initLocalDirectory());
   }
 
+  Future<String> _resolveDefaultLocalDir() async {
+    if (PlatformInfo.isIOS) {
+      var dl = PlatformInfo.defaultDownloadDir;
+      var docs = PlatformInfo.documentsDir;
+      if (docs.isEmpty || dl.isEmpty) {
+        try {
+          final appDoc = await getApplicationDocumentsDirectory();
+          docs = appDoc.path;
+          dl = '${appDoc.path}/OsmiumReceived';
+        } catch (_) {}
+      }
+      if (docs.isNotEmpty) _localMinRoot = docs;
+      if (dl.isNotEmpty) {
+        try {
+          final dir = Directory(dl);
+          if (!dir.existsSync()) dir.createSync(recursive: true);
+        } catch (_) {}
+        return dl;
+      }
+      return docs;
+    }
+    if (PlatformInfo.isMacOS) {
+      final home = PlatformInfo.homeDir;
+      if (home.isNotEmpty) _localMinRoot = home;
+      final dl = PlatformInfo.defaultDownloadDir;
+      if (dl.isNotEmpty) {
+        try {
+          final dir = Directory(dl);
+          if (!dir.existsSync()) dir.createSync(recursive: true);
+        } catch (_) {}
+        return dl;
+      }
+      try {
+        final d = await getDownloadsDirectory();
+        if (d != null) return d.path;
+      } catch (_) {}
+      return home;
+    }
+    _localMinRoot = '/storage/emulated/0';
+    return '/storage/emulated/0/Download';
+  }
+
   Future<void> _initLocalDirectory() async {
+    final defaultDir = await _resolveDefaultLocalDir();
     final repo = ref.read(settingsRepositoryProvider);
     final saved = (await repo.loadLastLocalTransferPath()).trim();
     if (!mounted) return;
-    if (saved.isNotEmpty && Directory(saved).existsSync()) {
+    final savedValid = saved.isNotEmpty &&
+        Directory(saved).existsSync() &&
+        (!PlatformInfo.isIOS ||
+            (_localMinRoot.isNotEmpty && saved.startsWith(_localMinRoot)));
+    if (savedValid) {
       await _loadLocalDirectory(saved, persistPath: false);
-    } else {
-      await _loadLocalDirectory(_localPath, persistPath: false);
+    } else if (defaultDir.isNotEmpty) {
+      await _loadLocalDirectory(defaultDir, persistPath: false);
     }
   }
 
@@ -221,8 +271,18 @@ class _StandaloneFileTransferPageState
   }
 
   void _checkPendingAutoOpen(List<DirectTransferSnapshot> items) {
-    if (_pendingAutoOpenGroups.isEmpty) return;
     for (final snap in items) {
+      if (snap.status == DirectTransferStatus.completed &&
+          !snap.isOutgoing &&
+          _refreshedCompletedGroups.add(snap.groupId)) {
+        _tabletTransfersExpanded = true;
+        if (mounted &&
+            _localPath.isNotEmpty &&
+            snap.savedPath != null &&
+            snap.savedPath!.startsWith(_localPath)) {
+          unawaited(_loadLocalDirectory(_localPath, persistPath: false));
+        }
+      }
       if (!_pendingAutoOpenGroups.containsKey(snap.groupId)) continue;
       if (snap.status == DirectTransferStatus.completed) {
         final fallback = _pendingAutoOpenGroups.remove(snap.groupId);
@@ -247,7 +307,36 @@ class _StandaloneFileTransferPageState
   Future<void> _openLocalFile(String path) async {
     final ok = await ref.read(platformBridgeProvider).openLocalFile(path);
     if (!ok && mounted) {
-      _showBannerToast('无法打开文件，请确认已安装对应的查看应用');
+      _showBannerToast(
+        PlatformInfo.isIOS
+            ? '无法直接预览该文件，可点「分享」用其他 App 打开或存到「文件」'
+            : '无法打开文件，请确认已安装对应的查看应用',
+      );
+    }
+  }
+
+  Future<void> _shareLocalFile(String path) async {
+    final ok = await ref.read(platformBridgeProvider).shareLocalFile(path);
+    if (!ok && mounted) {
+      _showBannerToast('无法调起系统分享面板');
+    }
+  }
+
+  Future<void> _revealInFiles(String path) async {
+    final ok = await ref.read(platformBridgeProvider).revealInFiles(path);
+    if (!ok && mounted) {
+      _showBannerToast(
+        PlatformInfo.isIOS
+            ? '请在系统「文件」App → ${PlatformInfo.isIPad ? "我的 iPad" : "我的 iPhone"} → Osmium Next 中查看'
+            : '无法打开系统文件管理器',
+      );
+    }
+  }
+
+  Future<void> _saveMediaToPhotos(String path) async {
+    final ok = await ref.read(platformBridgeProvider).saveToPhotos(path);
+    if (mounted) {
+      _showBannerToast(ok ? '已保存到系统相册' : '保存相册失败，请检查相册写入权限');
     }
   }
 
@@ -650,8 +739,10 @@ class _StandaloneFileTransferPageState
                                         children: [
                                           _dualPaneHeader(
                                             colors: colors,
-                                            icon: Icons.tablet_mac_rounded,
-                                            title: '本机存储',
+                                            icon: PlatformInfo.isMacOS
+                                                ? Icons.laptop_mac_rounded
+                                                : Icons.tablet_mac_rounded,
+                                            title: '${layout.deviceNoun}存储',
                                           ),
                                           Expanded(
                                             child: _buildLocalBrowserTab(
@@ -1031,6 +1122,12 @@ class _StandaloneFileTransferPageState
       );
     }
 
+    final deviceNoun = DeviceLayoutResolver.of(context).deviceNoun;
+    final deviceIcon = PlatformInfo.isMacOS
+        ? Icons.laptop_mac_rounded
+        : (PlatformInfo.isIPad || DeviceLayoutResolver.of(context).isTablet)
+        ? Icons.tablet_mac_rounded
+        : Icons.smartphone_rounded;
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
       child: Container(
@@ -1042,7 +1139,7 @@ class _StandaloneFileTransferPageState
         child: Row(
           children: [
             tabBtn(0, Icons.computer_rounded, '远程电脑'),
-            tabBtn(1, Icons.smartphone_rounded, '手机文件'),
+            tabBtn(1, deviceIcon, '$deviceNoun文件'),
             tabBtn(
               2,
               Icons.swap_vert_rounded,
@@ -1394,7 +1491,7 @@ class _StandaloneFileTransferPageState
                 ),
                 const SizedBox(width: 8),
                 MiuixTextButton(
-                  '下载到手机',
+                  '下载到${DeviceLayoutResolver.of(context).deviceNoun}',
                   onPressed: _downloadSelectedRemote,
                   colors: MiuixButtonDefaults.buttonColorsPrimary(context),
                 ),
@@ -1406,14 +1503,37 @@ class _StandaloneFileTransferPageState
   }
 
   Widget _buildLocalBrowserTab(MiuixColors colors, bool isDark) {
+    final layout = DeviceLayoutResolver.of(context);
+    final deviceNoun = layout.deviceNoun;
     final quickDirs = <(String, String)>[
-      ('下载', '/storage/emulated/0/Download'),
-      ('Osmium', '/storage/emulated/0/Download/Osmium'),
-      ('文档', '/storage/emulated/0/Documents'),
-      ('相册', '/storage/emulated/0/DCIM'),
-      ('图片', '/storage/emulated/0/Pictures'),
+      if (PlatformInfo.isIOS) ...[
+        if (PlatformInfo.defaultDownloadDir.isNotEmpty)
+          ('Osmium 接收', PlatformInfo.defaultDownloadDir),
+        if (PlatformInfo.documentsDir.isNotEmpty)
+          ('应用文档', PlatformInfo.documentsDir),
+      ] else if (PlatformInfo.isMacOS) ...[
+        if (PlatformInfo.homeDir.isNotEmpty)
+          ('下载', '${PlatformInfo.homeDir}/Downloads'),
+        if (PlatformInfo.defaultDownloadDir.isNotEmpty)
+          ('Osmium', PlatformInfo.defaultDownloadDir),
+        if (PlatformInfo.homeDir.isNotEmpty)
+          ('桌面', '${PlatformInfo.homeDir}/Desktop'),
+        if (PlatformInfo.homeDir.isNotEmpty)
+          ('文稿', '${PlatformInfo.homeDir}/Documents'),
+      ] else ...[
+        ('下载', '/storage/emulated/0/Download'),
+        ('Osmium', '/storage/emulated/0/Download/Osmium'),
+        ('文档', '/storage/emulated/0/Documents'),
+        ('相册', '/storage/emulated/0/DCIM'),
+        ('图片', '/storage/emulated/0/Pictures'),
+      ],
     ];
     final selectedCount = _selectedLocalPaths.length;
+    final canGoParent = _localPath.isNotEmpty &&
+        _localPath.contains('/') &&
+        (_localMinRoot.isEmpty ||
+            (_localPath != _localMinRoot &&
+                _localPath.startsWith('$_localMinRoot/')));
 
     return Column(
       children: [
@@ -1424,7 +1544,7 @@ class _StandaloneFileTransferPageState
             children: [
               _SmallPillBtn(
                 icon: Icons.upload_file_rounded,
-                label: '系统选文件',
+                label: PlatformInfo.isIOS ? '从「文件」选文件' : '系统选文件',
                 accent: true,
                 colors: colors,
                 onTap: () => _pickAndUploadFiles(folder: false),
@@ -1432,11 +1552,24 @@ class _StandaloneFileTransferPageState
               const SizedBox(width: 6),
               _SmallPillBtn(
                 icon: Icons.create_new_folder_rounded,
-                label: '系统选文件夹',
+                label: PlatformInfo.isIOS ? '从「文件」选文件夹' : '系统选文件夹',
                 accent: true,
                 colors: colors,
                 onTap: () => _pickAndUploadFiles(folder: true),
               ),
+              if (PlatformInfo.isApple) ...[
+                const SizedBox(width: 6),
+                _SmallPillBtn(
+                  icon: Icons.folder_special_rounded,
+                  label: PlatformInfo.isIOS ? '打开「文件」App' : '在访达中显示',
+                  colors: colors,
+                  onTap: () => _revealInFiles(
+                    _localPath.isNotEmpty
+                        ? _localPath
+                        : PlatformInfo.defaultDownloadDir,
+                  ),
+                ),
+              ],
               const SizedBox(width: 8),
               for (final q in quickDirs) ...[
                 _SmallPillBtn(
@@ -1456,7 +1589,7 @@ class _StandaloneFileTransferPageState
             children: [
               Expanded(
                 child: Text(
-                  '手机：$_localPath → 电脑：${_remotePath.isEmpty ? "默认下载目录" : _remotePath}',
+                  '$deviceNoun：${PlatformInfo.formatDisplayPath(_localPath)} → 电脑：${_remotePath.isEmpty ? "默认下载目录" : _remotePath}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: OsmiumTheme.monoStyle(
@@ -1465,8 +1598,7 @@ class _StandaloneFileTransferPageState
                   ),
                 ),
               ),
-              if (_localPath != '/storage/emulated/0' &&
-                  _localPath.contains('/')) ...[
+              if (canGoParent) ...[
                 const SizedBox(width: 6),
                 GestureDetector(
                   onTap: () => _loadLocalDirectory(Directory(_localPath).parent.path),
@@ -1751,22 +1883,37 @@ class _StandaloneFileTransferPageState
             ],
           ),
         ),
-        if ((ctrl?.downloadDirectoryPath ?? '').isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                '手机接收目录：${ctrl!.downloadDirectoryPath}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: OsmiumTheme.monoStyle(
-                  fontSize: 11,
-                  color: colors.onSurfaceVariantSummary,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${DeviceLayoutResolver.of(context).deviceNoun}接收位置：${PlatformInfo.friendlyReceiveDirLabel(ctrl?.downloadDirectoryPath ?? '')}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: OsmiumTheme.monoStyle(
+                    fontSize: 11,
+                    color: colors.onSurfaceVariantSummary,
+                  ),
                 ),
               ),
-            ),
+              if (PlatformInfo.isApple) ...[
+                const SizedBox(width: 8),
+                _SmallPillBtn(
+                  icon: Icons.folder_open_rounded,
+                  label: PlatformInfo.isIOS ? '在「文件」中查看' : '在访达中显示',
+                  colors: colors,
+                  onTap: () => _revealInFiles(
+                    (ctrl?.downloadDirectoryPath ?? '').isNotEmpty
+                        ? ctrl!.downloadDirectoryPath
+                        : PlatformInfo.defaultDownloadDir,
+                  ),
+                ),
+              ],
+            ],
           ),
+        ),
         Expanded(
           child: reversed.isEmpty
               ? Center(
@@ -1792,7 +1939,7 @@ class _StandaloneFileTransferPageState
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '在「远程电脑」勾选即可高速下载，或在「手机文件」发送任意大小文件与文件夹',
+                        '在「远程电脑」勾选即可高速下载，或在「${DeviceLayoutResolver.of(context).deviceNoun}文件」发送任意大小文件与文件夹',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontFamily: OsmiumTheme.fontFamily,
@@ -1936,8 +2083,10 @@ class _StandaloneFileTransferPageState
                                 if (canOpenLocal) ...[
                                   const SizedBox(width: 6),
                                   _SmallPillBtn(
-                                    icon: Icons.open_in_new_rounded,
-                                    label: '打开',
+                                    icon: PlatformInfo.isIOS
+                                        ? Icons.visibility_rounded
+                                        : Icons.open_in_new_rounded,
+                                    label: PlatformInfo.isIOS ? '预览' : '打开',
                                     colors: colors,
                                     accent: true,
                                     onTap: () {
@@ -1945,6 +2094,36 @@ class _StandaloneFileTransferPageState
                                       unawaited(_openLocalFile(item.savedPath!));
                                     },
                                   ),
+                                  const SizedBox(width: 6),
+                                  _SmallPillBtn(
+                                    icon: PlatformInfo.isApple
+                                        ? Icons.ios_share_rounded
+                                        : Icons.share_rounded,
+                                    label: PlatformInfo.isMacOS ? '访达' : '分享',
+                                    colors: colors,
+                                    onTap: () {
+                                      OsmiumHaptics.selection();
+                                      unawaited(_shareLocalFile(item.savedPath!));
+                                    },
+                                  ),
+                                  if (PlatformInfo.isIOS &&
+                                      !item.isFolder &&
+                                      PlatformInfo.isMediaFilePath(
+                                        item.savedPath!,
+                                      )) ...[
+                                    const SizedBox(width: 6),
+                                    _SmallPillBtn(
+                                      icon: Icons.photo_library_outlined,
+                                      label: '存相册',
+                                      colors: colors,
+                                      onTap: () {
+                                        OsmiumHaptics.selection();
+                                        unawaited(
+                                          _saveMediaToPhotos(item.savedPath!),
+                                        );
+                                      },
+                                    ),
+                                  ],
                                 ],
                                 if (isRunning || isPaused) ...[
                                   _SmallIconCircle(
@@ -1978,8 +2157,8 @@ class _StandaloneFileTransferPageState
                             if (canOpenLocal) ...[
                               const SizedBox(height: 4),
                               Text(
-                                '已保存至 ${item.savedPath!}',
-                                maxLines: 1,
+                                '已保存至 ${PlatformInfo.formatDisplayPath(item.savedPath!)}',
+                                maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontFamily: OsmiumTheme.fontFamily,

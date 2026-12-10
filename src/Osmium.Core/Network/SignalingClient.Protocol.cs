@@ -579,6 +579,12 @@ public sealed partial class SignalingClient : IDisposable
                                             vor.ValueKind == JsonValueKind.True,
                         WebRtcRequested = root.TryGetProperty("webrtcRequested", out var wr) &&
                                           wr.ValueKind == JsonValueKind.True,
+                        FileTransferOnly =
+                            (root.TryGetProperty("fileTransferOnly", out var fto) &&
+                             fto.ValueKind == JsonValueKind.True) ||
+                            (root.TryGetProperty("sessionType", out var st) &&
+                             st.ValueKind == JsonValueKind.String &&
+                             string.Equals(st.GetString(), "file_transfer", StringComparison.OrdinalIgnoreCase)),
                         CandidatesJson = root.TryGetProperty("candidates", out var cands) ? cands.GetRawText() : "[]",
                         ObservedClientIp = root.TryGetProperty("observedClientIp", out var oip)
                             ? oip.GetString() ?? string.Empty

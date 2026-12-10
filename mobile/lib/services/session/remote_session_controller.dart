@@ -590,12 +590,14 @@ class RemoteSessionController extends ChangeNotifier {
     bool aborted() => _isStale(epoch);
 
     if (!engine.isAvailable) {
-      _fail('原生引擎库加载失败，仅支持Android设备运行');
+      _fail('原生引擎库加载失败，请重启应用或重新安装当前平台版本');
       return;
     }
 
     unawaited(WakelockPlus.enable().catchError((_) {}));
-    unawaited(platformBridge.setImmersiveMode(true));
+    if (!req.fileTransferOnly) {
+      unawaited(platformBridge.setImmersiveMode(true));
+    }
 
     var curLtoken = ltoken;
     var curCaptchaRetried = captchaRetried;
@@ -895,7 +897,8 @@ class RemoteSessionController extends ChangeNotifier {
         }
         _pendingCaptcha = challenge;
         final codeUpper = result.code.trim().toUpperCase();
-        if (req.sameAccount &&
+        if (!req.fileTransferOnly &&
+            req.sameAccount &&
             !req.controlledByOtherAccount &&
             (codeUpper == 'HOST_BUSY' ||
                 codeUpper == 'SESSION_BUSY' ||
@@ -945,14 +948,16 @@ class RemoteSessionController extends ChangeNotifier {
           preferTailscale,
         ),
       );
-      preAudioTransportFuture = _engineOpRunner<(int, String)?>(
-        _createTransportOp(
-          engineFactory,
-          preStunHost,
-          preStunPort,
-          preferTailscale,
-        ),
-      );
+      if (!req.fileTransferOnly) {
+        preAudioTransportFuture = _engineOpRunner<(int, String)?>(
+          _createTransportOp(
+            engineFactory,
+            preStunHost,
+            preStunPort,
+            preferTailscale,
+          ),
+        );
+      }
 
       final clientEncrypt =
           signaling.encryptionRequired || _settings.enableEncryption;
@@ -967,6 +972,7 @@ class RemoteSessionController extends ChangeNotifier {
         sameAccountConnect: req.sameAccount,
         viewOnly: req.viewOnly,
         relayOnly: effectiveRelayOnly,
+        fileTransferOnly: req.fileTransferOnly,
       );
       if (!reqSent) {
         return const _ConnectRoundOutcome.retry('信令连接已断开');
@@ -1078,9 +1084,11 @@ class RemoteSessionController extends ChangeNotifier {
       );
 
       var localAudioCandidatesJson = '[]';
-      final audioTransportRes = await preAudioTransportFuture;
+      final audioTransportRes = preAudioTransportFuture != null
+          ? await preAudioTransportFuture
+          : null;
       preAudioTransportFuture = null;
-      if (audioTransportRes != null) {
+      if (!req.fileTransferOnly && audioTransportRes != null) {
         final audioPtr = Pointer<Void>.fromAddress(audioTransportRes.$1);
         if (aborted()) {
           engine.destroyTransport(audioPtr);
@@ -1098,7 +1106,10 @@ class RemoteSessionController extends ChangeNotifier {
         targetDeviceId: req.targetDeviceId,
         authTagBase64: material.authTagBase64,
         candidatesJson: effectiveRelayOnly ? '[]' : localCandidatesJson,
-        audioCandidatesJson: effectiveRelayOnly ? '[]' : localAudioCandidatesJson,
+        audioCandidatesJson: (effectiveRelayOnly || req.fileTransferOnly)
+            ? '[]'
+            : localAudioCandidatesJson,
+        includeAudioCap: !req.fileTransferOnly,
       );
       if (!authSent) {
         return const _ConnectRoundOutcome.retry('信令连接已断开');
@@ -1109,8 +1120,12 @@ class RemoteSessionController extends ChangeNotifier {
           signaling.sendBridgeCandidates(
             sessionId: sid,
             candidatesJson: effectiveRelayOnly ? '[]' : localCandidatesJson,
-            audioCandidatesJson:
-                effectiveRelayOnly ? '[]' : localAudioCandidatesJson,
+            audioCandidatesJson: (effectiveRelayOnly || req.fileTransferOnly)
+                ? '[]'
+                : localAudioCandidatesJson,
+            transportCaps: req.fileTransferOnly
+                ? SignalingClient.localAuxOnlyTransportCaps
+                : SignalingClient.localTransportCaps,
           );
         }
       });
@@ -1189,7 +1204,12 @@ class RemoteSessionController extends ChangeNotifier {
         signaling.sendBridgeCandidates(
           sessionId: sid,
           candidatesJson: localCandidatesJson,
-          audioCandidatesJson: localAudioCandidatesJson,
+          audioCandidatesJson: req.fileTransferOnly
+              ? '[]'
+              : localAudioCandidatesJson,
+          transportCaps: req.fileTransferOnly
+              ? SignalingClient.localAuxOnlyTransportCaps
+              : SignalingClient.localTransportCaps,
         );
         final hasTailscaleCand =
             _hasTailscaleCandidateJson(localCandidatesJson) ||
@@ -2135,35 +2155,38 @@ class RemoteSessionController extends ChangeNotifier {
       windowScaleMode: _settings.fileTransferWindowScale,
       multiThreadMinMb: _settings.fileTransferMultiThreadMinMb,
     );
+    final isFileOnly = _request?.fileTransferOnly == true;
     _auxChannel!.sendFeatureConfig(
-      sharedClipboard: _settings.sharedClipboardEnabled,
-      fileTransfer: _settings.fileTransferEnabled,
-      maxFileMb: _settings.fileTransferMaxSizeMb,
+      sharedClipboard: isFileOnly ? false : _settings.sharedClipboardEnabled,
+      fileTransfer: isFileOnly ? true : _settings.fileTransferEnabled,
+      maxFileMb: isFileOnly ? 0 : _settings.fileTransferMaxSizeMb,
     );
 
-    _auxClipSub = _auxChannel!.clipboardTextStream.listen((text) async {
-      if (_settings.sharedClipboardEnabled && text.isNotEmpty) {
-        _lastSyncedTextSig = text;
-        await platformBridge.markSelfClipboardWrite();
-        await Clipboard.setData(ClipboardData(text: text));
-        if (!_disposed) {
-          _emitToast('已同步远端剪贴板');
+    if (!isFileOnly) {
+      _auxClipSub = _auxChannel!.clipboardTextStream.listen((text) async {
+        if (_settings.sharedClipboardEnabled && text.isNotEmpty) {
+          _lastSyncedTextSig = text;
+          await platformBridge.markSelfClipboardWrite();
+          await Clipboard.setData(ClipboardData(text: text));
+          if (!_disposed) {
+            _emitToast('已同步远端剪贴板');
+          }
         }
-      }
-    });
+      });
 
-    _auxClipImgSub = _auxChannel!.clipboardImageStream.listen((imgBytes) async {
-      if (_settings.sharedClipboardEnabled && imgBytes.isNotEmpty) {
-        _lastSyncedImageSig = _computeBytesSignature(imgBytes);
-        final ok = await platformBridge.writeClipboardImage(imgBytes);
-        if (ok && !_disposed) {
-          _emitToast('已同步远端图片到手机剪贴板');
+      _auxClipImgSub = _auxChannel!.clipboardImageStream.listen((imgBytes) async {
+        if (_settings.sharedClipboardEnabled && imgBytes.isNotEmpty) {
+          _lastSyncedImageSig = _computeBytesSignature(imgBytes);
+          final ok = await platformBridge.writeClipboardImage(imgBytes);
+          if (ok && !_disposed) {
+            _emitToast('已同步远端图片到${PlatformInfo.deviceShortNoun}剪贴板');
+          }
         }
-      }
-    });
+      });
+    }
 
     _clipboardEventsSub?.cancel();
-    if (_request?.fileTransferOnly != true) {
+    if (!isFileOnly) {
       _clipboardEventsSub = platformBridge.clipboardEvents.listen((_) {
         if (_settings.sharedClipboardEnabled) {
           unawaited(syncLocalClipboardIfChanged());
@@ -2202,6 +2225,7 @@ class RemoteSessionController extends ChangeNotifier {
     });
 
     _auxHostContextSub = _auxChannel!.hostContextStream.listen((map) {
+      if (_request?.fileTransferOnly == true) return;
       final next = HostAppContext.fromJson(map);
       if (next != _appContext) {
         _appContext = next;
@@ -2210,7 +2234,9 @@ class RemoteSessionController extends ChangeNotifier {
     });
 
     _nativeInputSub?.cancel();
-    _nativeInputSub = platformBridge.events.listen(_handleNativeInput);
+    if (!isFileOnly) {
+      _nativeInputSub = platformBridge.events.listen(_handleNativeInput);
+    }
 
     _sessionEndSub?.cancel();
     _sessionEndSub = signaling.sessionEndedStream.listen((evt) {
@@ -2255,14 +2281,19 @@ class RemoteSessionController extends ChangeNotifier {
                 stage: MobileConnectionStage.connected,
               );
               _confirmSessionAfterFirstFrame();
-              _requestTextFocus();
-              _syncHostTabletKeyboard();
-              _syncHostMouseMode();
-              _maybeAutoEnableVirtualDisplay();
+              if (_request?.fileTransferOnly != true) {
+                _requestTextFocus();
+                _syncHostTabletKeyboard();
+                _syncHostMouseMode();
+                _maybeAutoEnableVirtualDisplay();
+              }
               notifyListeners();
             }
             break;
           case 2: // HostStatusJson
+            if (_request?.fileTransferOnly == true) {
+              break;
+            }
             try {
               final map =
                   jsonDecode(utf8.decode(ev.payload)) as Map<String, dynamic>;
@@ -2641,7 +2672,8 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   void _maybeAutoEnableVirtualDisplay() {
-    if (_virtualDisplayAutoApplied ||
+    if (_request?.fileTransferOnly == true ||
+        _virtualDisplayAutoApplied ||
         _viewOnly ||
         !_settings.enableVirtualDisplay) {
       return;
@@ -2934,9 +2966,13 @@ class RemoteSessionController extends ChangeNotifier {
   void applySettings(OsmiumSettings next, {bool updateVideo = false}) {
     final prev = _settings;
     _settings = next;
-    _syncHostTabletKeyboard();
-    _syncHostMouseMode();
+    final isFileOnly = _request?.fileTransferOnly == true;
+    if (!isFileOnly) {
+      _syncHostTabletKeyboard();
+      _syncHostMouseMode();
+    }
     if (_auxChannel != null &&
+        !isFileOnly &&
         (prev.sharedClipboardEnabled != next.sharedClipboardEnabled ||
             prev.fileTransferEnabled != next.fileTransferEnabled ||
             prev.fileTransferMaxSizeMb != next.fileTransferMaxSizeMb)) {
@@ -2945,9 +2981,7 @@ class RemoteSessionController extends ChangeNotifier {
         fileTransfer: next.fileTransferEnabled,
         maxFileMb: next.fileTransferMaxSizeMb,
       );
-      if (!prev.sharedClipboardEnabled &&
-          next.sharedClipboardEnabled &&
-          _request?.fileTransferOnly != true) {
+      if (!prev.sharedClipboardEnabled && next.sharedClipboardEnabled) {
         unawaited(syncLocalClipboardIfChanged());
       }
     }
@@ -2968,11 +3002,11 @@ class RemoteSessionController extends ChangeNotifier {
       final fullSpeed = switch (next.fileTransferBandwidthProfileMode) {
         1 => true,
         2 => false,
-        _ => _request?.fileTransferOnly == true,
+        _ => isFileOnly,
       };
       _auxChannel!.sendBandwidthProfile(standaloneFullSpeed: fullSpeed);
     }
-    if (updateVideo && _sessionHandle != null) {
+    if (!isFileOnly && updateVideo && _sessionHandle != null) {
       engine.updateVideoParams(
         _sessionHandle,
         width: next.desiredWidth,
@@ -3073,7 +3107,8 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   void onDeviceOrientationChanged(bool isPortrait) {
-    if (_phase != SessionPhase.streaming ||
+    if (_request?.fileTransferOnly == true ||
+        _phase != SessionPhase.streaming ||
         _viewOnly ||
         _sessionHandle == null) {
       return;
@@ -3194,7 +3229,11 @@ class RemoteSessionController extends ChangeNotifier {
     int? orientation,
     bool silentToast = false,
   }) {
-    if (_viewOnly || _sessionHandle == null) return;
+    if (_request?.fileTransferOnly == true ||
+        _viewOnly ||
+        _sessionHandle == null) {
+      return;
+    }
     final desired = _resolveDesiredVirtualDisplayParams(
       width: width,
       height: height,
@@ -3306,7 +3345,7 @@ class RemoteSessionController extends ChangeNotifier {
         virtualSpeaker: _virtualSpeaker,
         virtualMic: true,
       );
-      _emitToast('麦克风已开启（手机 → 电脑）');
+      _emitToast('麦克风已开启（${PlatformInfo.deviceShortNoun} → 电脑）');
     } else {
       _micEnabled = false;
       engine.setMicCaptureEnabled(_sessionHandle, false);

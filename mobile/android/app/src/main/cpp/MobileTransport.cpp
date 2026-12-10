@@ -2472,7 +2472,13 @@ namespace osmium::mobile
     {
         proto::AuthRequestPayload req{};
         req.hdr.type = static_cast<uint8_t>(proto::AppPacketType::AuthRequest);
-        req.hdr.flags = proto::kPeerCapVideoFec | proto::kPeerCapInputStateSync;
+        const bool isAuxOnlyProfile =
+            (desiredWidth == 320 && desiredHeight == 180 &&
+             desiredFps > 0 && desiredFps <= 2 &&
+             desiredBitrateKbps > 0 && desiredBitrateKbps <= 64);
+        req.hdr.flags = isAuxOnlyProfile
+            ? proto::kPeerCapAuxOnly
+            : (proto::kPeerCapVideoFec | proto::kPeerCapInputStateSync);
         if (authTag) std::memcpy(req.authTag, authTag, 32);
         req.desiredWidth = desiredWidth;
         req.desiredHeight = desiredHeight;

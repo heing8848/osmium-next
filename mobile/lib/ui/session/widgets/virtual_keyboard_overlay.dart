@@ -12,6 +12,7 @@ import '../../../core/models/osmium_settings.dart';
 import '../../../core/models/session_scenarios.dart';
 import '../../../core/theme/osmium_motion.dart';
 import '../../../core/theme/osmium_theme.dart';
+import '../../../core/utils/platform_info.dart';
 import '../../../services/session/remote_session_controller.dart';
 
 enum KeyboardOverlayMode { none, systemIme, pcFull }
@@ -576,7 +577,9 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
                         borderRadius: BorderRadius.circular(isLarge ? 16 : 13),
                       ),
                       child: Text(
-                        isCurrentDefault ? '默认:手机' : '设为默认',
+                        isCurrentDefault
+                            ? '默认:${widget.layout?.deviceNoun ?? PlatformInfo.deviceShortNoun}'
+                            : '设为默认',
                         style: TextStyle(
                           fontFamily: OsmiumTheme.fontFamily,
                           fontSize: isLarge ? 13 : 11,
@@ -796,7 +799,9 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
                           _KeyChip(
                             key: const ValueKey<String>('vkSetDefaultBtn'),
                             label: isCurrentDefault
-                                ? (isIme ? '默认:手机' : '默认:电脑')
+                                ? (isIme
+                                      ? '默认:${widget.layout?.deviceNoun ?? PlatformInfo.deviceShortNoun}'
+                                      : '默认:电脑')
                                 : '设为默认',
                             active: isCurrentDefault,
                             large: isLarge,
@@ -810,7 +815,10 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
                           ),
                         _KeyChip(
                           key: const ValueKey<String>('vkSwitchModeBtn'),
-                          label: isIme ? '电脑键盘' : '手机键盘',
+                          label: isIme
+                              ? '电脑键盘'
+                              : (widget.layout?.systemKeyboardShortLabel ??
+                                    PlatformInfo.systemKeyboardShortLabel),
                           accent: true,
                           large: isLarge,
                           margin: EdgeInsets.only(left: isLarge ? 8 : 6),

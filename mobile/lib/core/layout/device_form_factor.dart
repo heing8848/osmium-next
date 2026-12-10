@@ -4,6 +4,8 @@ import 'dart:ui' show DisplayFeature, DisplayFeatureState, DisplayFeatureType;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import '../utils/platform_info.dart';
+
 /// Primary mobile device form-factor class recognized by Osmium Next.
 enum DeviceFormFactor {
   phone,
@@ -323,6 +325,7 @@ class DeviceLayoutMetrics {
   final Rect? activeHingeRect;
   final List<Rect> avoidCreaseRects;
   final bool isAppleTablet;
+  final bool isMacDesktop;
   final bool isSimulatedOverride;
   final bool canToggleSplitDock;
 
@@ -336,6 +339,7 @@ class DeviceLayoutMetrics {
     required this.activeHingeRect,
     required this.avoidCreaseRects,
     required this.isAppleTablet,
+    this.isMacDesktop = false,
     required this.isSimulatedOverride,
     required this.canToggleSplitDock,
   });
@@ -408,7 +412,28 @@ class DeviceLayoutMetrics {
     return 4;
   }
 
+  /// User-facing localized short noun for this device form factor & OS
+  /// (e.g. "iPad", "iPhone", "Mac", "平板", "折叠屏", "手机").
+  String get deviceNoun {
+    if (isMacDesktop || PlatformInfo.isMacOS) return 'Mac';
+    if (isAppleTablet || PlatformInfo.isIPad) return 'iPad';
+    if (PlatformInfo.isIPhone) return 'iPhone';
+    if (isTablet) return '平板';
+    if (isFoldable) return '折叠屏';
+    return PlatformInfo.deviceShortNoun;
+  }
+
+  /// Short label for the OS soft keyboard on this device.
+  String get systemKeyboardShortLabel {
+    if (isMacDesktop || PlatformInfo.isMacOS) return '系统输入法';
+    if (isAppleTablet || PlatformInfo.isIPad) return 'iPad 键盘';
+    if (PlatformInfo.isIPhone) return 'iPhone 键盘';
+    if (isTablet) return '平板键盘';
+    return '手机键盘';
+  }
+
   String get badgeLabel {
+    if (isMacDesktop) return 'Mac 桌面模式';
     switch (posture) {
       case FoldPosture.tabletopHalfFolded:
         return isSimulatedOverride ? '双折悬停预览' : '双折悬停模式';
@@ -429,7 +454,7 @@ class DeviceLayoutMetrics {
           case DeviceFormFactor.foldableTri:
             return '三折叠屏模式';
           case DeviceFormFactor.phone:
-            return '手机直触模式';
+            return PlatformInfo.isIPhone ? 'iPhone 直触模式' : '手机直触模式';
         }
     }
   }
@@ -465,6 +490,7 @@ class DeviceLayoutMetrics {
         other.activeHingeRect == activeHingeRect &&
         listEquals(other.avoidCreaseRects, avoidCreaseRects) &&
         other.isAppleTablet == isAppleTablet &&
+        other.isMacDesktop == isMacDesktop &&
         other.isSimulatedOverride == isSimulatedOverride &&
         other.canToggleSplitDock == canToggleSplitDock;
   }
@@ -480,6 +506,7 @@ class DeviceLayoutMetrics {
         activeHingeRect,
         Object.hashAll(avoidCreaseRects),
         isAppleTablet,
+        isMacDesktop,
         isSimulatedOverride,
         canToggleSplitDock,
       );
@@ -514,8 +541,8 @@ class DeviceLayoutResolver {
       squareBottomDock: squareBottomDock,
       dockCollapsedByUser: dockCollapsedByUser,
       manualDockExpanded: manualDockExpanded,
-      isApplePlatform:
-          platform == TargetPlatform.iOS || platform == TargetPlatform.macOS,
+      isApplePlatform: platform == TargetPlatform.iOS,
+      isMacDesktop: platform == TargetPlatform.macOS,
     );
   }
 
@@ -528,6 +555,7 @@ class DeviceLayoutResolver {
     bool dockCollapsedByUser = false,
     bool manualDockExpanded = false,
     bool isApplePlatform = false,
+    bool isMacDesktop = false,
   }) {
     final w = math.max(1.0, size.width);
     final h = math.max(1.0, size.height);
@@ -593,7 +621,8 @@ class DeviceLayoutResolver {
         dockViewportRect: Rect.zero,
         activeHingeRect: null,
         avoidCreaseRects: creaseRects,
-        isAppleTablet: isApplePlatform,
+        isAppleTablet: isApplePlatform && !isMacDesktop,
+        isMacDesktop: isMacDesktop,
         isSimulatedOverride: true,
         canToggleSplitDock: true,
       );
@@ -865,7 +894,10 @@ class DeviceLayoutResolver {
     //   at 533dp shortestSide), scaled 10"–11" tablets, and iPad 50/50 Split View
     //   (~592x834) all have shortest >= 520dp && longest >= 740dp, whereas all
     //   smartphones stay <= 450dp shortestSide.
-    if (shortest >= 600 || (shortest >= 520 && longest >= 740)) {
+    if (shortest >= 600 ||
+        (shortest >= 520 && longest >= 740) ||
+        isMacDesktop ||
+        PlatformInfo.isIPad) {
       if (manualDockExpanded && !dockCollapsedByUser) {
         return _buildSyntheticRightOrBottomSplit(
           size: size,
@@ -873,7 +905,7 @@ class DeviceLayoutResolver {
           posture: FoldPosture.triFoldSplit2Plus1,
           primaryWidthFraction: 0.68,
           primaryHeightFraction: 0.60,
-          isAppleTablet: isApplePlatform,
+          isAppleTablet: (isApplePlatform || PlatformInfo.isIPad) && !isMacDesktop,
           isSimulatedOverride: false,
         );
       }
@@ -886,7 +918,8 @@ class DeviceLayoutResolver {
         dockViewportRect: Rect.zero,
         activeHingeRect: null,
         avoidCreaseRects: const [],
-        isAppleTablet: isApplePlatform,
+        isAppleTablet: (isApplePlatform || PlatformInfo.isIPad) && !isMacDesktop,
+        isMacDesktop: isMacDesktop,
         isSimulatedOverride: false,
         canToggleSplitDock: true,
       );

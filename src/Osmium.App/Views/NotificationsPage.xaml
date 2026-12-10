@@ -98,7 +98,7 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBox x:Name="QuickMsgBox"
-                             PlaceholderText="输入文字、链接、命令或验证码，按回车或点击发送秒传至手机/其他电脑…"
+                             PlaceholderText="输入文字、链接、命令或验证码，按回车或点击发送秒传至手机 / 平板 / iPad / 电脑…"
                              CornerRadius="6"
                              KeyDown="QuickMsgBox_KeyDown" />
                     <Button x:Name="SendQuickMsgBtn"
@@ -130,7 +130,7 @@
                            FontSize="15.5"
                            FontWeight="SemiBold"
                            HorizontalAlignment="Center" />
-                <TextBlock Text="手机端或另一台电脑开启 Osmium Next 并连接同一局域网 / Tailscale 后，通知与消息将自动汇总于此。"
+                <TextBlock Text="手机、平板 / iPad 或另一台电脑开启 Osmium Next 并连接同一局域网 / Tailscale 后，通知与消息将自动汇总于此。"
                            FontSize="12.5"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                            TextAlignment="Center"

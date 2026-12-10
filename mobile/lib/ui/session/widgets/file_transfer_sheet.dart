@@ -11,6 +11,7 @@ import '../../../core/layout/device_form_factor.dart';
 import '../../../core/models/device_identity.dart';
 import '../../../core/theme/osmium_motion.dart';
 import '../../../core/theme/osmium_theme.dart';
+import '../../../core/utils/platform_info.dart';
 import '../../../services/session/aux_channel.dart';
 import '../../../services/session/remote_session_controller.dart';
 import '../../../state/app_controller.dart';
@@ -103,7 +104,7 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
               ? snap.savedPath!
               : (fallback ?? '');
           if (path.isNotEmpty && File(path).existsSync()) {
-            unawaited(ref.read(platformBridgeProvider).openLocalFile(path));
+            unawaited(_openReceivedItem(path));
           }
         }
       } else if (snap.status == DirectTransferStatus.failed ||
@@ -155,7 +156,7 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
       if (expectedFile.existsSync() &&
           entry.sizeBytes >= 0 &&
           expectedFile.lengthSync() == entry.sizeBytes) {
-        await ref.read(platformBridgeProvider).openLocalFile(expectedFile.path);
+        await _openReceivedItem(expectedFile.path);
         return;
       }
       final res = await widget.controller.requestRemotePull(
@@ -558,18 +559,53 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
                         ),
                       ],
                     ),
-                    if (_sheetTab == 0 &&
-                        widget.controller.downloadDirectoryPath.isNotEmpty) ...[
+                    if (_sheetTab == 0) ...[
                       const SizedBox(height: 8),
-                      Text(
-                        '接收目录：${widget.controller.downloadDirectoryPath}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: OsmiumTheme.fontFamily,
-                          fontSize: 11,
-                          color: Colors.white.withValues(alpha: 0.55),
-                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '接收位置：${PlatformInfo.friendlyReceiveDirLabel(widget.controller.downloadDirectoryPath)}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: OsmiumTheme.fontFamily,
+                                fontSize: 11,
+                                color: Colors.white.withValues(alpha: 0.65),
+                              ),
+                            ),
+                          ),
+                          if (PlatformInfo.isApple) ...[
+                            const SizedBox(width: 6),
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => _revealInFiles(
+                                widget.controller.downloadDirectoryPath.isNotEmpty
+                                    ? widget.controller.downloadDirectoryPath
+                                    : PlatformInfo.defaultDownloadDir,
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: Text(
+                                  PlatformInfo.isIOS ? '在「文件」中查看' : '打开访达',
+                                  style: const TextStyle(
+                                    fontFamily: OsmiumTheme.fontFamily,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ],
                     const SizedBox(height: 10),
@@ -838,7 +874,8 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
           const SizedBox(height: 8),
           _ActionButton(
             icon: Icons.download_rounded,
-            label: '下载已选 ${_selectedRemote.length} 项到手机',
+            label:
+                '下载已选 ${_selectedRemote.length} 项到${DeviceLayoutResolver.of(context).deviceNoun}',
             primary: true,
             onTap: _downloadSelectedRemote,
           ),
@@ -851,10 +888,58 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
     OsmiumHaptics.selection();
     final ok = await widget.controller.platformBridge.openLocalFile(path);
     if (!ok && mounted) {
+      final noun = DeviceLayoutResolver.of(context).deviceNoun;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            PlatformInfo.isIOS
+                ? '无法直接预览该文件，可点「分享」用其他 App 打开或存到「文件」'
+                : '无法打开该文件，请确认$noun已安装对应的查看应用',
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _shareReceivedItem(String path) async {
+    OsmiumHaptics.selection();
+    final ok = await widget.controller.platformBridge.shareLocalFile(path);
+    if (!ok && mounted) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         const SnackBar(
-          content: Text('无法打开该文件，请确认手机已安装对应的查看应用'),
+          content: Text('无法调起系统分享面板'),
           duration: Duration(seconds: 2),
+        ),
+      );
+    }
+  }
+
+  Future<void> _revealInFiles(String path) async {
+    OsmiumHaptics.selection();
+    final ok = await widget.controller.platformBridge.revealInFiles(path);
+    if (!ok && mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            PlatformInfo.isIOS
+                ? '请在系统「文件」App → ${PlatformInfo.isIPad ? "我的 iPad" : "我的 iPhone"} → Osmium Next 中查看'
+                : '无法打开系统文件管理器',
+          ),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
+  Future<void> _saveReceivedToPhotos(String path) async {
+    OsmiumHaptics.selection();
+    final ok = await widget.controller.platformBridge.saveToPhotos(path);
+    if (mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(ok ? '已保存到系统相册' : '保存相册失败，请检查相册写入权限'),
+          duration: const Duration(seconds: 2),
         ),
       );
     }
@@ -982,18 +1067,20 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
                           width: 0.75,
                         ),
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            Icons.open_in_new_rounded,
+                            PlatformInfo.isIOS
+                                ? Icons.visibility_rounded
+                                : Icons.open_in_new_rounded,
                             size: 12,
                             color: Colors.white,
                           ),
-                          SizedBox(width: 4),
+                          const SizedBox(width: 4),
                           Text(
-                            '打开',
-                            style: TextStyle(
+                            PlatformInfo.isIOS ? '预览' : '打开',
+                            style: const TextStyle(
                               fontFamily: OsmiumTheme.fontFamily,
                               fontSize: 11,
                               fontWeight: FontWeight.w600,
@@ -1004,6 +1091,71 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
                       ),
                     ),
                   ),
+                  const SizedBox(width: 5),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _shareReceivedItem(item.savedPath!),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            PlatformInfo.isApple
+                                ? Icons.ios_share_rounded
+                                : Icons.share_rounded,
+                            size: 12,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            PlatformInfo.isMacOS ? '访达' : '分享',
+                            style: const TextStyle(
+                              fontFamily: OsmiumTheme.fontFamily,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (PlatformInfo.isIOS &&
+                      !item.isFolder &&
+                      PlatformInfo.isMediaFilePath(item.savedPath!)) ...[
+                    const SizedBox(width: 5),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _saveReceivedToPhotos(item.savedPath!),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                        child: const Text(
+                          '存相册',
+                          style: TextStyle(
+                            fontFamily: OsmiumTheme.fontFamily,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
                 if (isRunning || isPaused) ...[
                   const SizedBox(width: 6),
@@ -1032,6 +1184,19 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
                 ],
               ],
             ),
+            if (canOpenLocal) ...[
+              const SizedBox(height: 4),
+              Text(
+                '已保存至 ${PlatformInfo.formatDisplayPath(item.savedPath!)}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: OsmiumTheme.fontFamily,
+                  fontSize: 10.5,
+                  color: Colors.white.withValues(alpha: 0.58),
+                ),
+              ),
+            ],
             if (item.errorMessage != null && item.errorMessage!.isNotEmpty) ...[
               const SizedBox(height: 4),
               Text(

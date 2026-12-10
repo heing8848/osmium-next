@@ -714,6 +714,10 @@ public sealed partial class SignalingClient
                         bool enableEnc = !root.TryGetProperty("enableEncryption", out var encEl) || encEl.ValueKind != JsonValueKind.False;
                         bool sameAccReq = root.TryGetProperty("sameAccountConnect", out var saEl) && saEl.ValueKind == JsonValueKind.True;
                         bool viewOnly = root.TryGetProperty("viewOnly", out var voEl) && voEl.ValueKind == JsonValueKind.True;
+                        bool fileTransferOnly =
+                            (root.TryGetProperty("fileTransferOnly", out var ftoEl) && ftoEl.ValueKind == JsonValueKind.True) ||
+                            (root.TryGetProperty("sessionType", out var stEl) && stEl.ValueKind == JsonValueKind.String &&
+                             string.Equals(stEl.GetString(), "file_transfer", StringComparison.OrdinalIgnoreCase));
                         string claimedUid = root.TryGetProperty("userId", out var uEl) && uEl.ValueKind == JsonValueKind.String
                             ? uEl.GetString() ?? string.Empty
                             : string.Empty;
@@ -771,6 +775,7 @@ public sealed partial class SignalingClient
                             SameAccountAuthSecret = sameAccSecret,
                             ViewOnlyRequested = viewOnly,
                             WebRtcRequested = false,
+                            FileTransferOnly = fileTransferOnly,
                             CandidatesJson = candsJson,
                             ObservedClientIp = remoteIp,
                             StunHost = AdvertisedStunHost,
@@ -1213,7 +1218,8 @@ public sealed partial class SignalingClient
         string candidatesJson,
         bool enableEncryption,
         bool sameAccountConnect,
-        bool viewOnly)
+        bool viewOnly,
+        bool fileTransferOnly = false)
     {
         if (!_directSessions.TryGetValue(sessionId, out var ds) || ds.IsHostSide) return false;
 
@@ -1249,6 +1255,8 @@ public sealed partial class SignalingClient
             enableEncryption,
             sameAccountConnect,
             viewOnly,
+            fileTransferOnly,
+            sessionType = fileTransferOnly ? "file_transfer" : "desktop",
             userId,
             proofNonce,
             accountProof,

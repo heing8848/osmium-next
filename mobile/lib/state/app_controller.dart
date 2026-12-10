@@ -12,6 +12,7 @@ import '../core/models/account_models.dart';
 import '../core/models/device_identity.dart';
 import '../core/models/mirrored_notification.dart';
 import '../core/models/osmium_settings.dart';
+import '../core/utils/platform_info.dart';
 import '../main.dart' show OsmiumHttpOverrides;
 import '../services/account/account_service.dart';
 import '../services/engine/osmium_engine.dart';
@@ -328,8 +329,26 @@ class AppController extends ChangeNotifier {
   Future<void> initialize() async {
     if (_initialized) return;
 
+    final nativeProfile = await platformBridge.getDeviceProfile();
+    if (nativeProfile != null && nativeProfile.isNotEmpty) {
+      PlatformInfo.applyNativeProfile(nativeProfile);
+    }
+
     _identity = await settingsRepo.loadOrCreateIdentity();
+    final currentDevName = _identity.deviceName.trim();
+    if ((currentDevName == 'iPhone / iPad' && PlatformInfo.isIOS) ||
+        (currentDevName == 'Android Phone' && PlatformInfo.isAndroidTablet) ||
+        currentDevName.isEmpty) {
+      final betterName = PlatformInfo.defaultDeviceName;
+      if (betterName.isNotEmpty && betterName != currentDevName) {
+        _identity = _identity.copyWith(deviceName: betterName);
+        await settingsRepo.saveDeviceName(betterName);
+      }
+    }
     _settings = await settingsRepo.loadSettings();
+    if (!PlatformInfo.isAndroid && _settings.allowRemoteControl) {
+      _settings = _settings.copyWith(allowRemoteControl: false);
+    }
     OsmiumHttpOverrides.bypassLocalProxy = _settings.bypassLocalProxy;
     accountService.configureFromSignalingUrl(_settings.signalingServerUrl);
     _history = await settingsRepo.loadHistory();
@@ -432,7 +451,7 @@ class AppController extends ChangeNotifier {
       if (title.isEmpty && body.isEmpty) return;
       unawaited(
         broadcastLocalNotification(
-          appName: appName.isNotEmpty ? appName : 'Android',
+          appName: appName.isNotEmpty ? appName : PlatformInfo.osDisplayName,
           title: title,
           body: body,
         ),
@@ -864,8 +883,9 @@ class AppController extends ChangeNotifier {
       );
     }
     if (next.allowRemoteControl != prevAllowRemote) {
-      signaling.updateAllowRemote(next.allowRemoteControl);
-      if (!next.allowRemoteControl && hostController.isActive) {
+      final effectiveAllow = PlatformInfo.isAndroid && next.allowRemoteControl;
+      signaling.updateAllowRemote(effectiveAllow);
+      if (!effectiveAllow && hostController.isActive) {
         unawaited(hostController.stopActiveSession(notifyPeer: true));
       }
     }

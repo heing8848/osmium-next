@@ -268,8 +268,8 @@ void main() {
         // Wait for ConnectTransitionOverlay 160ms fade-out to complete.
         await tester.pump(const Duration(milliseconds: 300));
 
-        // Switch default keyboard from Phone -> PC directly from Tablet Dock
-        expect(find.text('默认:手机'), findsOneWidget);
+        // Switch default keyboard from Tablet -> PC directly from Tablet Dock
+        expect(find.text('默认:平板'), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey<String>('tabletDockKbPrefBtn')));
         await tester.pump(const Duration(milliseconds: 60));
         expect(settings.preferredKeyboardType, PreferredKeyboardType.pcVirtual);

@@ -322,7 +322,7 @@
                                 <controls:SettingsRowCard x:Name="RowFileReceiveDirectory" IsGrouped="True"
                                                           ShowIcon="False"
                                                           Title="文件接收保存目录"
-                                                          Description="手机分享或直传到此电脑的文件将默认保存在这里">
+                                                          Description="手机、平板 / iPad 或其他电脑分享/直传到此电脑的文件将默认保存在这里">
                                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                         <TextBlock x:Name="FileReceiveDirPathText"
                                                    MaxWidth="220"
@@ -351,7 +351,7 @@
                                 <controls:SettingsRowCard x:Name="RowNotificationMirroring" IsGrouped="True"
                                                           ShowIcon="False"
                                                           Title="跨设备通知与消息同步（局域网/Tailscale 直连）"
-                                                          Description="仿 NectarLink 本地直连架构：同一 Wi-Fi 或 Tailscale 下双向秒传手机/电脑通知、验证码一键复制与快捷消息，免登录也可直连送达">
+                                                          Description="仿 NectarLink 本地直连架构：同一 Wi-Fi 或 Tailscale 下双向秒传手机、平板 / iPad 与电脑通知、验证码一键复制与快捷消息，免登录也可直连送达">
                                     <controls:SettingsRowCard.ActionContent>
                                         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                             <Button x:Name="OpenNotificationsCenterBtn"
@@ -376,7 +376,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <TextBox x:Name="QuickMessageBox"
                                                          Grid.Column="0"
-                                                         PlaceholderText="信息传递助手：输入文字、链接或验证码，一键发送到手机或其他电脑..."
+                                                         PlaceholderText="信息传递助手：输入文字、链接或验证码，一键发送到手机、平板 / iPad 或其他电脑..."
                                                          KeyDown="QuickMessageBox_KeyDown" />
                                                 <Button x:Name="SendQuickMessageBtn"
                                                         Grid.Column="1"

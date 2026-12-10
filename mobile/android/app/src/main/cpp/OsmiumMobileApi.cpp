@@ -409,10 +409,15 @@ namespace
             }
 
             uint64_t nowMs = MobileTransport::NowMillis();
-            const int inputRecvWaitMs = ctx->RetransmitPendingInputs(nowMs);
-            ctx->MaybeSendInputStateSync(nowMs);
+            const bool isAuxOnly = ctx->auxOnlyMode.load(std::memory_order_acquire);
+            const int inputRecvWaitMs = isAuxOnly ? 12 : ctx->RetransmitPendingInputs(nowMs);
+            if (!isAuxOnly)
+            {
+                ctx->MaybeSendInputStateSync(nowMs);
+            }
 
-            if (nowMs - lastKeyNackCheckMs >= 15ULL &&
+            if (!isAuxOnly &&
+                nowMs - lastKeyNackCheckMs >= 15ULL &&
                 ctx->transport->GetRoute() != static_cast<int32_t>(TransportRoute::CloudRelay))
             {
                 lastKeyNackCheckMs = nowMs;
@@ -492,7 +497,7 @@ namespace
             }
 
             nowMs = MobileTransport::NowMillis();
-            if (nowMs - lastStalePurgeMs >= 40ULL)
+            if (!isAuxOnly && nowMs - lastStalePurgeMs >= 40ULL)
             {
                 lastStalePurgeMs = nowMs;
                 if (ctx->reassembler.PurgeStale(nowMs, ctx->transport->GetRttMs()))
@@ -542,6 +547,7 @@ namespace
                     plain.size() > sizeof(osmium::proto::VideoFecHeader);
                 if (isVideoData || isVideoParity)
                 {
+                    if (isAuxOnly) continue;
                     ctx->lastVideoChunkMs.store(nowMs, std::memory_order_relaxed);
                     AssembledVideoFrame frame;
                     const bool assembled = isVideoData
@@ -576,6 +582,7 @@ namespace
                 else if (type == osmium::proto::AppPacketType::HostStatusJson &&
                          plain.size() > sizeof(osmium::proto::AppPacketHeader))
                 {
+                    if (isAuxOnly) continue;
                     const char* jsonPtr = reinterpret_cast<const char*>(
                         plain.data() + sizeof(osmium::proto::AppPacketHeader));
                     const size_t jsonLen = plain.size() - sizeof(osmium::proto::AppPacketHeader);
@@ -594,6 +601,7 @@ namespace
                 else if (type == osmium::proto::AppPacketType::HostTextFocus &&
                          plain.size() >= sizeof(osmium::proto::HostTextFocusPayload))
                 {
+                    if (isAuxOnly) continue;
                     ctx->PushEvent(
                         6,
                         0,
@@ -630,6 +638,7 @@ namespace
                 else if (type == osmium::proto::AppPacketType::AudioFrame &&
                          plain.size() >= sizeof(osmium::proto::AudioFrameHeader))
                 {
+                    if (isAuxOnly) continue;
                     // Fallback audio delivery over main transport when independent audio channel is unavailable.
                     if (!ctx->audioMuted.load(std::memory_order_acquire))
                     {
@@ -1294,6 +1303,23 @@ extern "C"
 
         ctx->audioMuted.store(cfg->enableAudio == 0 || isAuxOnly, std::memory_order_release);
         ctx->audio.SetMuted(cfg->enableAudio == 0 || isAuxOnly);
+        if (isAuxOnly && ctx->transport)
+        {
+            // Backward compatibility for older Windows hosts without Osmium_StartHostAuxOnly:
+            // pause video & audio immediately; next-2.18+ aux-only hosts simply ignore these.
+            osmium::proto::ControlVideoParamsPayload vp{};
+            vp.targetWidth = 320;
+            vp.targetHeight = 180;
+            vp.fps = 2;
+            vp.bitrateKbps = 64;
+            vp.enableHdr = 0;
+            vp.enableYuv444 = 0;
+            ctx->transport->SendEncrypted(osmium::proto::AppPacketType::ControlVideoParams, &vp, sizeof(vp));
+
+            osmium::proto::AudioControlPayload ac{};
+            ac.muted = 1;
+            ctx->transport->SendEncrypted(osmium::proto::AppPacketType::AudioControl, &ac, sizeof(ac));
+        }
         ctx->recvThread = std::thread(RecvLoop, ctx);
         if (!isAuxOnly)
         {
