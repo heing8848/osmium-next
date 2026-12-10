@@ -17,7 +17,7 @@ import '../../../core/theme/osmium_theme.dart';
 import '../../../services/session/remote_session_controller.dart';
 import 'session_signals.dart';
 
-enum _TwoFingerMode { undecided, pinch, scroll }
+enum _TwoFingerMode { undecided, pinch, viewportPan, scroll }
 
 enum _ScrollAxis { none, vertical, horizontal, both }
 
@@ -42,19 +42,23 @@ class _RippleRepaint extends ChangeNotifier {
 }
 
 /// Core remote video canvas & gesture engine.
-/// - One finger: tap clicks; sliding pans the zoomed picture, or moves the
-///   pointer when there is nothing to pan; holding arms a press that drags with
-///   the left button once the finger moves, or right-clicks on release.
+/// - One finger ALWAYS operates the remote desktop normally (even when the
+///   picture is zoomed in): tap clicks at the zoomed coordinate, sliding scrolls
+///   or drags on the host (or moves the trackpad cursor in [ControlMode.precisionMouse]),
+///   holding arms a press that drags with the left button once the finger moves,
+///   or right-clicks on release. Single-finger dragging NEVER pans the zoomed view.
 /// - [ControlMode.directTouch] acts where the finger is. [ControlMode.precisionMouse]
-///   acts at a relative trackpad cursor that the zoomed view follows.
-/// - Two fingers: pinch zooms (1x..4x), sliding scrolls, a tap right-clicks.
+///   acts at a relative trackpad cursor.
+/// - Two fingers: pinch zooms (1x..4x) around the midpoint; while zoomed in,
+///   sliding two fingers together pans/drags the zoomed picture (and seamlessly
+///   switches to pinch when finger distance changes); at 1x zoom, sliding two
+///   fingers scrolls the host; a two-finger tap right-clicks at any zoom.
 /// - Haptics only confirm what the eye cannot: the hold arming, the drag lock.
 /// - On hosts that take Windows touch input, one finger in
-///   [ControlMode.directTouch] is forwarded as a touchscreen contact and
-///   Windows recognises taps, holds and swipes itself. When the picture is
-///   zoomed, a quick single-finger slide pans the zoomed view instead (hold
-///   first to drag on the host). Two fingers stay the phone's: pinch zooms the
-///   picture, sliding scrolls the host, and a tap right-clicks.
+///   [ControlMode.directTouch] is forwarded as a touchscreen contact at the
+///   accurate zoomed coordinate so Windows recognises taps, holds and swipes
+///   itself, while two fingers handle pinch zoom, zoomed viewport pan, 1x scroll
+///   and right-click.
 class TouchControlLayer extends StatefulWidget {
   static const Key zoomBadgeKey = ValueKey('zoom-reset-badge');
   static const Key mousePadLeftKey = ValueKey('mouse-pad-left');
@@ -196,8 +200,10 @@ class TouchControlLayerState extends State<TouchControlLayer>
   static const double _directScrollFlickMin = 10.0;
   static const double _precisionHoldCancelSlop = 12.0;
   static const double _precisionTapDragSlop = 24.0;
-  // Two-finger jitter allowed before a tap becomes a pinch or a scroll.
+  // Two-finger jitter allowed before a tap becomes a pinch, viewport pan, or scroll.
   static const double _pinchSlop = 18.0;
+  static const double _zoomedPinchSlop = 12.0;
+  static const double _twoFingerPanSlop = 10.0;
   static const double _scrollSlop = 14.0;
   // Tight enough that rapid taps on adjacent game UI buttons/cards/slots are
   // never hijacked onto the previous tap's coordinates.
@@ -219,7 +225,6 @@ class TouchControlLayerState extends State<TouchControlLayer>
   Offset? _lastSinglePos;
   Offset? _directDownNorm;
   int _lastDirectAbsMoveMs = 0;
-  bool _directZoomedOnDown = false;
   bool _directDragArmedForGesture = false;
   bool _directScrollActive = false;
   _ScrollAxis _directScrollAxis = _ScrollAxis.none;
@@ -246,17 +251,12 @@ class TouchControlLayerState extends State<TouchControlLayer>
   Size _pendingPrecisionTapViewport = Size.zero;
 
   // Native touch: the lone finger forwarded as a touchscreen contact and its
-  // position on the host display. Whether the host takes touch (and whether
-  // the picture is zoomed) is decided when a gesture starts, so a status push
-  // or settling zoom cannot split one gesture in two.
+  // position on the host display.
   int? _touchPointer;
   Offset _touchDownAt = Offset.zero;
-  Offset _touchLastPos = Offset.zero;
   Offset _touchNorm = Offset.zero;
   bool _touchDownSent = false;
   bool _touchTravelled = false;
-  bool _touchZoomed = false;
-  bool _touchPanning = false;
   bool _touchMovePending = false;
   // A tap right after a tap nearby lands on that tap's host spot, so Windows
   // pairs the two into a double tap (see [_click]).
@@ -282,6 +282,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   // Two-finger tracking
   _TwoFingerMode _twoMode = _TwoFingerMode.undecided;
+  final Set<int> _twoFingerMovedSet = <int>{};
   double _initialPinchDist = 0.0;
   double _initialZoom = 1.0;
   Offset _lastMultiFocal = Offset.zero;
@@ -517,6 +518,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
       _multiTapTimer?.cancel();
       _multiTapEligible = false;
       _twoMode = _TwoFingerMode.undecided;
+      _twoFingerMovedSet.clear();
       _activePointers.clear();
       _clearZoom();
     }
@@ -558,6 +560,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _multiTapTimer?.cancel();
     _multiTapEligible = false;
     _twoMode = _TwoFingerMode.undecided;
+    _twoFingerMovedSet.clear();
     _activePointers.clear();
     _pointerLastSeenMs.clear();
     _gameLookLongTimer?.cancel();
@@ -594,6 +597,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
       _multiTapTimer?.cancel();
       _multiTapEligible = false;
       _twoMode = _TwoFingerMode.undecided;
+      _twoFingerMovedSet.clear();
     }
 
     if (_remoteContacts.isNotEmpty) {
@@ -866,13 +870,18 @@ class TouchControlLayerState extends State<TouchControlLayer>
     }
   }
 
-  /// Springs zoom back to 1 after a pinch released below it, and re-clamps a
-  /// pan that no longer fits the final zoom.
+  /// Springs zoom back to 1 after a pinch released near/below it, and re-clamps
+  /// any pan that no longer fits the final zoom.
   void _settleZoom(Size viewport) {
-    final target = _zoom.clamp(1.0, 4.0);
+    final target = _zoom <= 1.05 ? 1.0 : _zoom.clamp(1.0, 4.0);
     if ((_zoom - target).abs() < 0.001) {
-      final clamped = _clampPan(_pan, _zoom, viewport);
-      if (clamped != _pan) setState(() => _pan = clamped);
+      final clamped = _clampPan(_pan, target, viewport);
+      if (_zoom != target || clamped != _pan) {
+        setState(() {
+          _zoom = target;
+          _pan = clamped;
+        });
+      }
       _syncZoomBadge(autoHide: true);
       return;
     }
@@ -883,9 +892,19 @@ class TouchControlLayerState extends State<TouchControlLayer>
       });
       _syncZoomBadge(autoHide: true);
     } else {
-      _zoomSpring.animateWith(
-        SpringSimulation(OsmiumMotion.standard, _zoom, target, 0),
-      );
+      _zoomSpring
+          .animateWith(
+            SpringSimulation(OsmiumMotion.standard, _zoom, target, 0),
+          )
+          .whenComplete(() {
+            if (!mounted || _zoomSpring.isAnimating) return;
+            if (target <= 1.01 && (_zoom != 1.0 || _pan != Offset.zero)) {
+              setState(() {
+                _zoom = 1.0;
+                _pan = Offset.zero;
+              });
+            }
+          });
       _syncZoomBadge(autoHide: true);
     }
   }
@@ -972,11 +991,12 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _keepCursorInView(viewport);
   }
 
-  /// Follows the precision cursor near the viewport edges when zoomed AND/OR
-  /// while the soft keyboard covers the lower part of the screen (at any zoom).
+  /// Keeps the precision cursor clear of the soft keyboard when it covers the
+  /// lower part of the screen. Never hijacks zoomed viewport panning — panning
+  /// a zoomed view is strictly controlled by two-finger drag.
   void _keepCursorInView(Size viewport) {
     final cover = _imeInset + (widget.keyboardBar?.value ?? 0.0);
-    if (!_zoomed && cover <= 0) return;
+    if (cover <= 0 || widget.controlMode != ControlMode.precisionMouse) return;
 
     const margin = 44.0;
     final topPad = mounted ? MediaQuery.paddingOf(context).top : 0.0;
@@ -986,42 +1006,22 @@ class TouchControlLayerState extends State<TouchControlLayer>
       viewport.height - cover - margin,
     );
 
-    if (cover > 0 && widget.controlMode == ControlMode.precisionMouse) {
-      final p = _cursorPosition(viewport);
-      final maxLift = _maxKeyboardLift(viewport, cover);
-      var nextLift = _lift;
-      if (p.dy < visibleTop && _lift > 0) {
-        // Moving cursor UP reveals the upper portion of the desktop smoothly.
-        nextLift = (_lift - (visibleTop - p.dy)).clamp(0.0, maxLift);
-      } else if (p.dy > visibleBottom && _lift < maxLift) {
-        // Moving cursor DOWN lifts the desktop so cursor clears the keyboard.
-        nextLift = (_lift + (p.dy - visibleBottom)).clamp(0.0, maxLift);
-      }
-      if ((nextLift - _lift).abs() > 0.25) {
-        _liftAnim.stop();
-        _liftGoal = nextLift;
-        _liftAnim.value = nextLift;
-        setState(() => _lift = nextLift);
-      }
-    }
-
-    if (!_zoomed) return;
     final p = _cursorPosition(viewport);
-    double dx = 0;
-    double dy = 0;
-    if (p.dx < margin) {
-      dx = margin - p.dx;
-    } else if (p.dx > viewport.width - margin) {
-      dx = viewport.width - margin - p.dx;
+    final maxLift = _maxKeyboardLift(viewport, cover);
+    var nextLift = _lift;
+    if (p.dy < visibleTop && _lift > 0) {
+      // Moving cursor UP reveals the upper portion of the desktop smoothly.
+      nextLift = (_lift - (visibleTop - p.dy)).clamp(0.0, maxLift);
+    } else if (p.dy > visibleBottom && _lift < maxLift) {
+      // Moving cursor DOWN lifts the desktop so cursor clears the keyboard.
+      nextLift = (_lift + (p.dy - visibleBottom)).clamp(0.0, maxLift);
     }
-    if (p.dy < visibleTop) {
-      dy = visibleTop - p.dy;
-    } else if (p.dy > visibleBottom) {
-      dy = visibleBottom - p.dy;
+    if ((nextLift - _lift).abs() > 0.25) {
+      _liftAnim.stop();
+      _liftGoal = nextLift;
+      _liftAnim.value = nextLift;
+      setState(() => _lift = nextLift);
     }
-    if (dx == 0 && dy == 0) return;
-    final next = _clampPan(_pan + Offset(dx, dy), _zoom, viewport);
-    if (next != _pan) setState(() => _pan = next);
   }
 
   void _onGamePointerDown(PointerDownEvent e) {
@@ -1223,6 +1223,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   void _onDesktopPointerPanZoomStart(PointerPanZoomStartEvent e) {
     widget.onUserInteraction();
+    _zoomSpring.stop();
     _panZoomWheelAccumX = 0;
     _panZoomWheelAccumY = 0;
     _panZoomStartScale = _zoom;
@@ -1234,13 +1235,29 @@ class TouchControlLayerState extends State<TouchControlLayer>
   ) {
     if (widget.pinchZoomEnabled && (e.scale - 1.0).abs() > 0.04) {
       final nextZoom = (_panZoomStartScale * e.scale).clamp(1.0, 4.0);
-      if ((nextZoom - _zoom).abs() > 0.01) {
+      final center = viewport.center(Offset(0, -_lift));
+      final focal = e.localPosition;
+      final anchored =
+          focal -
+          center -
+          (focal - center - _pan) * (nextZoom / _zoom) +
+          e.panDelta;
+      setState(() {
+        _zoom = nextZoom <= 1.05 ? 1.0 : nextZoom;
+        _pan = _zoom <= 1.01
+            ? Offset.zero
+            : _clampPan(anchored, _zoom, viewport);
+        _zoomBadgeTimer?.cancel();
+        _zoomBadgeVisible = _zoom > 1.05;
+      });
+      return;
+    }
+    if (widget.pinchZoomEnabled && _zoomed) {
+      if (e.panDelta != Offset.zero) {
         setState(() {
-          _zoom = nextZoom;
-          if (_zoom <= 1.02) {
-            _zoom = 1.0;
-            _pan = Offset.zero;
-          }
+          _pan = _clampPan(_pan + e.panDelta, _zoom, viewport);
+          _zoomBadgeTimer?.cancel();
+          _zoomBadgeVisible = _zoom > 1.05;
         });
       }
       return;
@@ -1276,6 +1293,9 @@ class TouchControlLayerState extends State<TouchControlLayer>
   void _onDesktopPointerPanZoomEnd(PointerPanZoomEndEvent e) {
     _panZoomWheelAccumX = 0;
     _panZoomWheelAccumY = 0;
+    if (_zoomed) {
+      _syncZoomBadge(autoHide: true);
+    }
   }
 
   void _onDesktopPointerSignal(PointerSignalEvent e, Size viewport) {
@@ -1364,6 +1384,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _activePointers[e.pointer] = e.localPosition;
 
     if (_activePointers.length == 2) {
+      _zoomSpring.stop();
       _cancelSingleFingerPending();
       _forgetTap();
       final pts = _activePointers.values.toList();
@@ -1374,6 +1395,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
       // Between the fingers, not under whichever happened to land first.
       _multiTapPos = _lastMultiFocal;
       _twoMode = _TwoFingerMode.undecided;
+      _twoFingerMovedSet.clear();
       _scrollAccumX = 0;
       _scrollAccumY = 0;
       _multiTapEligible = true;
@@ -1392,7 +1414,6 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _downPos = e.localPosition;
     _lastSinglePos = e.localPosition;
     _directDownNorm = null;
-    _directZoomedOnDown = _zoomed;
     _directDragArmedForGesture = _effectiveDirectDragMode;
     _directScrollActive = false;
     _directScrollAxis = _ScrollAxis.none;
@@ -1409,24 +1430,22 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _precisionTapDragHoldTimer?.cancel();
 
     if (widget.controlMode == ControlMode.directTouch) {
-      // Hardware Mouse Direct Touch:
-      // - Reliably position host cursor on press so hover-sensitive UI/game
-      //   elements (Unity loot orbs, buttons, scrollable lists) immediately
-      //   receive cursor hover under the finger even under Tailscale/Wi-Fi jitter.
+      // Hardware Mouse Direct Touch (works identically at 1x and when zoomed in):
+      // - Reliably position host cursor on press (mapped through zoomed videoRect)
+      //   so hover-sensitive UI/game elements immediately receive cursor hover.
       // - Never press Left Button prematurely on down or short pauses!
       // - Desktop apps: 1-finger swipe scrolls naturally; 320ms hold arms
       //   Right-Click on release or Left-Button Drag on slide.
       // - PC games (or directTouchDragMode): 1-finger swipe immediately drags
-      //   with Left Button held, while 2-finger swipe still scrolls.
-      if (!_directZoomedOnDown) {
-        final followUp = _followUpNorm(e.localPosition);
-        final norm =
-            followUp ??
-            _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
-        _directDownNorm = norm;
-        _sendPointer(norm, reliable: true);
-        _lastDirectAbsMoveMs = nowMs;
-      }
+      //   with Left Button held.
+      // - Panning a zoomed viewport is exclusively handled by 2-finger drag.
+      final followUp = _followUpNorm(e.localPosition);
+      final norm =
+          followUp ??
+          _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
+      _directDownNorm = norm;
+      _sendPointer(norm, reliable: true);
+      _lastDirectAbsMoveMs = nowMs;
       _longPressTimer = Timer(_holdDelay, () => _arm(viewport));
       return;
     }
@@ -1529,11 +1548,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _armed = true;
     _hapticMedium();
     if (widget.controlMode == ControlMode.directTouch) {
-      if (_directZoomedOnDown) {
+      if (_directDownNorm != null) {
+        _sendPointer(_directDownNorm!);
+      } else {
         _directDownNorm = _pointAt(_downPos!, viewport);
         _lastDirectAbsMoveMs = DateTime.now().millisecondsSinceEpoch;
-      } else if (_directDownNorm != null) {
-        _sendPointer(_directDownNorm!);
       }
       _addRipple(_downPos!, rightClick: true);
     } else {
@@ -1590,6 +1609,19 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _activePointers[e.pointer] = e.localPosition;
 
     if (_activePointers.length == 2) {
+      // Pair both pointers' per-frame moves before measuring finger distance so
+      // a fast parallel 2-finger pan never sees a half-frame phantom pinch spike.
+      // If the same finger moves twice in a row (1-thumb-anchored pinch), process
+      // immediately so stationary-thumb zooming stays responsive at full frame rate.
+      if (_twoFingerMovedSet.isEmpty) {
+        _twoFingerMovedSet.add(e.pointer);
+        return;
+      }
+      if (_twoFingerMovedSet.contains(e.pointer)) {
+        _onTwoFingerMove(viewport);
+        return;
+      }
+      _twoFingerMovedSet.clear();
       _onTwoFingerMove(viewport);
       return;
     }
@@ -1603,7 +1635,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
     if (!_movedBeyondSlop) {
       final slop = widget.controlMode == ControlMode.directTouch
-          ? (_directDragArmedForGesture && !_directZoomedOnDown && !_armed
+          ? (_directDragArmedForGesture && !_armed
                 ? _directSlideSlop
                 : _touchSlop)
           : (_heldDockButtons.isNotEmpty
@@ -1625,9 +1657,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
           _sendPointer(startNorm, reliable: true);
           _dragging = true;
           widget.controller.sendMouseButton(_leftButton, true);
-        } else if (!_directZoomedOnDown &&
-            _directDragArmedForGesture &&
-            !_dragging) {
+        } else if (_directDragArmedForGesture && !_dragging) {
           // Game-aware or explicit drag-swipe mode (auto-chess/card/RTS/map-drag games).
           final startNorm =
               _directDownNorm ??
@@ -1635,9 +1665,10 @@ class TouchControlLayerState extends State<TouchControlLayer>
           _sendPointer(startNorm, reliable: true);
           _dragging = true;
           widget.controller.sendMouseButton(_leftButton, true);
-        } else if (!_directZoomedOnDown && !_dragging) {
+        } else if (!_dragging) {
           // Default directTouch 1-finger swipe -> natural Mouse Wheel scroll
-          // at the swipe origin without ever holding Left Mouse Button!
+          // at the swipe origin without ever holding Left Mouse Button or
+          // hijacking into viewport pan (even while zoomed in).
           final startNorm =
               _directDownNorm ??
               _viewportToNorm(_downPos!, _computeVideoRect(viewport));
@@ -1707,8 +1738,6 @@ class TouchControlLayerState extends State<TouchControlLayer>
           }
         }
       }
-    } else {
-      setState(() => _pan = _clampPan(_pan + step, _zoom, viewport));
     }
   }
 
@@ -1719,30 +1748,71 @@ class TouchControlLayerState extends State<TouchControlLayer>
     final prevFocal = _lastMultiFocal;
     _lastMultiFocal = focal;
 
+    final canViewportTransform = widget.pinchZoomEnabled;
+    final pinchThreshold = _zoomed ? _zoomedPinchSlop : _pinchSlop;
+    final panOrScrollThreshold =
+        (canViewportTransform && _zoomed) ? _twoFingerPanSlop : _scrollSlop;
+
     if (_twoMode == _TwoFingerMode.undecided) {
-      final slid = (focal - _multiStartFocal).distance > _scrollSlop;
-      if (widget.pinchZoomEnabled &&
-          (dist - _initialPinchDist).abs() > _pinchSlop) {
-        // Rebase so the zoom grows from here instead of jumping by the
-        // threshold.
+      final distDelta = dist - _initialPinchDist;
+      final slid = (focal - _multiStartFocal).distance > panOrScrollThreshold;
+      if (canViewportTransform && distDelta.abs() > pinchThreshold) {
+        // Deadzone rebase so gentle pinches don't jump while fast pinches
+        // respond immediately without swallowing the first frame.
         _twoMode = _TwoFingerMode.pinch;
-        _initialPinchDist = dist;
+        _initialPinchDist = math.max(
+          12.0,
+          _initialPinchDist +
+              (distDelta > 0 ? pinchThreshold : -pinchThreshold),
+        );
         _initialZoom = _zoom;
+        _multiTapEligible = false;
       } else if (slid) {
-        _twoMode = _TwoFingerMode.scroll;
-        if (widget.controlMode == ControlMode.directTouch) {
-          // Windows scrolls whatever sits under the pointer.
-          _pointAt(_multiStartFocal, viewport);
+        _multiTapEligible = false;
+        if (canViewportTransform && _zoomed) {
+          // While zoomed in, 2-finger drag pans the zoomed viewport instead of
+          // sending remote scroll events.
+          _twoMode = _TwoFingerMode.viewportPan;
+        } else {
+          _twoMode = _TwoFingerMode.scroll;
+          if (widget.controlMode == ControlMode.directTouch) {
+            // Windows scrolls whatever sits under the pointer.
+            _pointAt(_multiStartFocal, viewport);
+          }
+          return;
         }
       } else {
         return;
       }
-      _multiTapEligible = false;
-      return;
+    }
+
+    if (_twoMode == _TwoFingerMode.viewportPan) {
+      final distDelta = dist - _initialPinchDist;
+      if (canViewportTransform && distDelta.abs() > _zoomedPinchSlop) {
+        // Seamlessly transition from 2-finger viewport pan into pinch zoom+pan
+        // when the user pinches inward/outward without lifting fingers.
+        _twoMode = _TwoFingerMode.pinch;
+        _initialPinchDist = math.max(
+          12.0,
+          _initialPinchDist +
+              (distDelta > 0 ? _zoomedPinchSlop : -_zoomedPinchSlop),
+        );
+        _initialZoom = _zoom;
+      } else {
+        final deltaFocal = focal - prevFocal;
+        if (deltaFocal != Offset.zero) {
+          setState(() {
+            _pan = _clampPan(_pan + deltaFocal, _zoom, viewport);
+            _zoomBadgeTimer?.cancel();
+            _zoomBadgeVisible = _zoom > 1.05;
+          });
+        }
+        return;
+      }
     }
 
     if (_twoMode == _TwoFingerMode.pinch) {
-      final ratio = _initialPinchDist > 12 ? dist / _initialPinchDist : 1.0;
+      final ratio = _initialPinchDist >= 12.0 ? dist / _initialPinchDist : 1.0;
       // A little rubber-band below 1.0; the release springs it back.
       final nextZoom = (_initialZoom * ratio).clamp(0.88, 4.0);
       // Keep the content under the fingers anchored while it scales (including
@@ -1957,9 +2027,19 @@ class TouchControlLayerState extends State<TouchControlLayer>
     }
     if (_activePointers.remove(e.pointer) == null) return;
     _cancelSingleFingerPending();
-    if (_activePointers.length < 2 && _twoMode == _TwoFingerMode.pinch) {
+    if (_activePointers.length < 2 &&
+        (_twoMode == _TwoFingerMode.pinch ||
+            _twoMode == _TwoFingerMode.viewportPan)) {
+      final endedMode = _twoMode;
       _twoMode = _TwoFingerMode.undecided;
-      _syncZoomBadge(autoHide: true);
+      _twoFingerMovedSet.clear();
+      if (endedMode == _TwoFingerMode.pinch) {
+        _settleZoom(viewport);
+      } else {
+        _syncZoomBadge(autoHide: true);
+      }
+    } else if (_activePointers.length < 2) {
+      _twoFingerMovedSet.clear();
     }
     if (_activePointers.isEmpty) _resetSingle();
   }
@@ -2045,7 +2125,6 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _flushPendingTapUp();
     _touchPointer = e.pointer;
     _touchDownAt = e.localPosition;
-    _touchLastPos = e.localPosition;
     final followUp = _followUpNorm(e.localPosition);
     _touchTapPos = followUp != null ? _lastTapPos! : e.localPosition;
     _touchNorm =
@@ -2054,19 +2133,13 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _recordInteractionNorm(_touchNorm);
     _touchDownSent = false;
     _touchTravelled = false;
-    _touchZoomed = _zoomed;
-    _touchPanning = false;
-    _touchDownTimer = Timer(
-      _touchZoomed ? _holdDelay : _touchDownDelay,
-      _onTouchHoldTimer,
-    );
+    _touchDownTimer = Timer(_touchDownDelay, _onTouchHoldTimer);
   }
 
   void _onTouchHoldTimer() {
-    if (!mounted || _touchPointer == null || _touchDownSent || _touchPanning) {
+    if (!mounted || _touchPointer == null || _touchDownSent) {
       return;
     }
-    if (_touchZoomed) _hapticMedium();
     _sendTouchDown();
   }
 
@@ -2086,29 +2159,12 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _touchMove(PointerMoveEvent e, Size viewport) {
-    if (_touchPanning) {
-      final step = e.localPosition - _touchLastPos;
-      _touchLastPos = e.localPosition;
-      setState(() => _pan = _clampPan(_pan + step, _zoom, viewport));
-      return;
-    }
     if (!_touchTravelled) {
       // One phone pixel spans several host pixels; jitter would read as a
       // drag and break press-and-hold.
       if ((e.localPosition - _touchDownAt).distance <= _touchSlop) return;
       _touchTravelled = true;
       _forgetTap();
-      if (_touchZoomed && !_touchDownSent) {
-        // When zoomed in, a quick single-finger slide pans the local view
-        // instead of dragging on the host.
-        _touchDownTimer?.cancel();
-        _touchDownTimer = null;
-        _touchPanning = true;
-        final step = e.localPosition - _touchLastPos;
-        _touchLastPos = e.localPosition;
-        setState(() => _pan = _clampPan(_pan + step, _zoom, viewport));
-        return;
-      }
       // A drag starts where the finger landed, not on a borrowed tap spot.
       if (!_touchDownSent) {
         _touchNorm = _viewportToNorm(_touchDownAt, _computeVideoRect(viewport));
@@ -2127,8 +2183,8 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _touchLift(TouchPhase phase, {Offset? at, Size? viewport}) {
-    final quickTap = phase == TouchPhase.up && !_touchPanning && !_touchDownSent;
-    if (phase == TouchPhase.up && !_touchPanning) {
+    final quickTap = phase == TouchPhase.up && !_touchDownSent;
+    if (phase == TouchPhase.up) {
       _sendTouchDown();
       if (_touchTravelled && at != null && viewport != null) {
         _touchNorm = _viewportToNorm(at, _computeVideoRect(viewport));
@@ -2152,7 +2208,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     } else if (_touchDownSent) {
       _sendTouch(phase);
     }
-    if (phase == TouchPhase.up && !_touchPanning && !_touchTravelled) {
+    if (phase == TouchPhase.up && !_touchTravelled) {
       _rememberTap(_touchTapPos, _touchNorm);
     } else {
       _forgetTap();
@@ -2164,8 +2220,6 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _touchPointer = null;
     _touchDownSent = false;
     _touchMovePending = false;
-    _touchZoomed = false;
-    _touchPanning = false;
   }
 
   void _sendTouch(TouchPhase phase) {
@@ -2197,7 +2251,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
       _pointAt(at, viewport, reliable: true);
       movedJustNow = true;
       ripplePos = at;
-    } else if (_directDownNorm != null && !_directZoomedOnDown) {
+    } else if (_directDownNorm != null) {
       // Cursor was already positioned reliably on PointerDown; keep the exact spot.
       _sendPointer(_directDownNorm!);
       ripplePos = at;
@@ -2276,14 +2330,21 @@ class TouchControlLayerState extends State<TouchControlLayer>
       );
     }
     _multiTapEligible = false;
-    if (_twoMode == _TwoFingerMode.pinch) _settleZoom(viewport);
+    final endedMode = _twoMode;
     _twoMode = _TwoFingerMode.undecided;
+    _twoFingerMovedSet.clear();
+    if (endedMode == _TwoFingerMode.pinch) {
+      _settleZoom(viewport);
+    } else if (endedMode == _TwoFingerMode.viewportPan) {
+      _syncZoomBadge(autoHide: true);
+    }
   }
 
   /// A third finger lifted: continue with the remaining two from where they
   /// are, without a jump.
   void _rebaseTwoFinger() {
     final pts = _activePointers.values.toList();
+    _twoFingerMovedSet.clear();
     _initialPinchDist = (pts[0] - pts[1]).distance;
     _initialZoom = _zoom;
     _lastMultiFocal = (pts[0] + pts[1]) / 2;
@@ -2311,6 +2372,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
       _setLoupe(_precisionDragging || _isFineMoving);
       setState(() {});
     }
+    _directScrollActive = false;
     _singleConsumed = true;
   }
 
@@ -2318,7 +2380,6 @@ class TouchControlLayerState extends State<TouchControlLayer>
     _downPos = null;
     _lastSinglePos = null;
     _directDownNorm = null;
-    _directZoomedOnDown = false;
     _directDragArmedForGesture = false;
     _directScrollActive = false;
     _directScrollAxis = _ScrollAxis.none;

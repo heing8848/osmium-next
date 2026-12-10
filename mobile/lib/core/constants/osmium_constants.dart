@@ -4,7 +4,7 @@ class OsmiumConstants {
   static const String defaultSignalingUrl = 'wss://api.osmiumremote.org';
   static const String defaultApiBaseUrl = 'https://api.osmiumremote.org';
   static const String protocolVersion = '1.3.0.0';
-  static const String displayVersion = 'next-2.18';
+  static const String displayVersion = 'next-2.19';
   static const String defaultGitHubUpdateRepo = 'heing8848/osmium-next';
   static const String minimumSupportedVersion = '1.3.0.0';
   static const String userAgent = 'Osmium-Mobile/1.3.0.0';

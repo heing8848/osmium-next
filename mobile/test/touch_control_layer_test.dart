@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -387,7 +388,7 @@ void main() {
       expect(env.controller.log.whereType<WheelEvent>(), isEmpty);
     });
 
-    testWidgets('2-finger tap right-clicks and 2-finger pinch + zoomed 1-finger pan works',
+    testWidgets('2-finger tap right-clicks and 2-finger pinch + zoomed 2-finger pan works',
         (tester) async {
       final env = await _mountTouchLayer(tester);
 
@@ -421,20 +422,30 @@ void main() {
       final state = tester.state<TouchControlLayerState>(
         find.byType(TouchControlLayer),
       );
-      expect(state.debugZoom, greaterThan(1.3));
+      expect(state.debugZoom, greaterThan(1.5));
       env.controller.log.clear();
 
-      // Zoomed 1-finger quick slide pans locally with ZERO host wheel/button events
-      final pan = await tester.startGesture(const Offset(400, 225));
+      // Zoomed 2-finger parallel drag pans viewport with ZERO host wheel/button/click events
+      final panStart = state.debugPan;
+      final pan1 = await tester.startGesture(const Offset(360, 225));
+      final pan2 = await tester.startGesture(const Offset(440, 225));
       await tester.pump(const Duration(milliseconds: 16));
-      await pan.moveTo(const Offset(340, 185));
+      await pan1.moveTo(const Offset(300, 185));
+      await pan2.moveTo(const Offset(380, 185));
       await tester.pump(const Duration(milliseconds: 16));
-      await pan.up();
+      await pan1.moveTo(const Offset(260, 165));
+      await pan2.moveTo(const Offset(340, 165));
+      await tester.pump(const Duration(milliseconds: 16));
+      await pan1.up();
+      await pan2.up();
       await tester.pump(const Duration(milliseconds: 40));
 
       expect(env.controller.log.whereType<ButtonEvent>(), isEmpty);
       expect(env.controller.log.whereType<WheelEvent>(), isEmpty);
-      expect(state.debugPan, isNot(Offset.zero));
+      expect(env.controller.log.whereType<ClickEvent>(), isEmpty);
+      expect(state.debugPan, isNot(panStart));
+      expect(state.debugPan.dx, lessThan(panStart.dx));
+      expect(state.debugPan.dy, lessThan(panStart.dy));
     });
 
     testWidgets('nativeWindowsTouch=true forwards PT_TOUCH down -> move -> up cleanly',
@@ -768,5 +779,395 @@ void main() {
       final roundTrip = OsmiumSettings.fromJson(custom.toJson());
       expect(roundTrip.directTouchDragMode, isTrue);
     });
+  });
+
+  group('zoomed viewport isolation (1-finger operates host, 2-finger pans & pinches)', () {
+    Future<TouchControlLayerState> pinchZoomIn(WidgetTester tester) async {
+      final p1 = await tester.startGesture(const Offset(350, 225));
+      final p2 = await tester.startGesture(const Offset(450, 225));
+      await tester.pump(const Duration(milliseconds: 20));
+      await p1.moveTo(const Offset(250, 225));
+      await p2.moveTo(const Offset(550, 225));
+      await tester.pump(const Duration(milliseconds: 20));
+      await p1.moveTo(const Offset(200, 225));
+      await p2.moveTo(const Offset(600, 225));
+      await tester.pump(const Duration(milliseconds: 20));
+      await p1.up();
+      await p2.up();
+      await tester.pump(const Duration(milliseconds: 60));
+      final state = tester.state<TouchControlLayerState>(
+        find.byType(TouchControlLayer),
+      );
+      expect(state.debugZoom, greaterThan(1.8));
+      return state;
+    }
+
+    testWidgets(
+      'directTouch when zoomed: 1-finger swipe scrolls, tap clicks zoomed pixel, hold+slide drags — NEVER pans viewport',
+      (tester) async {
+        final env = await _mountTouchLayer(tester);
+        final state = await pinchZoomIn(tester);
+
+        // First 2-finger pan away from center so pan is non-zero
+        final f1 = await tester.startGesture(const Offset(360, 225));
+        final f2 = await tester.startGesture(const Offset(440, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await f1.moveTo(const Offset(280, 175));
+        await f2.moveTo(const Offset(360, 175));
+        await tester.pump(const Duration(milliseconds: 16));
+        await f1.up();
+        await f2.up();
+        await tester.pump(const Duration(milliseconds: 40));
+
+        final panAfterTwoFinger = state.debugPan;
+        expect(panAfterTwoFinger.dx, lessThan(-20));
+        expect(panAfterTwoFinger.dy, lessThan(-20));
+        env.controller.log.clear();
+
+        // 1. 1-finger vertical swipe UP -> emits natural mouse wheel, NEVER moves viewport pan!
+        final swipe = await tester.startGesture(const Offset(400, 320));
+        await tester.pump(const Duration(milliseconds: 16));
+        for (int i = 1; i <= 8; i++) {
+          await swipe.moveTo(Offset(400, 320 - i * 18.0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await swipe.up();
+        await tester.pump(const Duration(milliseconds: 60));
+
+        expect(state.debugPan, panAfterTwoFinger,
+            reason: 'Zoomed 1-finger swipe must NOT drag/pan the viewport!');
+        expect(env.controller.log.whereType<ButtonEvent>(), isEmpty);
+        final wheels = env.controller.log.whereType<WheelEvent>().toList();
+        expect(wheels, isNotEmpty);
+        expect(wheels.every((w) => w.dy < 0), isTrue);
+        env.controller.log.clear();
+
+        // 2. 1-finger tap at screen center (400,225) -> maps through zoomed+panned rect (NOT 0.5,0.5!)
+        final tap = await tester.startGesture(const Offset(400, 225));
+        await tester.pump(const Duration(milliseconds: 30));
+        await tap.up();
+        await tester.pump(const Duration(milliseconds: 60));
+
+        expect(state.debugPan, panAfterTwoFinger);
+        final absMoves = env.controller.log.whereType<AbsMoveEvent>().toList();
+        final clicks = env.controller.log.whereType<ClickEvent>().toList();
+        expect(absMoves, isNotEmpty);
+        expect(absMoves.first.nx, greaterThan(0.51),
+            reason: 'Negative pan shifts video left, so viewport center hits >0.5 on remote host');
+        expect(absMoves.first.ny, greaterThan(0.51));
+        expect(clicks.length, 1);
+        expect(clicks.first.button, 1);
+        env.controller.log.clear();
+
+        // 3. 1-finger long-press (360ms) + slide -> Left-Button Drag on host, ZERO viewport pan!
+        final drag = await tester.startGesture(const Offset(350, 225));
+        await tester.pump(const Duration(milliseconds: 360));
+        await drag.moveTo(const Offset(450, 245));
+        await tester.pump(const Duration(milliseconds: 20));
+        await drag.up();
+        await tester.pump(const Duration(milliseconds: 60));
+
+        expect(state.debugPan, panAfterTwoFinger);
+        final buttons = env.controller.log.whereType<ButtonEvent>().toList();
+        expect(buttons.length, 2);
+        expect(buttons[0].isDown, isTrue);
+        expect(buttons[1].isDown, isFalse);
+      },
+    );
+
+    testWidgets(
+      'directTouchDragMode when zoomed: 1-finger slide immediately left-drags host without panning viewport',
+      (tester) async {
+        final env = await _mountTouchLayer(tester, directTouchDragMode: true);
+        final state = await pinchZoomIn(tester);
+        final panBefore = state.debugPan;
+        env.controller.log.clear();
+
+        final drag = await tester.startGesture(const Offset(300, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await drag.moveTo(const Offset(420, 250));
+        await tester.pump(const Duration(milliseconds: 16));
+        await drag.up();
+        await tester.pump(const Duration(milliseconds: 60));
+
+        expect(state.debugPan, panBefore);
+        final buttons = env.controller.log.whereType<ButtonEvent>().toList();
+        expect(buttons.length, 2);
+        expect(buttons[0].button, 1);
+        expect(buttons[0].isDown, isTrue);
+        expect(buttons[1].isDown, isFalse);
+        expect(env.controller.log.whereType<WheelEvent>(), isEmpty);
+      },
+    );
+
+    testWidgets(
+      'nativeWindowsTouch when zoomed: 1-finger slide forwards PT_TOUCH without panning viewport',
+      (tester) async {
+        final env = await _mountTouchLayer(tester, nativeWindowsTouch: true);
+        final state = await pinchZoomIn(tester);
+        final panBefore = state.debugPan;
+        env.controller.log.clear();
+
+        final g = await tester.startGesture(const Offset(400, 300));
+        await tester.pump(const Duration(milliseconds: 16));
+        await g.moveTo(const Offset(400, 180));
+        await tester.pump(const Duration(milliseconds: 16));
+        await g.up();
+        await tester.pump(const Duration(milliseconds: 60));
+
+        expect(state.debugPan, panBefore,
+            reason: 'Zoomed 1-finger native touch must forward PT_TOUCH, NEVER pan viewport!');
+        final frames = env.controller.log.whereType<TouchFrameEvent>().toList();
+        expect(frames.length, greaterThanOrEqualTo(3));
+        expect(frames.first.contacts.first.phase, TouchPhase.down);
+        expect(frames.any((f) => f.contacts.first.phase == TouchPhase.move), isTrue);
+        expect(frames.last.contacts.first.phase, TouchPhase.up);
+      },
+    );
+
+    testWidgets(
+      'precisionMouse when zoomed: 1-finger moves virtual cursor freely even near edges without yanking pan',
+      (tester) async {
+        final env = await _mountTouchLayer(
+          tester,
+          controlMode: ControlMode.precisionMouse,
+        );
+        final state = await pinchZoomIn(tester);
+
+        // 2-finger pan right-down corner into view
+        final f1 = await tester.startGesture(const Offset(360, 225));
+        final f2 = await tester.startGesture(const Offset(440, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await f1.moveTo(const Offset(240, 145));
+        await f2.moveTo(const Offset(320, 145));
+        await tester.pump(const Duration(milliseconds: 16));
+        await f1.up();
+        await f2.up();
+        await tester.pump(const Duration(milliseconds: 40));
+
+        final panAfterTwoFinger = state.debugPan;
+        expect(panAfterTwoFinger, isNot(Offset.zero));
+        env.controller.log.clear();
+
+        // 1-finger trackpad slide should move virtual cursor without snapping/dragging pan
+        final move = await tester.startGesture(const Offset(400, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        for (int i = 1; i <= 6; i++) {
+          await move.moveTo(Offset(400 + i * 30.0, 225));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await move.up();
+        await tester.pump(const Duration(milliseconds: 60));
+
+        expect(state.debugPan, panAfterTwoFinger,
+            reason: 'Zoomed 1-finger trackpad movement must NEVER yank or pan the viewport!');
+        expect(env.controller.log.whereType<AbsMoveEvent>(), isNotEmpty);
+      },
+    );
+
+    testWidgets(
+      'zoomed 2-finger drag pans with rock-steady zoom, then mid-gesture pinch-in shrinks cleanly back to 1.0x',
+      (tester) async {
+        final env = await _mountTouchLayer(tester);
+        final state = await pinchZoomIn(tester);
+        final zoomBeforePan = state.debugZoom;
+        env.controller.log.clear();
+
+        // Put 2 fingers down 220px apart, pan parallel first (minor 4px distance jitter must NOT wobble zoom)
+        final f1 = await tester.startGesture(const Offset(290, 225));
+        final f2 = await tester.startGesture(const Offset(510, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await f1.moveTo(const Offset(230, 185));
+        await f2.moveTo(const Offset(454, 185)); // dist=224 (+4px jitter <= 12px slop)
+        await tester.pump(const Duration(milliseconds: 16));
+
+        expect(state.debugZoom, closeTo(zoomBeforePan, 1e-6),
+            reason: 'Pure 2-finger pan must keep zoom rock-steady against tiny finger distance jitter');
+        expect(state.debugPan.dx, lessThan(-20));
+        expect(state.debugPan.dy, lessThan(-20));
+        expect(env.controller.log.whereType<WheelEvent>(), isEmpty);
+
+        // Without lifting fingers, pinch inward to shrink back to 1.0x!
+        await f1.moveTo(const Offset(315, 185));
+        await f2.moveTo(const Offset(369, 185)); // dist=54 -> ratio ~0.26 -> clamps near 0.88..1.0
+        await tester.pump(const Duration(milliseconds: 20));
+        await f1.up();
+        await f2.up();
+        await tester.pumpAndSettle(const Duration(milliseconds: 500));
+
+        expect(state.debugZoom, 1.0,
+            reason: 'Pinching back out must settle cleanly to exact 1.0x');
+        expect(state.debugPan, Offset.zero,
+            reason: 'Returning to 1.0x must reset pan to Offset.zero');
+        expect(env.controller.log.whereType<WheelEvent>(), isEmpty);
+
+        // Once back at 1.0x, 2-finger parallel swipe resumes normal remote mouse wheel scrolling!
+        final s1 = await tester.startGesture(const Offset(360, 320));
+        final s2 = await tester.startGesture(const Offset(440, 320));
+        await tester.pump(const Duration(milliseconds: 16));
+        for (int i = 1; i <= 6; i++) {
+          await s1.moveTo(Offset(360, 320 - i * 18.0));
+          await s2.moveTo(Offset(440, 320 - i * 18.0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await s1.up();
+        await s2.up();
+        await tester.pump(const Duration(milliseconds: 60));
+
+        expect(env.controller.log.whereType<WheelEvent>(), isNotEmpty);
+        expect(state.debugPan, Offset.zero);
+      },
+    );
+
+    testWidgets(
+      '2-finger quick tap while zoomed still right-clicks without altering zoom or pan',
+      (tester) async {
+        final env = await _mountTouchLayer(tester);
+        final state = await pinchZoomIn(tester);
+        final z = state.debugZoom;
+        final p = state.debugPan;
+        env.controller.log.clear();
+
+        final f1 = await tester.startGesture(const Offset(360, 225));
+        final f2 = await tester.startGesture(const Offset(440, 225));
+        await tester.pump(const Duration(milliseconds: 40));
+        await f1.up();
+        await f2.up();
+        await tester.pump(const Duration(milliseconds: 80));
+
+        expect(state.debugZoom, z);
+        expect(state.debugPan, p);
+        final clicks = env.controller.log.whereType<ClickEvent>().toList();
+        expect(clicks.length, 1);
+        expect(clicks.first.button, 3);
+      },
+    );
+
+    testWidgets(
+      'trackpad PointerPanZoom: scrolls host at 1.0x, pans viewport when zoomed, pinches back to 1.0x',
+      (tester) async {
+        final env = await _mountTouchLayer(tester);
+        final state = tester.state<TouchControlLayerState>(
+          find.byType(TouchControlLayer),
+        );
+        const center = Offset(400, 225);
+
+        // 1. At 1.0x, trackpad pan sends remote mouse wheel
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomStartEvent(position: center),
+        );
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomUpdateEvent(
+            position: center,
+            pan: Offset(0, -36),
+            panDelta: Offset(0, -36),
+            scale: 1.0,
+          ),
+        );
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomEndEvent(position: center),
+        );
+        await tester.pump();
+        expect(env.controller.log.whereType<WheelEvent>(), isNotEmpty);
+        expect(state.debugPan, Offset.zero);
+        env.controller.log.clear();
+
+        // 2. Pinch zoom to 2.0x via trackpad
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomStartEvent(position: center),
+        );
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomUpdateEvent(
+            position: center,
+            scale: 2.0,
+          ),
+        );
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomEndEvent(position: center),
+        );
+        await tester.pump();
+        expect(state.debugZoom, closeTo(2.0, 0.05));
+
+        // 3. While zoomed, trackpad 2-finger pan moves viewport pan with ZERO wheel events
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomStartEvent(position: center),
+        );
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomUpdateEvent(
+            position: center,
+            pan: Offset(-60, -30),
+            panDelta: Offset(-60, -30),
+            scale: 1.0,
+          ),
+        );
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomEndEvent(position: center),
+        );
+        await tester.pump();
+        expect(env.controller.log.whereType<WheelEvent>(), isEmpty);
+        expect(state.debugPan, const Offset(-60, -30));
+
+        // 4. Trackpad pinch back out resets cleanly to 1.0x & Offset.zero
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomStartEvent(position: center),
+        );
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomUpdateEvent(
+            position: center,
+            scale: 0.45,
+          ),
+        );
+        tester.binding.handlePointerEvent(
+          const PointerPanZoomEndEvent(position: center),
+        );
+        await tester.pump();
+        expect(state.debugZoom, 1.0);
+        expect(state.debugPan, Offset.zero);
+      },
+    );
+
+    testWidgets(
+      '1-thumb-anchored pinch (one finger stationary, other finger spreads then pinches back) zooms cleanly',
+      (tester) async {
+        final env = await _mountTouchLayer(tester);
+        final state = tester.state<TouchControlLayerState>(
+          find.byType(TouchControlLayer),
+        );
+
+        // Hold thumb stationary at (350, 225) while moving index finger outward
+        final thumb = await tester.startGesture(const Offset(350, 225));
+        final index = await tester.startGesture(const Offset(450, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await index.moveTo(const Offset(480, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await index.moveTo(const Offset(530, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await index.moveTo(const Offset(600, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await thumb.up();
+        await index.up();
+        await tester.pump(const Duration(milliseconds: 60));
+
+        expect(state.debugZoom, greaterThan(1.5));
+        expect(env.controller.log.whereType<WheelEvent>(), isEmpty);
+
+        // Now hold thumb stationary at (300, 225) and pinch index inward back to 1.0x
+        final thumb2 = await tester.startGesture(const Offset(300, 225));
+        final index2 = await tester.startGesture(const Offset(550, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await index2.moveTo(const Offset(480, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await index2.moveTo(const Offset(390, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await index2.moveTo(const Offset(340, 225));
+        await tester.pump(const Duration(milliseconds: 16));
+        await thumb2.up();
+        await index2.up();
+        await tester.pumpAndSettle(const Duration(milliseconds: 500));
+
+        expect(state.debugZoom, 1.0);
+        expect(state.debugPan, Offset.zero);
+      },
+    );
   });
 }

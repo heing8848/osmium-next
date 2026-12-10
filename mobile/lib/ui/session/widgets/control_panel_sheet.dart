@@ -585,6 +585,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
         ),
         _ToggleRow(
           label: '双指缩放',
+          subtitle: '双指捏合缩放，放大后双指拖动平移画面，单指保持原操控',
           value: s.pinchZoomEnabled,
           onChanged: (v) =>
               widget.onSettingsChanged(s.copyWith(pinchZoomEnabled: v)),

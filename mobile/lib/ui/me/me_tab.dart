@@ -1807,6 +1807,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               const OsmiumCardDivider(),
               MiuixSwitchPreference(
                 title: '双指缩放',
+                summary: '双指捏合缩放画面；放大后双指拖动平移视野，单指仍按原方式操控',
                 startAction: const OsmiumPrefIcon(Icons.pinch_outlined),
                 value: s.pinchZoomEnabled,
                 onChanged: (v) => _update(s.copyWith(pinchZoomEnabled: v)),
