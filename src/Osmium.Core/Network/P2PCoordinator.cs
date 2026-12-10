@@ -470,6 +470,7 @@ public sealed partial class P2PCoordinator : IDisposable
     private string? _activeHostSessionId;
     private string? _activeHostPeerId;
     private volatile bool _hostSessionEstablished;
+    private long _hostSessionGeneration;
     private HostSessionActiveInfo? _pendingHostSessionInfo;
     private bool _pendingHostRefreshTempCode;
     private CancellationTokenSource? _hostConfirmTimeoutCts;

@@ -66,6 +66,16 @@ class MainActivity : FlutterActivity() {
     private var pendingPostNotifPermResult: MethodChannel.Result? = null
 
     companion object {
+        init {
+            try {
+                System.loadLibrary("osmium_mobile_engine")
+            } catch (_: Throwable) {
+            }
+        }
+
+        @JvmStatic
+        external fun nativeEmergencyDisconnectAll()
+
         private const val REQUEST_MEDIA_PROJECTION = 4201
         private const val REQUEST_POST_NOTIFICATIONS = 4202
     }
@@ -1184,6 +1194,16 @@ class MainActivity : FlutterActivity() {
         // NOTE: Do NOT clear OsmiumNotificationListenerService.onNotificationPostedCallback!
         // OsmiumNotificationBridge stays alive on the cached persistent FlutterEngine so
         // bidirectional notification mirroring keeps working after MainActivity closes.
+        // HOWEVER, if MainActivity is genuinely exiting / swiped away (NOT a config rotation),
+        // immediately terminate any active remote desktop or file-transfer session so the
+        // persistent headless FlutterEngine NEVER leaves a zombie connection locking the host PC!
+        if (!isChangingConfigurations) {
+            OsmiumNotificationBridge.emitLifecycleEvent("task_removed")
+            try {
+                nativeEmergencyDisconnectAll()
+            } catch (_: Throwable) {
+            }
+        }
         pendingProjectionResult?.success(false)
         pendingProjectionResult = null
         pendingPostNotifPermResult?.success(false)

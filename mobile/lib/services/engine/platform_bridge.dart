@@ -83,6 +83,9 @@ class PlatformBridge {
   static const _networkEventsChannel = EventChannel(
     'com.osmium.mobile/network_events',
   );
+  static const _lifecycleEventsChannel = EventChannel(
+    'com.osmium.mobile/lifecycle_events',
+  );
 
   Stream<NativeInputEvent>? _events;
   Stream<String>? _deepLinks;
@@ -90,6 +93,7 @@ class PlatformBridge {
   Stream<String>? _clipboardEvents;
   Stream<Map<String, dynamic>>? _postedNotifications;
   Stream<String>? _networkEvents;
+  Stream<String>? _lifecycleEvents;
 
   Stream<String> get deepLinks {
     if (!PlatformInfo.supportsNativeVideoBridge) {
@@ -443,6 +447,64 @@ class PlatformBridge {
         .where((e) => e is String && e.isNotEmpty)
         .cast<String>();
     return _networkEvents!;
+  }
+
+  /// Native OS lifecycle signals (`task_removed`, `app_terminating`,
+  /// `background_expiring`, `app_backgrounded`, `app_foregrounded`) emitted
+  /// from Android Activity/Service, iOS/iPadOS AppDelegate, and macOS Window.
+  Stream<String> get lifecycleEvents {
+    if (!PlatformInfo.supportsNativeVideoBridge) {
+      return const Stream.empty();
+    }
+    _lifecycleEvents ??= _lifecycleEventsChannel
+        .receiveBroadcastStream()
+        .where((e) => e is String && e.isNotEmpty)
+        .cast<String>();
+    return _lifecycleEvents!;
+  }
+
+  Future<bool> showSessionStatusNotification({
+    required String title,
+    required String body,
+    bool ongoing = false,
+  }) async {
+    if (!PlatformInfo.supportsNativeVideoBridge) return false;
+    final args = {'title': title, 'body': body, 'ongoing': ongoing};
+    if (Platform.isAndroid) {
+      try {
+        return await _bgNotifyChannel.invokeMethod<bool>(
+              'showSessionStatusNotification',
+              args,
+            ) ??
+            false;
+      } catch (_) {}
+    }
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'showSessionStatusNotification',
+            args,
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> cancelSessionStatusNotification() async {
+    if (!PlatformInfo.supportsNativeVideoBridge) return;
+    if (Platform.isAndroid) {
+      try {
+        await _bgNotifyChannel.invokeMethod<bool>(
+          'cancelSessionStatusNotification',
+        );
+        return;
+      } catch (_) {}
+    }
+    try {
+      await _methodChannel.invokeMethod<bool>(
+        'cancelSessionStatusNotification',
+      );
+    } catch (_) {}
   }
 
   Future<bool> showMirroredNotification({

@@ -346,13 +346,18 @@ class RemoteSessionController extends ChangeNotifier {
 
   bool _disposed = false;
   bool _cancelling = false;
+  bool _backgrounded = false;
+  bool get isBackgrounded => _backgrounded;
   bool _hasReceivedFirstFrame = false;
   bool get hasReceivedFirstFrame => _hasReceivedFirstFrame;
+  Future<void>? _cleanupInFlight;
 
   // `bridge_ready` reached means the host already holds a session handle for
   // us, so a failure must be reported with session_end(failed:true) or the host
   // keeps the slot reserved and rejects the retry with HOST_BUSY.
   bool _bridgeReached = false;
+  bool _connectRequestSent = false;
+  bool _peerRejected = false;
   bool _signalingEndSent = false;
   bool _sessionConfirmed = false;
   bool _sessionEstablished = false;
@@ -465,7 +470,7 @@ class RemoteSessionController extends ChangeNotifier {
     _audioTransportConnected = false;
     _audioTransportAttached = false;
 
-    if (_bridgeReached &&
+    if ((_bridgeReached || (_connectRequestSent && !_peerRejected)) &&
         !_signalingEndSent &&
         _sessionId.isNotEmpty &&
         _request != null) {
@@ -476,6 +481,8 @@ class RemoteSessionController extends ChangeNotifier {
         reason: 'Client round retry',
         failed: true,
       );
+    } else if (_sessionId.isNotEmpty) {
+      signaling.closeDirectSession(_sessionId);
     }
 
     _videoCommunityRelay?.close();
@@ -488,12 +495,12 @@ class RemoteSessionController extends ChangeNotifier {
     _videoRelayLocation = '';
 
     try {
-      await _relayWs?.close();
+      await _relayWs?.close().timeout(const Duration(milliseconds: 400));
     } catch (_) {}
     _relayWs = null;
 
     try {
-      await _audioRelayWs?.close();
+      await _audioRelayWs?.close().timeout(const Duration(milliseconds: 400));
     } catch (_) {}
     _audioRelayWs = null;
 
@@ -529,6 +536,8 @@ class RemoteSessionController extends ChangeNotifier {
     }
 
     _bridgeReached = false;
+    _connectRequestSent = false;
+    _peerRejected = false;
     _signalingEndSent = false;
     _relayAttempts = 0;
   }
@@ -565,6 +574,8 @@ class RemoteSessionController extends ChangeNotifier {
     _pendingCaptcha = null;
     _hasReceivedFirstFrame = false;
     _bridgeReached = false;
+    _connectRequestSent = false;
+    _peerRejected = false;
     _signalingEndSent = false;
     _sessionConfirmed = false;
     _sessionEstablished = false;
@@ -777,6 +788,8 @@ class RemoteSessionController extends ChangeNotifier {
   }) async {
     bool aborted() => _isStale(epoch);
     _bridgeReached = false;
+    _connectRequestSent = false;
+    _peerRejected = false;
     _signalingEndSent = false;
     _relayAttempts = 0;
     _audioTransportConnected = false;
@@ -878,6 +891,7 @@ class RemoteSessionController extends ChangeNotifier {
         return null;
       }
       if (result is ConnectRejectEvent) {
+        _peerRejected = true;
         final numericCode = int.tryParse(result.code.trim());
         if (allowAuthRetry &&
             !authRetried &&
@@ -977,6 +991,7 @@ class RemoteSessionController extends ChangeNotifier {
       if (!reqSent) {
         return const _ConnectRoundOutcome.retry('信令连接已断开');
       }
+      _connectRequestSent = true;
 
       final challenge = await awaitOrReject(
         challengeComp.future,
@@ -1294,6 +1309,12 @@ class RemoteSessionController extends ChangeNotifier {
               _videoRelayLocation = '';
               unawaited(_relayWs?.close());
             },
+            onExhausted: () {
+              final tx = _transportHandle;
+              if (tx != null && !_nativeOpsInFlight.contains(tx.address)) {
+                engine.closeTransport(tx);
+              }
+            },
           );
           relayOk = await connection.start(route);
         } else {
@@ -1489,6 +1510,9 @@ class RemoteSessionController extends ChangeNotifier {
             final granted = PlatformInfo.supportsPermissionHandler
                 ? await Permission.microphone.isGranted
                 : true;
+            if (aborted() || _sessionHandle == null) {
+              return const _ConnectRoundOutcome.terminal('已取消');
+            }
             if (granted) {
               micReady =
                   _localImeMicPaused ||
@@ -1731,6 +1755,12 @@ class RemoteSessionController extends ChangeNotifier {
         if (!peerReady.isCompleted) {
           peerReady.complete(false);
         } else {
+          if (allocation == null &&
+              !aborted() &&
+              _transportHandle?.address == transportAddr &&
+              !_nativeOpsInFlight.contains(transportAddr)) {
+            engine.closeTransport(transport);
+          }
           connectionLost?.call();
         }
       }
@@ -1982,6 +2012,12 @@ class RemoteSessionController extends ChangeNotifier {
                 _audioRelayPumpTimer?.cancel();
                 unawaited(_audioRelayWs?.close());
               },
+              onExhausted: () {
+                if (_audioTransportHandle?.address == audioAddr &&
+                    !_nativeOpsInFlight.contains(audioAddr)) {
+                  engine.closeTransport(audioTransport);
+                }
+              },
             );
             audioConnected = await connection.start(route);
           } else {
@@ -2079,6 +2115,12 @@ class RemoteSessionController extends ChangeNotifier {
         if (!peerReady.isCompleted) {
           peerReady.complete(false);
         } else {
+          if (allocation == null &&
+              !aborted() &&
+              _audioTransportHandle?.address == audioAddr &&
+              !_nativeOpsInFlight.contains(audioAddr)) {
+            engine.closeTransport(audioTransport);
+          }
           connectionLost?.call();
         }
       }
@@ -2585,16 +2627,36 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   void _handleRemoteEnded(String reason) {
-    // The peer already ended the session; never answer with another end.
-    _signalingEndSent = true;
+    final lower = reason.trim().toLowerCase();
+    final peerExplicitlyEnded =
+        lower.contains('host disconnected') ||
+        lower.contains('host stopped') ||
+        lower.contains('host user exited') ||
+        lower.contains('peer ended') ||
+        lower.contains('主机已断开') ||
+        lower.contains('接管');
+    if (peerExplicitlyEnded) {
+      // The peer already ended the session; never answer with another end.
+      _signalingEndSent = true;
+    }
     final req = _request;
     final canAutoReconnect = !_disposed &&
         !_cancelling &&
+        !_backgrounded &&
         _hasReceivedFirstFrame &&
         req != null &&
         _autoReconnectAttempts < _maxAutoReconnectAttempts &&
         isTransientMidSessionDisconnectReason(reason);
-    _cleanupNative(notifySignaling: false);
+    // For local timeout / transport loss (not explicit peer disconnect), notify
+    // signaling with failed:true so the host releases immediately instead of
+    // waiting for its own keepalive timeout.
+    unawaited(
+      _cleanupNative(
+        notifySignaling: !peerExplicitlyEnded,
+        disconnectReason: reason.isNotEmpty ? reason : '连接已断开',
+        failed: !peerExplicitlyEnded,
+      ),
+    );
     if (canAutoReconnect) {
       final attempt = ++_autoReconnectAttempts;
       final epoch = _connectEpoch;
@@ -2671,6 +2733,27 @@ class RemoteSessionController extends ChangeNotifier {
     }
   }
 
+  @visibleForTesting
+  void attachTestRelayAndSessionForTest({
+    required Pointer<Void> sessionHandle,
+    required Pointer<Void> transportHandle,
+    required WebSocket relayWs,
+    required String sessionId,
+    required SessionConnectRequest request,
+  }) {
+    _sessionHandle = sessionHandle;
+    _transportHandle = transportHandle;
+    _relayWs = relayWs;
+    _sessionId = sessionId;
+    _request = request;
+    _phase = SessionPhase.streaming;
+    _hasReceivedFirstFrame = true;
+    _signalingEndSent = false;
+  }
+
+  @visibleForTesting
+  void triggerRemoteEndedForTest(String reason) => _handleRemoteEnded(reason);
+
   void _maybeAutoEnableVirtualDisplay() {
     if (_request?.fileTransferOnly == true ||
         _virtualDisplayAutoApplied ||
@@ -2691,9 +2774,11 @@ class RemoteSessionController extends ChangeNotifier {
       failureStage: failedAt,
       failureReason: message,
     );
-    // Once the host created a session handle for us it keeps the slot until it
-    // sees session_end; without `failed:true` the retry hits HOST_BUSY.
-    if (_bridgeReached &&
+    // Once the client sent connect_request (without rejection) or reached
+    // bridge_ready, notify signaling with `failed:true` so the host aborts
+    // handshake / releases its slot immediately rather than rejecting retries
+    // with HOST_BUSY.
+    if ((_bridgeReached || (_connectRequestSent && !_peerRejected)) &&
         !_signalingEndSent &&
         _sessionId.isNotEmpty &&
         _request != null) {
@@ -2704,8 +2789,10 @@ class RemoteSessionController extends ChangeNotifier {
         reason: message,
         failed: true,
       );
+    } else if (_sessionId.isNotEmpty) {
+      signaling.closeDirectSession(_sessionId);
     }
-    _cleanupNative(notifySignaling: false);
+    unawaited(_cleanupNative(notifySignaling: false));
     _phase = SessionPhase.failed;
     _statusText = message;
     _errorMessage = message;
@@ -3588,9 +3675,26 @@ class RemoteSessionController extends ChangeNotifier {
     _auxChannel?.clearFinishedDirectTransfers();
   }
 
+  void setBackgroundPaused(bool paused) {
+    if (_backgrounded == paused) return;
+    _backgrounded = paused;
+    if (paused) {
+      _autoReconnectTimer?.cancel();
+      _autoReconnectTimer = null;
+      releaseHeldInput(includeKeys: true);
+    }
+    engine.setBackgroundPaused(_sessionHandle, paused);
+  }
+
+  void releaseHeldInput({bool includeKeys = true}) {
+    _cancelPendingClickTimers();
+    engine.releaseHeldInput(_sessionHandle, includeKeys: includeKeys);
+  }
+
   Future<void> disconnect({
     bool notifySignaling = true,
     bool resetState = true,
+    String reason = '用户主动断开',
   }) async {
     _cancelling = true;
     _autoReconnectTimer?.cancel();
@@ -3598,7 +3702,10 @@ class RemoteSessionController extends ChangeNotifier {
     if (resetState) {
       _autoReconnectAttempts = 0;
     }
-    await _cleanupNative(notifySignaling: notifySignaling);
+    await _cleanupNative(
+      notifySignaling: notifySignaling,
+      disconnectReason: reason,
+    );
     if (resetState && !_disposed) {
       _phase = SessionPhase.idle;
       _statusText = '';
@@ -3607,7 +3714,47 @@ class RemoteSessionController extends ChangeNotifier {
     }
   }
 
-  Future<void> _cleanupNative({required bool notifySignaling}) async {
+  Future<void> _cleanupNative({
+    required bool notifySignaling,
+    String disconnectReason = '用户主动断开',
+    bool failed = false,
+  }) async {
+    // Dispatch signaling session_end synchronously FIRST (before any awaits)
+    // so the remote host begins tearing down immediately even if the mobile OS
+    // suspends or terminates the app a few milliseconds later.
+    if (notifySignaling &&
+        !_signalingEndSent &&
+        _sessionId.isNotEmpty &&
+        _request != null) {
+      _signalingEndSent = true;
+      signaling.sendSessionEnd(
+        sessionId: _sessionId,
+        targetDeviceId: _request!.targetDeviceId,
+        reason: disconnectReason,
+        failed: failed,
+      );
+    } else if (_sessionId.isNotEmpty) {
+      signaling.closeDirectSession(_sessionId);
+    }
+
+    final inflight = _cleanupInFlight;
+    if (inflight != null) {
+      await inflight;
+      return;
+    }
+
+    final task = _doCleanupNative();
+    _cleanupInFlight = task;
+    try {
+      await task;
+    } finally {
+      if (identical(_cleanupInFlight, task)) {
+        _cleanupInFlight = null;
+      }
+    }
+  }
+
+  Future<void> _doCleanupNative() async {
     _cancelPendingClickTimers();
     final restoreOrientation = platformBridge.setOrientationLock(0);
     _eventPollTimer?.cancel();
@@ -3627,8 +3774,51 @@ class RemoteSessionController extends ChangeNotifier {
     _relayAckFlushTimer = null;
     _audioRelayPumpTimer?.cancel();
     _audioRelayPumpTimer = null;
+    _relaySilenceTimer?.cancel();
+    _relaySilenceTimer = null;
     _audioTransportConnected = false;
     _audioTransportAttached = false;
+
+    // Stop the native session BEFORE closing relay WebSockets so the final
+    // Disconnect packet enqueued into m_RelayHighSendQueue by
+    // OsmiumMobile_StopSession is flushed onto the open WebSocket wire.
+    final sess = _sessionHandle;
+    _sessionHandle = null;
+    if (sess != null) {
+      engine.stopSession(sess);
+    }
+
+    final relayWs = _relayWs;
+    final videoTx = _transportHandle;
+    if (relayWs != null && videoTx != null) {
+      _flushRelayOutgoing(relayWs, videoTx);
+    }
+    final audioRelayWs = _audioRelayWs;
+    final audioTx = _audioTransportHandle;
+    if (audioRelayWs != null && audioTx != null) {
+      _flushRelayOutgoing(audioRelayWs, audioTx);
+    }
+
+    _videoCommunityRelay?.close();
+    _videoCommunityRelay = null;
+    _audioCommunityRelay?.close();
+    _audioCommunityRelay = null;
+    _relayBound.clear();
+    _videoRelayLocation = '';
+
+    _relayWs = null;
+    if (relayWs != null) {
+      try {
+        await relayWs.close().timeout(const Duration(milliseconds: 400));
+      } catch (_) {}
+    }
+
+    _audioRelayWs = null;
+    if (audioRelayWs != null) {
+      try {
+        await audioRelayWs.close().timeout(const Duration(milliseconds: 400));
+      } catch (_) {}
+    }
 
     await _nativeInputSub?.cancel();
     _nativeInputSub = null;
@@ -3660,46 +3850,10 @@ class RemoteSessionController extends ChangeNotifier {
     _auxChannel?.dispose();
     _auxChannel = null;
 
-    if (notifySignaling &&
-        !_signalingEndSent &&
-        _sessionId.isNotEmpty &&
-        _request != null) {
-      _signalingEndSent = true;
-      signaling.sendSessionEnd(
-        sessionId: _sessionId,
-        targetDeviceId: _request!.targetDeviceId,
-        reason: '用户主动断开',
-      );
-    }
-
     if (_pointerCaptureActive) {
       _pointerCaptureActive = false;
       await platformBridge.setPointerCapture(false);
     }
-
-    if (_sessionHandle != null) {
-      engine.stopSession(_sessionHandle);
-      _sessionHandle = null;
-    }
-
-    _videoCommunityRelay?.close();
-    _videoCommunityRelay = null;
-    _audioCommunityRelay?.close();
-    _audioCommunityRelay = null;
-    _relaySilenceTimer?.cancel();
-    _relaySilenceTimer = null;
-    _relayBound.clear();
-    _videoRelayLocation = '';
-
-    try {
-      await _relayWs?.close();
-    } catch (_) {}
-    _relayWs = null;
-
-    try {
-      await _audioRelayWs?.close();
-    } catch (_) {}
-    _audioRelayWs = null;
 
     final audioTransport = _audioTransportHandle;
     _audioTransportHandle = null;
@@ -3744,7 +3898,7 @@ class RemoteSessionController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    disconnect(notifySignaling: true, resetState: false);
+    unawaited(disconnect(notifySignaling: true, resetState: false));
     super.dispose();
   }
 }

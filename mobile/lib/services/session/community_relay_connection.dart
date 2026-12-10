@@ -14,10 +14,16 @@ typedef OpenRelayRoute = Future<bool> Function(
 class CommunityRelayConnection {
   static const int recoveryTimeoutSeconds = 30;
 
-  CommunityRelayConnection(this.signaling, this.open, this.closeSocket);
+  CommunityRelayConnection(
+    this.signaling,
+    this.open,
+    this.closeSocket, {
+    this.onExhausted,
+  });
   final SignalingClient signaling;
   final OpenRelayRoute open;
   final void Function() closeSocket;
+  final void Function()? onExhausted;
   final _initial = Completer<bool>();
   final _seen = <String>{};
   StreamSubscription<RelayFallbackEvent>? _subscription;
@@ -48,9 +54,15 @@ class CommunityRelayConnection {
       }
       _queueDeadlineExtended = true;
       _deadline?.cancel();
-      _deadline = Timer(const Duration(seconds: 135), close);
+      _deadline = Timer(
+        const Duration(seconds: 135),
+        () => close(external: false),
+      );
     });
-    _deadline = Timer(const Duration(seconds: 40), close);
+    _deadline = Timer(
+      const Duration(seconds: 40),
+      () => close(external: false),
+    );
     _switch(signaling.latestRelayRoute(first));
     return _initial.future;
   }
@@ -69,7 +81,7 @@ class CommunityRelayConnection {
     _recoveryDeadline?.cancel();
     _recoveryDeadline = Timer(
       const Duration(seconds: recoveryTimeoutSeconds),
-      close,
+      () => close(external: false),
     );
     void requestReplacement() {
       if (_closed || !_recovering) return;
@@ -98,7 +110,7 @@ class CommunityRelayConnection {
         _startRecovery(_lastRoute!);
         return;
       }
-      close();
+      close(external: false);
       return;
     }
     if (route.routeId.isEmpty || !_seen.add(route.routeId)) return;
@@ -140,7 +152,7 @@ class CommunityRelayConnection {
     }());
   }
 
-  void close() {
+  void close({bool external = true}) {
     if (_closed) return;
     _closed = true;
     _deadline?.cancel();
@@ -149,6 +161,9 @@ class CommunityRelayConnection {
     unawaited(_queueSubscription?.cancel());
     closeSocket();
     if (!_initial.isCompleted) _initial.complete(false);
+    if (!external) {
+      onExhausted?.call();
+    }
   }
 }
 

@@ -1685,6 +1685,35 @@ public sealed partial class SignalingClient : IDisposable
         });
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(string SessionId, string TargetDeviceId, string Reason, string? Role, bool Failed, long QueuedTickMs)> _pendingSessionEnds = new();
+
+    private async Task FlushPendingSessionEndsAsync()
+    {
+        if (!_isTransportRegistered) return;
+        long now = Environment.TickCount64;
+        while (_pendingSessionEnds.TryDequeue(out var item))
+        {
+            if (now - item.QueuedTickMs > 60000) continue;
+            if (!_isTransportRegistered) break;
+            try
+            {
+                await SendJsonAsync(new
+                {
+                    type = "session_end",
+                    sessionId = item.SessionId,
+                    targetDeviceId = item.TargetDeviceId,
+                    reason = item.Reason,
+                    role = item.Role,
+                    failed = item.Failed
+                });
+            }
+            catch
+            {
+                break;
+            }
+        }
+    }
+
     public async Task SendSessionEndAsync(string sessionId, string targetDeviceId, string reason, string? role = null,
         bool failed = false)
     {
@@ -1695,7 +1724,13 @@ public sealed partial class SignalingClient : IDisposable
             return;
         }
 
-        if (!_isTransportRegistered) return;
+        if (!_isTransportRegistered)
+        {
+            // Queue so the signaling server clears IsBeingControlled immediately upon reconnect.
+            while (_pendingSessionEnds.Count >= 8) _pendingSessionEnds.TryDequeue(out _);
+            _pendingSessionEnds.Enqueue((sessionId, targetDeviceId, reason, role, failed, Environment.TickCount64));
+            return;
+        }
         await SendJsonAsync(new
         {
             type = "session_end",

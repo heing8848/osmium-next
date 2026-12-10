@@ -266,6 +266,7 @@ OSMIUM_API int32_t Osmium_RefreshTransportCandidates(
     char* outLocalCandidatesJson,
     int32_t jsonBufLen);
 
+OSMIUM_API void Osmium_CloseTransport(void* transport);
 OSMIUM_API void Osmium_DestroyTransport(void* transport);
 
 OSMIUM_API int32_t Osmium_ConnectPeerP2P(
@@ -333,6 +334,9 @@ OSMIUM_API int32_t Osmium_StartHostAuxOnly(
 
 OSMIUM_API void Osmium_StopHostSession(void* hostHandle);
 OSMIUM_API void Osmium_StopHostSessionEx(void* hostHandle, int32_t keepVirtualDisplay);
+// Returns milliseconds elapsed since the last authenticated wire packet received from the peer
+// (or -1 if the host handle is null/stopped). Used to confirm peer death cleanly without false drops.
+OSMIUM_API int64_t Osmium_HostGetPeerSilenceMs(void* hostHandle);
 OSMIUM_API int32_t Osmium_AttachHostAudioTransport(void* hostHandle, void* audioTransport);
 OSMIUM_API void Osmium_HostAllowPrivacyScreen(void* hostHandle, const wchar_t* wallpaperPath);
 OSMIUM_API void Osmium_HostConfigurePrivacyScreen(

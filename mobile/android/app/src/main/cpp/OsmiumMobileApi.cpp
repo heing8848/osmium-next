@@ -24,11 +24,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -141,6 +143,7 @@ namespace
         std::deque<PendingInputAction> pendingInputs;
         std::atomic<bool> resetReassembler{false};
         std::atomic<bool> auxOnlyMode{false};
+        std::atomic<bool> backgroundPaused{false};
         std::atomic<bool> hasLastAbsMouse{false};
         std::atomic<bool> lastAbsMouseReliableSent{false};
         std::atomic<float> lastAbsMouseX{0.5f};
@@ -384,6 +387,9 @@ namespace
         }
     };
 
+    std::mutex g_ActiveSessionsMutex;
+    std::set<MobileSessionContext*> g_ActiveSessions;
+
     void RecvLoop(MobileSessionContext* ctx)
     {
         SetCurrentThreadRealtimePriority(-10);
@@ -472,15 +478,15 @@ namespace
                 lastStatsMs = nowMs;
             }
 
-            // Detect peer timeout: must exceed both the host keepalive and Cloud Relay v2's
-            // 30-second route-recovery window so mid-session relay failovers never race ahead.
+            // Detect peer timeout: clients send Ping every 250ms; 15s (direct) / 22s (relay)
+            // tolerates transient roams while preventing 42s zombie stalls.
             const uint64_t transportAuthRxMs = ctx->transport->GetLastAuthRxMs();
             const uint64_t effectiveRxMs =
                 (transportAuthRxMs > lastRxMs && transportAuthRxMs <= nowMs) ? transportAuthRxMs : lastRxMs;
             const uint64_t peerTimeoutMs =
                 (ctx->transport->GetRoute() == static_cast<int32_t>(TransportRoute::CloudRelay))
-                    ? 42000ULL
-                    : 30000ULL;
+                    ? 22000ULL
+                    : 15000ULL;
             if (nowMs >= effectiveRxMs && nowMs - effectiveRxMs > peerTimeoutMs)
             {
                 ctx->sessionActive.store(false, std::memory_order_release);
@@ -866,7 +872,8 @@ namespace
                 ctx->droppedFrames.fetch_add(gateDropped, std::memory_order_relaxed);
             }
 
-            if (ctx->decoder.IsSurfaceStale() || !ctx->decoder.HasSurface())
+            const bool bgPaused = ctx->backgroundPaused.load(std::memory_order_acquire);
+            if (!bgPaused && (ctx->decoder.IsSurfaceStale() || !ctx->decoder.HasSurface()))
             {
                 const uint64_t nowMs = MobileTransport::NowMillis();
                 if (nowMs - lastSurfaceRebindReqMs >= 1000ULL)
@@ -881,6 +888,7 @@ namespace
             // near-full queue, with a long cooldown so high-FPS hosts (e.g. 120/240fps) never
             // self-trigger continuous IDR storms when the phone display runs at 60-120Hz.
             const bool severeBacklog =
+                !bgPaused &&
                 !gateWaiting &&
                 ((queueSpanMs >= 250ULL && queuedAfterPop >= 12) ||
                     queuedAfterPop >= (osmium::kVideoMaxQueuedFrames * 3) / 4);
@@ -897,6 +905,10 @@ namespace
 
             auto checkZeroFpsWatchdog = [&]() -> bool
             {
+                if (ctx->backgroundPaused.load(std::memory_order_acquire))
+                {
+                    return false;
+                }
                 const uint64_t nowMs = MobileTransport::NowMillis();
                 const uint64_t lastChunk = ctx->lastVideoChunkMs.load(std::memory_order_relaxed);
                 const uint64_t lastRender = ctx->lastRenderedMs.load(std::memory_order_relaxed);
@@ -1264,6 +1276,12 @@ extern "C"
         return status;
     }
 
+    void OsmiumMobile_CloseTransport(void* transport)
+    {
+        if (!transport) return;
+        static_cast<MobileTransport*>(transport)->Close();
+    }
+
     void OsmiumMobile_DestroyTransport(void* transport)
     {
         if (!transport) return;
@@ -1325,6 +1343,10 @@ extern "C"
         {
             ctx->decodeThread = std::thread(DecodeLoop, ctx);
         }
+        {
+            std::lock_guard<std::mutex> lock(g_ActiveSessionsMutex);
+            g_ActiveSessions.insert(ctx);
+        }
         *outSession = ctx;
         LOGI("Mobile session started (surface=%lld, auxOnly=%d)",
              static_cast<long long>(surfaceHandleId), isAuxOnly ? 1 : 0);
@@ -1361,10 +1383,38 @@ extern "C"
         return 1;
     }
 
+    void OsmiumMobile_SetBackgroundPaused(void* session, int32_t paused)
+    {
+        if (!session) return;
+        auto* ctx = static_cast<MobileSessionContext*>(session);
+        const bool wantPause = (paused != 0);
+        const bool wasPaused = ctx->backgroundPaused.exchange(wantPause, std::memory_order_acq_rel);
+        if (wantPause && !wasPaused)
+        {
+            // Immediately release any held mouse buttons or keyboard keys before backgrounding.
+            OsmiumMobile_ReleaseHeldInput(session, 1);
+        }
+        else if (!wantPause && wasPaused)
+        {
+            // Coming back to foreground: refresh timestamps and ask for 1 fresh keyframe.
+            ctx->lastRenderedMs.store(MobileTransport::NowMillis(), std::memory_order_release);
+            if (!ctx->auxOnlyMode.load(std::memory_order_acquire))
+            {
+                ctx->RequestIdr(0);
+            }
+        }
+    }
+
     void OsmiumMobile_StopSession(void* session)
     {
         if (!session) return;
         auto* ctx = static_cast<MobileSessionContext*>(session);
+        {
+            std::lock_guard<std::mutex> lock(g_ActiveSessionsMutex);
+            g_ActiveSessions.erase(ctx);
+        }
+        // Release any held keys/mouse buttons cleanly before sending Disconnect.
+        OsmiumMobile_ReleaseHeldInput(session, 1);
         ctx->stopFlag.store(true, std::memory_order_release);
         ctx->sessionActive.store(false, std::memory_order_release);
         ctx->frameQueueCv.notify_all();
@@ -1376,16 +1426,36 @@ extern "C"
             MobileTransport* at = ctx->audioTransport.exchange(nullptr, std::memory_order_acq_rel);
             if (at)
             {
+                const bool isRelay = (at->GetRoute() == static_cast<int32_t>(TransportRoute::CloudRelay));
+                const int bursts = isRelay ? 1 : 2;
                 osmium::proto::AppPacketHeader disc{};
-                at->SendEncrypted(osmium::proto::AppPacketType::Disconnect, &disc, sizeof(disc));
-                at->Close();
+                for (int i = 0; i < bursts; ++i)
+                {
+                    at->SendEncrypted(osmium::proto::AppPacketType::Disconnect, &disc, sizeof(disc));
+                    if (i + 1 < bursts) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                }
+                if (!isRelay)
+                {
+                    at->Close();
+                }
             }
         }
 
         if (ctx->transport)
         {
+            const bool isRelay = (ctx->transport->GetRoute() == static_cast<int32_t>(TransportRoute::CloudRelay));
+            const int bursts = isRelay ? 1 : 3;
             osmium::proto::AppPacketHeader disc{};
-            ctx->transport->SendEncrypted(osmium::proto::AppPacketType::Disconnect, &disc, sizeof(disc));
+            for (int i = 0; i < bursts; ++i)
+            {
+                ctx->transport->SendEncrypted(osmium::proto::AppPacketType::Disconnect, &disc, sizeof(disc));
+                if (i + 1 < bursts) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            if (!isRelay)
+            {
+                // Brief flush window so direct UDP Disconnect datagrams leave the kernel buffer.
+                std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            }
         }
 
         if (ctx->recvThread.joinable()) ctx->recvThread.join();
@@ -2155,8 +2225,8 @@ extern "C"
                         (authRxMs > lastRxMs && authRxMs <= curMs) ? authRxMs : lastRxMs;
                     const uint64_t timeoutMs =
                         (transport->GetRoute() == static_cast<int32_t>(TransportRoute::CloudRelay))
-                            ? 38000ULL
-                            : 25000ULL;
+                            ? 18000ULL
+                            : 12000ULL;
                     if (curMs >= effectiveRxMs && curMs - effectiveRxMs > timeoutMs)
                     {
                         PushEventStr(4, "主控端连接超时");
@@ -2395,11 +2465,89 @@ extern "C"
         }
         if (ctx->transport && ctx->transport->IsConnected())
         {
+            const bool isRelay = (ctx->transport->GetRoute() == static_cast<int32_t>(TransportRoute::CloudRelay));
+            const int bursts = isRelay ? 1 : 3;
             osmium::proto::AppPacketHeader disc{};
-            ctx->transport->SendEncrypted(osmium::proto::AppPacketType::Disconnect, &disc, sizeof(disc));
+            for (int i = 0; i < bursts; ++i)
+            {
+                ctx->transport->SendEncrypted(osmium::proto::AppPacketType::Disconnect, &disc, sizeof(disc));
+                if (i + 1 < bursts) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            if (!isRelay)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            }
         }
         if (ctx->recvThread.joinable()) ctx->recvThread.join();
         delete ctx;
+    }
+
+    void OsmiumMobile_EmergencyDisconnectAll(void)
+    {
+        LOGI("OsmiumMobile_EmergencyDisconnectAll invoked by OS lifecycle hook");
+        {
+            std::lock_guard<std::mutex> lock(g_ActiveSessionsMutex);
+            for (MobileSessionContext* ctx : g_ActiveSessions)
+            {
+                if (!ctx) continue;
+                OsmiumMobile_ReleaseHeldInput(ctx, 1);
+                ctx->stopFlag.store(true, std::memory_order_release);
+                ctx->sessionActive.store(false, std::memory_order_release);
+                ctx->frameQueueCv.notify_all();
+                ctx->audio.StopMicCapture();
+                if (MobileTransport* at = ctx->audioTransport.load(std::memory_order_acquire))
+                {
+                    osmium::proto::AppPacketHeader disc{};
+                    at->SendEncrypted(osmium::proto::AppPacketType::Disconnect, &disc, sizeof(disc));
+                    if (at->GetRoute() != static_cast<int32_t>(TransportRoute::CloudRelay))
+                    {
+                        at->Close();
+                    }
+                }
+                if (ctx->transport)
+                {
+                    const bool isRelay =
+                        (ctx->transport->GetRoute() == static_cast<int32_t>(TransportRoute::CloudRelay));
+                    const int bursts = isRelay ? 1 : 3;
+                    osmium::proto::AppPacketHeader disc{};
+                    for (int i = 0; i < bursts; ++i)
+                    {
+                        ctx->transport->SendEncrypted(osmium::proto::AppPacketType::Disconnect, &disc, sizeof(disc));
+                        if (i + 1 < bursts) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    }
+                    if (!isRelay)
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(6));
+                        ctx->transport->Close();
+                    }
+                }
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_ActiveHostMutex);
+            if (g_ActiveHostCtx)
+            {
+                g_ActiveHostCtx->stopFlag.store(true, std::memory_order_release);
+                if (g_ActiveHostCtx->transport && g_ActiveHostCtx->transport->IsConnected())
+                {
+                    const bool isRelay =
+                        (g_ActiveHostCtx->transport->GetRoute() == static_cast<int32_t>(TransportRoute::CloudRelay));
+                    const int bursts = isRelay ? 1 : 3;
+                    osmium::proto::AppPacketHeader disc{};
+                    for (int i = 0; i < bursts; ++i)
+                    {
+                        g_ActiveHostCtx->transport->SendEncrypted(
+                            osmium::proto::AppPacketType::Disconnect, &disc, sizeof(disc));
+                        if (i + 1 < bursts) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    }
+                    if (!isRelay)
+                    {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(6));
+                        g_ActiveHostCtx->transport->Close();
+                    }
+                }
+            }
+        }
     }
 
     int32_t OsmiumMobile_PollHostEvent(
@@ -2466,6 +2614,22 @@ extern "C"
             ptsUs > 0 ? static_cast<uint64_t>(ptsUs) : 0ULL);
         env->ReleaseByteArrayElements(dataArr, elems, JNI_ABORT);
         return ok ? JNI_TRUE : JNI_FALSE;
+    }
+
+    JNIEXPORT void JNICALL
+    Java_com_osmium_osmium_1mobile_MainActivity_nativeEmergencyDisconnectAll(
+        JNIEnv* /*env*/,
+        jclass /*clazz*/)
+    {
+        OsmiumMobile_EmergencyDisconnectAll();
+    }
+
+    JNIEXPORT void JNICALL
+    Java_com_osmium_osmium_1mobile_NotificationSyncService_nativeEmergencyDisconnectAll(
+        JNIEnv* /*env*/,
+        jclass /*clazz*/)
+    {
+        OsmiumMobile_EmergencyDisconnectAll();
     }
 #endif
 }

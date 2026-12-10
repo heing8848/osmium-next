@@ -168,6 +168,7 @@ public sealed partial class SignalingClient : IDisposable
                     CompletePendingRegister(true);
                     CompletePendingPong(true);
                     SetState(SignalingConnectionState.Connected, $"Connected ({ObservedPublicIp})");
+                    _ = FlushPendingSessionEndsAsync();
 
                     bool tokenChangedInFlight = !string.Equals(_ltoken, _registeredLtoken, StringComparison.Ordinal);
                     if (tokenChangedInFlight)
@@ -534,6 +535,7 @@ public sealed partial class SignalingClient : IDisposable
                     break;
                 }
                 case "incoming_connect":
+                case "connect_request":
                 {
                     var args = new IncomingConnectEventArgs
                     {

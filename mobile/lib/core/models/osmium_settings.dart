@@ -22,6 +22,45 @@ enum ThemePreference { system, light, dark, monetSystem }
 
 enum VideoCodecPref { auto, h264, hevc, av1 }
 
+enum BackgroundSessionPolicy {
+  /// Default: keep remote session alive for a 15-second grace period when
+  /// switching away, then disconnect cleanly so the host never stays locked.
+  grace15s,
+
+  /// Disconnect immediately as soon as the app returns to the home screen.
+  immediate,
+
+  /// Keep remote session alive in the background as long as the OS allows
+  /// (Android displays an ongoing notification; iOS disconnects cleanly just
+  /// before OS background task suspension).
+  keepAlive,
+}
+
+extension BackgroundSessionPolicyLabels on BackgroundSessionPolicy {
+  String get label => switch (this) {
+    BackgroundSessionPolicy.grace15s => '退回桌面 15 秒后断开（推荐）',
+    BackgroundSessionPolicy.immediate => '退回桌面立即断开',
+    BackgroundSessionPolicy.keepAlive => '后台保持连接',
+  };
+
+  String get shortLabel => switch (this) {
+    BackgroundSessionPolicy.grace15s => '15秒后断开',
+    BackgroundSessionPolicy.immediate => '立即断开',
+    BackgroundSessionPolicy.keepAlive => '后台保持',
+  };
+
+  String get description => switch (this) {
+    BackgroundSessionPolicy.grace15s =>
+      '切出去回消息或看验证码不会掉线，离开 15 秒后自动彻底断开并释放电脑；划掉应用立即断开',
+    BackgroundSessionPolicy.immediate =>
+      '回到桌面或切换应用时立即彻底断开，防止误留后台连接；划掉应用立即断开',
+    BackgroundSessionPolicy.keepAlive =>
+      PlatformInfo.isIOS
+          ? '退回后台尽可能保持连接，在 iOS 系统冻结前自动干净断开；划掉应用立即断开'
+          : '退回后台继续保持连接并显示常驻状态通知，方便随时切回；划掉应用立即断开',
+  };
+}
+
 enum PreferredKeyboardType {
   /// Platform soft keyboard / system IME (Chinese, voice, emojis)
   systemIme,
@@ -170,6 +209,7 @@ class OsmiumSettings {
     this.foldableSquareBottomDock = true,
     this.tabletShortcutBarEnabled = true,
     this.mapCmdToCtrlOnRemote = true,
+    this.backgroundSessionPolicy = BackgroundSessionPolicy.grace15s,
     this.settingsSchemaVersion = 4,
   });
 
@@ -333,6 +373,7 @@ class OsmiumSettings {
   final bool foldableSquareBottomDock;
   final bool tabletShortcutBarEnabled;
   final bool mapCmdToCtrlOnRemote;
+  final BackgroundSessionPolicy backgroundSessionPolicy;
   final int settingsSchemaVersion;
 
   List<CustomKeyCombo> get effectiveKeyCombos =>
@@ -557,6 +598,7 @@ class OsmiumSettings {
     bool? foldableSquareBottomDock,
     bool? tabletShortcutBarEnabled,
     bool? mapCmdToCtrlOnRemote,
+    BackgroundSessionPolicy? backgroundSessionPolicy,
     int? settingsSchemaVersion,
   }) {
     return OsmiumSettings(
@@ -678,6 +720,8 @@ class OsmiumSettings {
       tabletShortcutBarEnabled:
           tabletShortcutBarEnabled ?? this.tabletShortcutBarEnabled,
       mapCmdToCtrlOnRemote: mapCmdToCtrlOnRemote ?? this.mapCmdToCtrlOnRemote,
+      backgroundSessionPolicy:
+          backgroundSessionPolicy ?? this.backgroundSessionPolicy,
       settingsSchemaVersion:
           settingsSchemaVersion ?? this.settingsSchemaVersion,
     );
@@ -770,6 +814,7 @@ class OsmiumSettings {
     'foldableSquareBottomDock': foldableSquareBottomDock,
     'tabletShortcutBarEnabled': tabletShortcutBarEnabled,
     'mapCmdToCtrlOnRemote': mapCmdToCtrlOnRemote,
+    'backgroundSessionPolicy': backgroundSessionPolicy.index,
     'settingsSchemaVersion': settingsSchemaVersion,
   };
 
@@ -995,6 +1040,11 @@ class OsmiumSettings {
       foldableSquareBottomDock: json['foldableSquareBottomDock'] != false,
       tabletShortcutBarEnabled: json['tabletShortcutBarEnabled'] != false,
       mapCmdToCtrlOnRemote: json['mapCmdToCtrlOnRemote'] != false,
+      backgroundSessionPolicy: enumAt(
+        BackgroundSessionPolicy.values,
+        json['backgroundSessionPolicy'],
+        BackgroundSessionPolicy.grace15s,
+      ),
       settingsSchemaVersion: 4,
     );
   }

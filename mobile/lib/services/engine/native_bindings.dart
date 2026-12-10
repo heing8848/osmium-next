@@ -275,6 +275,16 @@ class NativeBindings {
           )
         >('OsmiumMobile_AuthenticateClient');
 
+    try {
+      closeTransport = _lib
+          .lookupFunction<
+            Void Function(Pointer<Void>),
+            void Function(Pointer<Void>)
+          >('OsmiumMobile_CloseTransport');
+    } catch (_) {
+      closeTransport = null;
+    }
+
     destroyTransport = _lib
         .lookupFunction<
           Void Function(Pointer<Void>),
@@ -302,6 +312,25 @@ class NativeBindings {
           Void Function(Pointer<Void>),
           void Function(Pointer<Void>)
         >('OsmiumMobile_StopSession');
+
+    try {
+      setBackgroundPaused = _lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Int32),
+            void Function(Pointer<Void>, int)
+          >('OsmiumMobile_SetBackgroundPaused');
+    } catch (_) {
+      setBackgroundPaused = null;
+    }
+
+    try {
+      emergencyDisconnectAll = _lib
+          .lookupFunction<Void Function(), void Function()>(
+            'OsmiumMobile_EmergencyDisconnectAll',
+          );
+    } catch (_) {
+      emergencyDisconnectAll = null;
+    }
 
     attachAudioTransport = _lib
         .lookupFunction<
@@ -360,6 +389,16 @@ class NativeBindings {
           Void Function(Pointer<Void>, Uint16, Uint16, Int32, Int32),
           void Function(Pointer<Void>, int, int, int, int)
         >('OsmiumMobile_SendKey');
+
+    try {
+      releaseHeldInput = _lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Int32),
+            void Function(Pointer<Void>, int)
+          >('OsmiumMobile_ReleaseHeldInput');
+    } catch (_) {
+      releaseHeldInput = null;
+    }
 
     sendUnicodeText = _lib
         .lookupFunction<
@@ -664,6 +703,7 @@ class NativeBindings {
     int,
   )
   authenticateClient;
+  late final void Function(Pointer<Void>)? closeTransport;
   late final void Function(Pointer<Void>) destroyTransport;
 
   late final int Function(
@@ -674,6 +714,8 @@ class NativeBindings {
   )
   startSession;
   late final void Function(Pointer<Void>) stopSession;
+  late final void Function(Pointer<Void>, int)? setBackgroundPaused;
+  late final void Function()? emergencyDisconnectAll;
   late final int Function(Pointer<Void>, Pointer<Void>) attachAudioTransport;
   late final void Function(Pointer<Void>, int) updateSurface;
   late final int Function(Pointer<Void>, Pointer<OsmiumMobileStatsStruct>)
@@ -690,6 +732,7 @@ class NativeBindings {
   late final void Function(Pointer<Void>, int, int) sendMouseButton;
   late final void Function(Pointer<Void>, int, int) sendMouseWheel;
   late final void Function(Pointer<Void>, int, int, int, int) sendKey;
+  late final void Function(Pointer<Void>, int)? releaseHeldInput;
   late final void Function(Pointer<Void>, Pointer<Utf8>, int) sendUnicodeText;
   late final void Function(
     Pointer<Void>,

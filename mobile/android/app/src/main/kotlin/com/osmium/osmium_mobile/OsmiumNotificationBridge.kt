@@ -32,6 +32,8 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object OsmiumNotificationBridge {
     const val MIRROR_NOTIF_CHANNEL_ID = "osmium_mirrored_notifications"
+    const val SESSION_STATUS_CHANNEL_ID = "osmium_session_status"
+    const val SESSION_STATUS_NOTIF_ID = 47992
     const val EXTRA_OPEN_TAB = "osmium_open_tab"
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -45,6 +47,9 @@ object OsmiumNotificationBridge {
 
     @Volatile
     private var networkSink: EventChannel.EventSink? = null
+
+    @Volatile
+    private var lifecycleSink: EventChannel.EventSink? = null
 
     fun ensureMirroredChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -118,6 +123,19 @@ object OsmiumNotificationBridge {
             }
         })
 
+        EventChannel(
+            engine.dartExecutor.binaryMessenger,
+            "com.osmium.mobile/lifecycle_events"
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                lifecycleSink = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                lifecycleSink = null
+            }
+        })
+
         MethodChannel(
             engine.dartExecutor.binaryMessenger,
             "com.osmium.mobile/background_notifications"
@@ -155,6 +173,15 @@ object OsmiumNotificationBridge {
                 "requestIgnoreBatteryOptimizations" -> {
                     result.success(requestIgnoreBatteryOptimizations(ctx))
                 }
+                "showSessionStatusNotification" -> {
+                    val title = call.argument<String>("title")?.trim() ?: ""
+                    val body = call.argument<String>("body")?.trim() ?: ""
+                    val ongoing = call.argument<Boolean>("ongoing") ?: false
+                    result.success(showSessionStatusNotification(ctx, title, body, ongoing))
+                }
+                "cancelSessionStatusNotification" -> {
+                    result.success(cancelSessionStatusNotification(ctx))
+                }
                 else -> result.notImplemented()
             }
         }
@@ -166,6 +193,72 @@ object OsmiumNotificationBridge {
                 networkSink?.success(reason)
             } catch (_: Exception) {
             }
+        }
+    }
+
+    fun emitLifecycleEvent(event: String) {
+        mainHandler.post {
+            try {
+                lifecycleSink?.success(event)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun showSessionStatusNotification(
+        context: Context,
+        title: String,
+        body: String,
+        ongoing: Boolean
+    ): Boolean {
+        return try {
+            if (!isPostNotificationsGranted(context)) return false
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val ch = NotificationChannel(
+                    SESSION_STATUS_CHANNEL_ID,
+                    "远程连接状态",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "后台连接倒计时与断开提醒"
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+                nm.createNotificationChannel(ch)
+            }
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val pi = PendingIntent.getActivity(context, SESSION_STATUS_NOTIF_ID, openIntent, piFlags)
+            val notif = NotificationCompat.Builder(context, SESSION_STATUS_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_osmium_notify)
+                .setContentTitle(title.ifEmpty { "Osmium Next" })
+                .setContentText(body)
+                .setOngoing(ongoing)
+                .setAutoCancel(!ongoing)
+                .setSilent(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(SESSION_STATUS_NOTIF_ID, notif)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun cancelSessionStatusNotification(context: Context): Boolean {
+        return try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+            nm.cancel(SESSION_STATUS_NOTIF_ID)
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 

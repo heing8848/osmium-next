@@ -86,6 +86,11 @@ public sealed partial class MainWindow : Window
         App.Engine.Coordinator.HostSessionStarted += info =>
             DispatcherQueue.TryEnqueue(() => OnHostSessionStarted(info));
         App.Engine.Coordinator.HostSessionEnded += _ => DispatcherQueue.TryEnqueue(OnHostSessionEnded);
+        App.Engine.Coordinator.FileTransferHostChanged += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            SyncTrayIconVisibility();
+            UpdateTrayTooltip();
+        });
         App.Engine.QuickLaunch.AppLaunchedOnHost += args =>
             DispatcherQueue.TryEnqueue(() => OnQuickLaunchAppStartedOnHost(args));
         App.Engine.NotificationMirror.RemoteNotificationReceived += dto =>
@@ -514,6 +519,13 @@ public sealed partial class MainWindow : Window
 
     private void OnHostSessionStarted(HostSessionActiveInfo info)
     {
+        // Guard against queued UI callbacks arriving after the host session already ended
+        // (prevents permanent RemoteLockOverlay / red taskbar lockup on fast disconnect races).
+        if (!App.Engine.Coordinator.IsHostStreaming)
+        {
+            OnHostSessionEnded();
+            return;
+        }
         var settings = App.Engine.SettingsService.Settings;
         if (!info.IsFileTransferOnly)
         {
@@ -657,6 +669,13 @@ public sealed partial class MainWindow : Window
 
     private void UpdateRemoteLockDuration()
     {
+        // Self-healing reconciliation: if the underlying host session has already ended,
+        // exit the remote lock overlay immediately so the window can NEVER stay stuck!
+        if (!App.Engine.Coordinator.IsHostStreaming)
+        {
+            OnHostSessionEnded();
+            return;
+        }
         var elapsed = DateTimeOffset.UtcNow - _remoteLockStartedAtUtc;
         if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
         RemoteLockDurationValueText.Text = elapsed.TotalHours >= 1
@@ -666,10 +685,36 @@ public sealed partial class MainWindow : Window
 
     private void BtnRemoteLockDisconnect_Click(object sender, RoutedEventArgs e)
     {
+        if (!App.Engine.Coordinator.IsHostStreaming)
+        {
+            OnHostSessionEnded();
+            return;
+        }
         if (_remoteLockDisconnecting) return;
         _remoteLockDisconnecting = true;
         BtnRemoteLockDisconnect.IsEnabled = false;
-        _ = Task.Run(() => App.Engine.Coordinator.StopHostSession());
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                App.Engine.Coordinator.StopHostSession();
+            }
+            finally
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!App.Engine.Coordinator.IsHostStreaming && _isRemoteWindowLocked)
+                    {
+                        OnHostSessionEnded();
+                    }
+                    else if (_isRemoteWindowLocked)
+                    {
+                        _remoteLockDisconnecting = false;
+                        BtnRemoteLockDisconnect.IsEnabled = true;
+                    }
+                });
+            }
+        });
     }
 
     private void OnQuickLaunchAppStartedOnHost(Osmium.Core.Services.QuickLaunchHostStartedEventArgs args)
@@ -710,7 +755,8 @@ public sealed partial class MainWindow : Window
         EnsureTrayIcon();
         var s = App.Engine.SettingsService.Settings;
         bool show = s.CloseToTray || s.HideToTrayOnMinimize || s.EnableNotificationMirroring ||
-                    _isHiddenInTray || App.Engine.Coordinator.IsHostStreaming;
+                    _isHiddenInTray || App.Engine.Coordinator.IsHostStreaming ||
+                    App.Engine.Coordinator.ActiveFileTransferHostCount > 0;
         _trayIcon?.SetVisible(show, BuildTrayTooltip());
     }
 

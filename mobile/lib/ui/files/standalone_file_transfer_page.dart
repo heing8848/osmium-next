@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../core/layout/device_form_factor.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
+import '../../core/models/osmium_settings.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
 import '../../core/utils/platform_info.dart';
@@ -26,10 +28,17 @@ class StandaloneFileTransferPage extends ConsumerStatefulWidget {
     super.key,
     required this.device,
     this.initialSendPaths,
+    this.backgroundGraceDuration = const Duration(seconds: 15),
+    this.backgroundTransferPollInterval = const Duration(seconds: 2),
+    @visibleForTesting this.sessionControllerForTest,
   });
 
   final AccountDeviceDto device;
   final List<String>? initialSendPaths;
+  final Duration backgroundGraceDuration;
+  final Duration backgroundTransferPollInterval;
+  @visibleForTesting
+  final RemoteSessionController? sessionControllerForTest;
 
   @override
   ConsumerState<StandaloneFileTransferPage> createState() =>
@@ -37,11 +46,18 @@ class StandaloneFileTransferPage extends ConsumerStatefulWidget {
 }
 
 class _StandaloneFileTransferPageState
-    extends ConsumerState<StandaloneFileTransferPage> {
+    extends ConsumerState<StandaloneFileTransferPage>
+    with WidgetsBindingObserver {
   RemoteSessionController? _controller;
   int _tabIndex = 0; // 0 = Remote PC, 1 = Phone, 2 = Transfers
   bool _tabletTransfersExpanded = false;
   bool _initialSendTriggered = false;
+  bool _exiting = false;
+  bool _inBackground = false;
+  Timer? _backgroundGraceTimer;
+  Timer? _bgTransferWatchTimer;
+  StreamSubscription<String>? _lifecycleSub;
+  AppLifecycleListener? _appLifecycleListener;
 
   // Remote PC browser state
   String _remotePath = '';
@@ -78,12 +94,263 @@ class _StandaloneFileTransferPageState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _appLifecycleListener = AppLifecycleListener(
+      onExitRequested: _onExitRequested,
+    );
+    _lifecycleSub = ref
+        .read(platformBridgeProvider)
+        .lifecycleEvents
+        .listen(_onNativeLifecycleEvent);
     if (widget.initialSendPaths != null &&
         widget.initialSendPaths!.isNotEmpty) {
       _tabIndex = 2;
     }
     _startConnection();
     unawaited(_initLocalDirectory());
+  }
+
+  bool get _hasLiveConnection {
+    final p = _controller?.phase ?? SessionPhase.idle;
+    return p != SessionPhase.idle &&
+        p != SessionPhase.ended &&
+        p != SessionPhase.failed;
+  }
+
+  Future<AppExitResponse> _onExitRequested() async {
+    _cancelBackgroundTimers();
+    final ctrl = _controller;
+    if (ctrl != null) {
+      await ctrl.disconnect(
+        notifySignaling: true,
+        resetState: false,
+        reason: '应用退出',
+      );
+    }
+    return AppExitResponse.exit;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.hidden:
+        break;
+      case AppLifecycleState.paused:
+        _handleEnterBackground();
+        break;
+      case AppLifecycleState.resumed:
+        _handleResumeForeground();
+        break;
+      case AppLifecycleState.detached:
+        unawaited(_exitPage(reason: '应用退出', immediateRouteRemove: true));
+        break;
+    }
+  }
+
+  void _onNativeLifecycleEvent(String event) {
+    if (!mounted || _exiting) return;
+    switch (event) {
+      case 'task_removed':
+      case 'app_terminating':
+        unawaited(_exitPage(reason: '应用退出', immediateRouteRemove: true));
+        break;
+      case 'background_expiring':
+        unawaited(
+          _exitPage(
+            reason: '系统后台挂起前断开',
+            notifyTitle: '已自动断开文件传输连接',
+            notifyBody:
+                '系统即将挂起后台任务，已自动断开与 ${widget.device.displayName} 的文件通道',
+            immediateRouteRemove: true,
+          ),
+        );
+        break;
+      case 'app_backgrounded':
+        _handleEnterBackground();
+        break;
+      case 'app_foregrounded':
+        _handleResumeForeground();
+        break;
+    }
+  }
+
+  void _cancelBackgroundTimers() {
+    _backgroundGraceTimer?.cancel();
+    _backgroundGraceTimer = null;
+    _bgTransferWatchTimer?.cancel();
+    _bgTransferWatchTimer = null;
+  }
+
+  void _handleEnterBackground() {
+    if (_exiting || _inBackground) return;
+    _inBackground = true;
+    final ctrl = _controller;
+    if (ctrl == null || !_hasLiveConnection) return;
+
+    final active = ctrl.activeDirectTransferCount;
+    if (active > 0) {
+      if (PlatformInfo.isAndroid) {
+        unawaited(
+          ref
+              .read(platformBridgeProvider)
+              .showSessionStatusNotification(
+                title: '正在后台传输文件（$active 项）',
+                body:
+                    '传输完成后将按断连策略自动释放与 ${widget.device.displayName} 的连接',
+                ongoing: true,
+              ),
+        );
+      }
+      _bgTransferWatchTimer?.cancel();
+      _bgTransferWatchTimer = Timer.periodic(
+        widget.backgroundTransferPollInterval,
+        (_) => _checkBackgroundTransferIdle(),
+      );
+    } else {
+      _applyIdleBackgroundPolicy(finishedTransfer: false);
+    }
+  }
+
+  void _checkBackgroundTransferIdle() {
+    if (!_inBackground || _exiting || !mounted) {
+      _bgTransferWatchTimer?.cancel();
+      _bgTransferWatchTimer = null;
+      return;
+    }
+    final ctrl = _controller;
+    if (ctrl == null || !_hasLiveConnection) {
+      _bgTransferWatchTimer?.cancel();
+      _bgTransferWatchTimer = null;
+      return;
+    }
+    if (ctrl.activeDirectTransferCount == 0) {
+      _bgTransferWatchTimer?.cancel();
+      _bgTransferWatchTimer = null;
+      _applyIdleBackgroundPolicy(finishedTransfer: true);
+    }
+  }
+
+  void _applyIdleBackgroundPolicy({required bool finishedTransfer}) {
+    if (!_inBackground || _exiting || !mounted || !_hasLiveConnection) return;
+    final policy = ref
+        .read(appControllerProvider)
+        .settings
+        .backgroundSessionPolicy;
+    final bridge = ref.read(platformBridgeProvider);
+    final devName = widget.device.displayName;
+
+    switch (policy) {
+      case BackgroundSessionPolicy.immediate:
+        unawaited(
+          _exitPage(
+            reason: '退回桌面自动断开',
+            notifyTitle: finishedTransfer ? '文件传输完成并已断开' : '已断开文件传输连接',
+            notifyBody: '已自动释放与 $devName 的文件通道连接',
+          ),
+        );
+        break;
+      case BackgroundSessionPolicy.grace15s:
+        if (PlatformInfo.isAndroid) {
+          final secs = widget.backgroundGraceDuration.inSeconds.clamp(1, 300);
+          unawaited(
+            bridge.showSessionStatusNotification(
+              title: finishedTransfer ? '文件传输已完成' : '文件传输通道后台空闲中',
+              body: '$secs 秒后将自动断开与 $devName 的连接',
+              ongoing: true,
+            ),
+          );
+        }
+        _backgroundGraceTimer?.cancel();
+        _backgroundGraceTimer = Timer(widget.backgroundGraceDuration, () {
+          if (!_inBackground || _exiting || !mounted) return;
+          final ctrl = _controller;
+          if (ctrl == null || !_hasLiveConnection) {
+            unawaited(bridge.cancelSessionStatusNotification());
+            return;
+          }
+          if (ctrl.activeDirectTransferCount > 0) {
+            // A transfer resumed before grace expired; resume watching it.
+            _bgTransferWatchTimer?.cancel();
+            _bgTransferWatchTimer = Timer.periodic(
+              widget.backgroundTransferPollInterval,
+              (_) => _checkBackgroundTransferIdle(),
+            );
+            return;
+          }
+          unawaited(
+            _exitPage(
+              reason: '退回桌面超时自动断开',
+              notifyTitle: finishedTransfer ? '文件传输完成并已断开' : '已自动断开文件传输连接',
+              notifyBody: '后台空闲超时，已彻底释放与 $devName 的连接',
+            ),
+          );
+        });
+        break;
+      case BackgroundSessionPolicy.keepAlive:
+        if (PlatformInfo.isAndroid) {
+          unawaited(
+            bridge.showSessionStatusNotification(
+              title: finishedTransfer ? '文件传输已完成（后台保持中）' : '文件传输通道后台保持中',
+              body: '已连接 $devName · 划掉应用将立即断开',
+              ongoing: true,
+            ),
+          );
+        }
+        break;
+    }
+  }
+
+  void _handleResumeForeground() {
+    if (!_inBackground) return;
+    _inBackground = false;
+    _cancelBackgroundTimers();
+    unawaited(
+      ref.read(platformBridgeProvider).cancelSessionStatusNotification(),
+    );
+  }
+
+  Future<void> _exitPage({
+    String reason = '用户主动断开',
+    String? notifyTitle,
+    String? notifyBody,
+    bool immediateRouteRemove = false,
+  }) async {
+    if (_exiting) return;
+    _exiting = true;
+    _cancelBackgroundTimers();
+    final bridge = ref.read(platformBridgeProvider);
+    if (notifyTitle != null && notifyBody != null) {
+      unawaited(
+        bridge.showSessionStatusNotification(
+          title: notifyTitle,
+          body: notifyBody,
+          ongoing: false,
+        ),
+      );
+    } else {
+      unawaited(bridge.cancelSessionStatusNotification());
+    }
+    final ctrl = _controller;
+    if (ctrl != null) {
+      await ctrl.disconnect(
+        notifySignaling: true,
+        resetState: false,
+        reason: reason,
+      );
+    }
+    if (mounted) {
+      final nav = Navigator.of(context);
+      final myRoute = ModalRoute.of(context);
+      if (myRoute != null &&
+          myRoute.isActive &&
+          (_inBackground || immediateRouteRemove || !myRoute.isCurrent) &&
+          nav.canPop()) {
+        nav.removeRoute(myRoute);
+      } else if (nav.canPop()) {
+        nav.pop();
+      }
+    }
   }
 
   Future<String> _resolveDefaultLocalDir() async {
@@ -146,14 +413,21 @@ class _StandaloneFileTransferPageState
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _appLifecycleListener?.dispose();
+    _appLifecycleListener = null;
+    _cancelBackgroundTimers();
+    unawaited(_lifecycleSub?.cancel());
+    _lifecycleSub = null;
     _toastTimer?.cancel();
     _mkdirCtrl.dispose();
     final ctrl = _controller;
     _controller = null;
     if (ctrl != null) {
       ctrl.removeListener(_onControllerChanged);
-      unawaited(ctrl.disconnect(notifySignaling: true, resetState: false));
-      ctrl.dispose();
+      if (widget.sessionControllerForTest == null) {
+        ctrl.dispose();
+      }
     }
     super.dispose();
   }
@@ -168,11 +442,19 @@ class _StandaloneFileTransferPageState
   }
 
   void _startConnection() {
+    final testCtrl = widget.sessionControllerForTest;
+    if (testCtrl != null) {
+      _controller?.removeListener(_onControllerChanged);
+      testCtrl.addListener(_onControllerChanged);
+      _controller = testCtrl;
+      _initialRemoteLoaded = false;
+      setState(() {});
+      return;
+    }
     final app = ref.read(appControllerProvider);
     final prev = _controller;
     if (prev != null) {
       prev.removeListener(_onControllerChanged);
-      unawaited(prev.disconnect(notifySignaling: true, resetState: false));
       prev.dispose();
     }
 
@@ -667,7 +949,17 @@ class _StandaloneFileTransferPageState
         .length;
     final routeLabel = ctrl?.diagnostics.selectedRoute ?? '';
 
-    return MiuixScaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (_mkdirDialogVisible) {
+          setState(() => _mkdirDialogVisible = false);
+          return;
+        }
+        await _exitPage();
+      },
+      child: MiuixScaffold(
       content: (_) {
         return Stack(
           children: [
@@ -873,6 +1165,7 @@ class _StandaloneFileTransferPageState
           ],
         );
       },
+      ),
     );
   }
 
@@ -943,7 +1236,7 @@ class _StandaloneFileTransferPageState
       child: Row(
         children: [
           MiuixIconButton(
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: () => unawaited(_exitPage()),
             minWidth: ui.topBarButtonSize,
             minHeight: ui.topBarButtonSize,
             child: Icon(

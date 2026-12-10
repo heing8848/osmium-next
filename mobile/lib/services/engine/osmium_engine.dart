@@ -421,6 +421,11 @@ class OsmiumEngine {
     }
   }
 
+  void closeTransport(Pointer<Void>? transport) {
+    if (transport == null || transport == nullptr) return;
+    _bindings?.closeTransport?.call(transport);
+  }
+
   void destroyTransport(Pointer<Void>? transport) {
     if (transport == null || transport == nullptr) return;
     _bindings?.destroyTransport(transport);
@@ -448,6 +453,20 @@ class OsmiumEngine {
   void stopSession(Pointer<Void>? session) {
     if (session == null || session == nullptr) return;
     _bindings?.stopSession(session);
+  }
+
+  void setBackgroundPaused(Pointer<Void>? session, bool paused) {
+    if (session == null || session == nullptr) return;
+    _bindings?.setBackgroundPaused?.call(session, paused ? 1 : 0);
+  }
+
+  void releaseHeldInput(Pointer<Void>? session, {bool includeKeys = true}) {
+    if (session == null || session == nullptr) return;
+    _bindings?.releaseHeldInput?.call(session, includeKeys ? 1 : 0);
+  }
+
+  void emergencyDisconnectAll() {
+    _bindings?.emergencyDisconnectAll?.call();
   }
 
   bool attachAudioTransport({

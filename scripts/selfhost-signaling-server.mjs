@@ -75,16 +75,46 @@ class MinimalWsConn {
     this.onText = null;
     this.onBinary = null;
     this.onClose = null;
+    this.lastActivityMs = Date.now();
 
     socket.setNoDelay(true);
-    socket.on('data', (chunk) => this._consume(chunk));
+    socket.on('data', (chunk) => {
+      this.lastActivityMs = Date.now();
+      this._consume(chunk);
+    });
     socket.on('error', () => this.close());
     socket.on('close', () => {
+      this._stopHeartbeat();
       if (!this.closed) {
         this.closed = true;
         if (this.onClose) this.onClose();
       }
     });
+
+    // Server-side WS ping every 15s; close silently dropped mobile sockets after 35s silence
+    this._heartbeatTimer = setInterval(() => {
+      if (this.closed) {
+        this._stopHeartbeat();
+        return;
+      }
+      if (Date.now() - this.lastActivityMs > 35_000) {
+        this.close();
+        return;
+      }
+      try {
+        this.socket.write(encodeWsFrame(0x9, Buffer.alloc(0)));
+      } catch {
+        this.close();
+      }
+    }, 15_000);
+    this._heartbeatTimer.unref?.();
+  }
+
+  _stopHeartbeat() {
+    if (this._heartbeatTimer) {
+      clearInterval(this._heartbeatTimer);
+      this._heartbeatTimer = null;
+    }
   }
 
   sendJson(obj) {
@@ -106,6 +136,7 @@ class MinimalWsConn {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this._stopHeartbeat();
     try {
       this.socket.end(encodeWsFrame(0x8, Buffer.alloc(0)));
     } catch {
@@ -627,8 +658,15 @@ export function createOsmiumSignalingServer(options = {}) {
             reason: String(msg.reason || 'Peer ended session'),
           });
           sessions.delete(session.sessionId);
-          relayRooms.delete(`${session.sessionId}:video`);
-          relayRooms.delete(`${session.sessionId}:audio`);
+          for (const ch of ['video', 'audio']) {
+            const key = `${session.sessionId}:${ch}`;
+            const room = relayRooms.get(key);
+            if (room) {
+              relayRooms.delete(key);
+              try { room.clientConn?.close(); } catch {}
+              try { room.hostConn?.close(); } catch {}
+            }
+          }
           break;
         }
 
@@ -715,18 +753,32 @@ export function createOsmiumSignalingServer(options = {}) {
       if (boundDeviceId && devices.get(boundDeviceId)?.conn === conn) {
         devices.delete(boundDeviceId);
       }
+      const endedSessions = [];
       for (const session of sessions.values()) {
         if (session.clientDeviceId === boundDeviceId || session.hostDeviceId === boundDeviceId) {
-          const peerId = session.clientDeviceId === boundDeviceId
-            ? session.hostDeviceId
-            : session.clientDeviceId;
-          devices.get(peerId)?.conn.sendJson({
-            type: 'session_end',
-            sessionId: session.sessionId,
-            fromDeviceId: boundDeviceId,
-            peerOffline: true,
-            reason: 'PEER_SIGNALING_OFFLINE',
-          });
+          endedSessions.push(session);
+        }
+      }
+      for (const session of endedSessions) {
+        const peerId = session.clientDeviceId === boundDeviceId
+          ? session.hostDeviceId
+          : session.clientDeviceId;
+        devices.get(peerId)?.conn.sendJson({
+          type: 'session_end',
+          sessionId: session.sessionId,
+          fromDeviceId: boundDeviceId,
+          peerOffline: true,
+          reason: 'PEER_SIGNALING_OFFLINE',
+        });
+        sessions.delete(session.sessionId);
+        for (const ch of ['video', 'audio']) {
+          const key = `${session.sessionId}:${ch}`;
+          const room = relayRooms.get(key);
+          if (room) {
+            relayRooms.delete(key);
+            try { room.clientConn?.close(); } catch {}
+            try { room.hostConn?.close(); } catch {}
+          }
         }
       }
     };

@@ -3153,12 +3153,13 @@ class SignalingClient {
     _releaseRelayChannel(sessionId);
     final direct = _directSessions.remove(sessionId);
     if (direct != null) {
-      direct.sendJson({
-        'type': 'session_end',
-        'sessionId': sessionId,
-        'reason': reason,
-      });
-      direct.close();
+      unawaited(
+        direct.sendJsonAndClose({
+          'type': 'session_end',
+          'sessionId': sessionId,
+          'reason': reason,
+        }),
+      );
       return;
     }
     sendJson({
@@ -3430,17 +3431,51 @@ class _DirectPeerConn {
   bool sameAccountRequested = false;
   String proofNonce = '';
   StreamSubscription<String>? subscription;
+  Future<void>? _pendingFlush;
   bool _closed = false;
 
   bool sendJson(Map<String, dynamic> payload) {
     if (_closed) return false;
     try {
       socket.write('${jsonEncode(payload)}\n');
-      unawaited(socket.flush().catchError((_) {}));
+      _scheduleFlush();
       return true;
     } catch (_) {
       return false;
     }
+  }
+
+  void _scheduleFlush() {
+    if (_pendingFlush != null) return;
+    _pendingFlush = socket
+        .flush()
+        .timeout(const Duration(milliseconds: 250))
+        .catchError((_) {})
+        .whenComplete(() => _pendingFlush = null);
+  }
+
+  Future<void> sendJsonAndClose(Map<String, dynamic> payload) async {
+    if (_closed) return;
+    _closed = true;
+    try {
+      socket.write('${jsonEncode(payload)}\n');
+    } catch (_) {}
+    try {
+      final inflight = _pendingFlush;
+      if (inflight != null) {
+        await inflight;
+      }
+      await socket.flush().timeout(const Duration(milliseconds: 250));
+    } catch (_) {}
+    try {
+      await subscription?.cancel();
+    } catch (_) {}
+    try {
+      await socket.close().timeout(const Duration(milliseconds: 250));
+    } catch (_) {}
+    try {
+      socket.destroy();
+    } catch (_) {}
   }
 
   void close() {

@@ -64,6 +64,29 @@ public sealed class CloudRelayTransport : IDisposable
     private long _lastVideoEnqueuedMs;
     private int _droppedVideoGroupId;
     private int _disposed;
+    private int _everConnected;
+    private int _disconnectedRaised;
+
+    public event Action<string>? Disconnected;
+
+    private void NotifyTransportDisconnected(string reason)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (Volatile.Read(ref _everConnected) == 0) return;
+        if (Interlocked.Exchange(ref _disconnectedRaised, 1) != 0) return;
+        _log.Warn($"CloudRelayTransport disconnected ({_relayLabel}): {reason}");
+        try
+        {
+            if (_nativeTransport != IntPtr.Zero)
+            {
+                NativeMethods.Osmium_CloseTransport(_nativeTransport);
+            }
+        }
+        catch
+        {
+        }
+        Disconnected?.Invoke(reason);
+    }
 
     private long _diagTxBytes;
     private long _diagDropPFrames;
@@ -229,6 +252,7 @@ public sealed class CloudRelayTransport : IDisposable
                     if (await Task.WhenAny(opening, next) == opening && await opening)
                     {
                         wasConnected = true;
+                        Volatile.Write(ref _everConnected, 1);
                         ready.TrySetResult(true);
                         await ReportRouteAsync(signaling, route, "ready");
                         Task watchdog = WaitForRelaySilenceAsync(lifetime.Token);
@@ -295,6 +319,10 @@ public sealed class CloudRelayTransport : IDisposable
             signaling.SessionEnded -= OnSessionEnded;
             signaling.RelayFallbackReceived -= OnRoute;
             ready.TrySetResult(false);
+            if (Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _everConnected) != 0)
+            {
+                NotifyTransportDisconnected("Relay route ended");
+            }
         }
     }
 
@@ -1060,6 +1088,7 @@ public sealed class CloudRelayTransport : IDisposable
                             continue;
                         }
                         if (!CompletePeerReady(bindNative)) return;
+                        Volatile.Write(ref _everConnected, 1);
                         Interlocked.Increment(ref _diagRxBatches);
                         RecordReceivedBatch(result.Count);
                         if (Volatile.Read(ref _disposed) == 0)
@@ -1169,6 +1198,13 @@ public sealed class CloudRelayTransport : IDisposable
         finally
         {
             _peerReadyTcs.TrySetResult(false);
+            // In legacy / self-hosted single-WebSocket relay mode (_routeTask == null),
+            // exiting ReceiveLoopAsync means the relay channel is permanently closed.
+            // Immediately close the native transport so HostRecvLoop wakes up instead of stalling 18-38s.
+            if (_routeTask == null && Volatile.Read(ref _disposed) == 0)
+            {
+                NotifyTransportDisconnected("Relay WebSocket closed");
+            }
         }
     }
 

@@ -1160,6 +1160,62 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
     return _Group(
       padding: const EdgeInsets.all(8),
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 2, 4, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.phonelink_off_rounded,
+                    size: 14,
+                    color: Colors.white.withValues(alpha: 0.7),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '退回桌面断连策略',
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white.withValues(alpha: 0.9),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              _Segmented(
+                key: const ValueKey<String>('controlPanelBackgroundPolicy'),
+                height: 32,
+                labels: BackgroundSessionPolicy.values
+                    .map((e) => e.shortLabel)
+                    .toList(growable: false),
+                selected: widget.settings.backgroundSessionPolicy.index.clamp(
+                  0,
+                  BackgroundSessionPolicy.values.length - 1,
+                ),
+                onSelect: (i) => widget.onSettingsChanged(
+                  widget.settings.copyWith(
+                    backgroundSessionPolicy: BackgroundSessionPolicy.values[
+                      i.clamp(0, BackgroundSessionPolicy.values.length - 1)
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                widget.settings.backgroundSessionPolicy.description,
+                style: TextStyle(
+                  fontFamily: OsmiumTheme.fontFamily,
+                  fontSize: 11,
+                  height: 1.35,
+                  color: Colors.white.withValues(alpha: 0.56),
+                ),
+              ),
+            ],
+          ),
+        ),
         if (widget.onSendSavedPassword != null ||
             widget.onOpenPasswordSettings != null) ...[
           Row(

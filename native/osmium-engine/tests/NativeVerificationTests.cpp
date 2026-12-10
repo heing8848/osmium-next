@@ -1131,6 +1131,231 @@ namespace
                   << std::endl;
         return 0;
     }
+
+    int TestNext220CleanDisconnectAndSilenceProbe()
+    {
+        // 1) Verify newly exported next-2.20 APIs exist in OsmiumEngine.dll and are null-safe.
+        HMODULE hMod = GetModuleHandleW(L"OsmiumEngine.dll");
+        if (!hMod) hMod = LoadLibraryW(L"OsmiumEngine.dll");
+        if (!hMod ||
+            !GetProcAddress(hMod, "Osmium_CloseTransport") ||
+            !GetProcAddress(hMod, "Osmium_HostGetPeerSilenceMs"))
+        {
+            return Fail("Next220.Exports",
+                        "Osmium_CloseTransport / Osmium_HostGetPeerSilenceMs export missing from OsmiumEngine.dll");
+        }
+        Osmium_CloseTransport(nullptr);
+        if (Osmium_HostGetPeerSilenceMs(nullptr) != -1)
+        {
+            return Fail("Next220.NullSilence", "Osmium_HostGetPeerSilenceMs(nullptr) must return -1");
+        }
+
+        if (!Osmium_Init(nullptr, nullptr))
+        {
+            return Fail("Next220.Init", "Osmium_Init failed");
+        }
+
+        void* hostTransport = nullptr;
+        void* clientTransport = nullptr;
+        char hostCandidates[8192]{};
+        char clientCandidates[8192]{};
+        if (!Osmium_CreateTransport("127.0.0.1", 9, 1, &hostTransport, hostCandidates, sizeof(hostCandidates)) ||
+            !Osmium_CreateTransport("127.0.0.1", 9, 1, &clientTransport, clientCandidates, sizeof(clientCandidates)))
+        {
+            if (clientTransport) Osmium_DestroyTransport(clientTransport);
+            if (hostTransport) Osmium_DestroyTransport(hostTransport);
+            Osmium_Shutdown();
+            return Fail("Next220.CreateTransport", "failed to create loopback transports");
+        }
+
+        if (std::strstr(hostCandidates, "\"port\":") != nullptr &&
+            std::strstr(clientCandidates, "\"port\":") != nullptr)
+        {
+            uint8_t sessionToken[16]{};
+            uint8_t aesKey[32]{};
+            uint8_t authTag[32]{};
+            for (int i = 0; i < 16; ++i) sessionToken[i] = static_cast<uint8_t>(0x31 + i);
+            for (int i = 0; i < 32; ++i)
+            {
+                aesKey[i] = static_cast<uint8_t>(0x51 + i);
+                authTag[i] = static_cast<uint8_t>(0x91 + i);
+            }
+
+            int32_t hostOk = 0, clientOk = 0, hostRoute = 0, clientRoute = 0;
+            char hostEp[128]{}, clientEp[128]{};
+            std::thread tH([&]() {
+                hostOk = Osmium_ConnectPeerP2P(hostTransport, sessionToken, 1, clientCandidates, 2500, &hostRoute, hostEp, sizeof(hostEp));
+            });
+            std::thread tC([&]() {
+                clientOk = Osmium_ConnectPeerP2P(clientTransport, sessionToken, 2, hostCandidates, 2500, &clientRoute, clientEp, sizeof(clientEp));
+            });
+            tH.join();
+            tC.join();
+
+            if (!hostOk || !clientOk)
+            {
+                Osmium_DestroyTransport(clientTransport);
+                Osmium_DestroyTransport(hostTransport);
+                Osmium_Shutdown();
+                return Fail("Next220.LoopbackPunch", "localhost P2P punch failed");
+            }
+
+            Osmium_SetTransportKey(hostTransport, aesKey);
+            Osmium_SetTransportKey(clientTransport, aesKey);
+            Osmium_SetTransportEncryption(hostTransport, 1);
+            Osmium_SetTransportEncryption(clientTransport, 1);
+            Osmium_SetTransportKcpEnabled(hostTransport, 1);
+            Osmium_SetTransportKcpEnabled(clientTransport, 1);
+
+            OsmiumClientConfig auxProfile{};
+            auxProfile.targetWidth = 320;
+            auxProfile.targetHeight = 180;
+            auxProfile.fps = 2;
+            auxProfile.bitrateKbps = 64;
+
+            OsmiumClientConfig negotiated{};
+            int32_t authHostOk = 0, authClientOk = 0;
+            std::thread tAH([&]() {
+                authHostOk = Osmium_WaitClientAuthHost(hostTransport, authTag, nullptr, 0, 3000, &negotiated);
+            });
+            std::thread tAC([&]() {
+                authClientOk = Osmium_AuthenticateClient(clientTransport, authTag, &auxProfile, 3000);
+            });
+            tAH.join();
+            tAC.join();
+            if (authHostOk != 1 || authClientOk != 1)
+            {
+                Osmium_DestroyTransport(clientTransport);
+                Osmium_DestroyTransport(hostTransport);
+                Osmium_Shutdown();
+                return Fail("Next220.Auth", "loopback auth failed");
+            }
+
+            static std::atomic<int> sHostEndedCount{0};
+            static std::atomic<bool> sHostGotPing{false};
+            sHostEndedCount.store(0);
+            sHostGotPing.store(false);
+
+            OsmiumHostCallbacks hostCbs{};
+            hostCbs.onAuxData = [](const uint8_t* data, int32_t len) {
+                if (data && len == 4 && std::memcmp(data, "PING", 4) == 0)
+                {
+                    sHostGotPing.store(true);
+                }
+            };
+            hostCbs.onEnded = [](int32_t, const char*) {
+                sHostEndedCount.fetch_add(1, std::memory_order_acq_rel);
+            };
+            OsmiumClientCallbacks clientCbs{};
+
+            void* hostHandle = nullptr;
+            void* clientHandle = nullptr;
+            if (!Osmium_StartHostAuxOnly(hostTransport, &hostCbs, &hostHandle) || !hostHandle ||
+                !Osmium_StartClientAuxOnly(clientTransport, &clientCbs, &clientHandle) || !clientHandle)
+            {
+                if (clientHandle) Osmium_StopClientEmbedded(clientHandle);
+                if (hostHandle) Osmium_StopHostSession(hostHandle);
+                Osmium_DestroyTransport(clientTransport);
+                Osmium_DestroyTransport(hostTransport);
+                Osmium_Shutdown();
+                return Fail("Next220.StartSessions", "failed to start aux-only loopback sessions");
+            }
+
+            const uint8_t ping[4] = {'P', 'I', 'N', 'G'};
+            for (int i = 0; i < 40 && !sHostGotPing.load(); ++i)
+            {
+                Osmium_ClientSendAuxData(clientHandle, ping, 4);
+                Sleep(15);
+            }
+            if (!sHostGotPing.load())
+            {
+                Osmium_StopClientEmbedded(clientHandle);
+                Osmium_StopHostSession(hostHandle);
+                Osmium_DestroyTransport(clientTransport);
+                Osmium_DestroyTransport(hostTransport);
+                Osmium_Shutdown();
+                return Fail("Next220.AuxPing", "host did not receive initial aux packet");
+            }
+
+            const int64_t freshSilence = Osmium_HostGetPeerSilenceMs(hostHandle);
+            if (freshSilence < 0 || freshSilence > 1000)
+            {
+                Osmium_StopClientEmbedded(clientHandle);
+                Osmium_StopHostSession(hostHandle);
+                Osmium_DestroyTransport(clientTransport);
+                Osmium_DestroyTransport(hostTransport);
+                Osmium_Shutdown();
+                return Fail("Next220.FreshSilence",
+                            "expected fresh silence in [0,1000]ms, got " + std::to_string(freshSilence));
+            }
+
+            // Close transport abruptly (simulating relay/WebRTC socket drop) and verify
+            // HostAuxOnlyRecvLoop wakes up immediately (< 500ms) and fires onEnded strictly once.
+            const uint64_t closeStart = GetTickCount64();
+            Osmium_CloseTransport(hostTransport);
+            for (int i = 0; i < 60 && sHostEndedCount.load() == 0; ++i)
+            {
+                Sleep(10);
+            }
+            const uint64_t wakeElapsedMs = GetTickCount64() - closeStart;
+            Sleep(60);
+
+            const int endedCount = sHostEndedCount.load();
+            Osmium_StopClientEmbedded(clientHandle);
+            Osmium_StopHostSession(hostHandle);
+
+            if (endedCount != 1)
+            {
+                Osmium_DestroyTransport(clientTransport);
+                Osmium_DestroyTransport(hostTransport);
+                Osmium_Shutdown();
+                return Fail("Next220.SingleOnEnded",
+                            "expected onEnded strictly once after Osmium_CloseTransport, got " + std::to_string(endedCount));
+            }
+            if (wakeElapsedMs > 600)
+            {
+                Osmium_DestroyTransport(clientTransport);
+                Osmium_DestroyTransport(hostTransport);
+                Osmium_Shutdown();
+                return Fail("Next220.FastWakeup",
+                            "Osmium_CloseTransport wakeup too slow: " + std::to_string(wakeElapsedMs) + "ms");
+            }
+
+            // 2) Verify Osmium_CloseTransport also aborts Osmium_WaitClientAuthHost promptly (-1).
+            void* authHostTx = nullptr;
+            char authCand[4096]{};
+            if (Osmium_CreateTransport("127.0.0.1", 9, 1, &authHostTx, authCand, sizeof(authCand)) && authHostTx)
+            {
+                int32_t authRes = 99;
+                const uint64_t t0 = GetTickCount64();
+                std::thread tWait([&]() {
+                    OsmiumClientConfig outCfg{};
+                    authRes = Osmium_WaitClientAuthHost(authHostTx, authTag, nullptr, 0, 4000, &outCfg);
+                });
+                Sleep(80);
+                Osmium_CloseTransport(authHostTx);
+                tWait.join();
+                const uint64_t authAbortMs = GetTickCount64() - t0;
+                Osmium_DestroyTransport(authHostTx);
+                if (authRes == 1 || authAbortMs > 1200)
+                {
+                    Osmium_DestroyTransport(clientTransport);
+                    Osmium_DestroyTransport(hostTransport);
+                    Osmium_Shutdown();
+                    return Fail("Next220.AuthAbort",
+                                "WaitClientAuthHost did not abort promptly on CloseTransport: res=" +
+                                std::to_string(authRes) + " elapsed=" + std::to_string(authAbortMs) + "ms");
+                }
+            }
+        }
+
+        Osmium_DestroyTransport(clientTransport);
+        Osmium_DestroyTransport(hostTransport);
+        Osmium_Shutdown();
+        std::cout << "[PASS] next-2.20 Clean Disconnect & Peer Silence Probe (Osmium_HostGetPeerSilenceMs, Osmium_CloseTransport fast wakeup, strictly-single onEnded, auth abort)"
+                  << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -1152,6 +1377,7 @@ int main(int argc, char** argv)
     {
         rc |= TestLiveEngineExportsAndEncryptedLoopback();
         rc |= TestNext218AuxOnlyFileChannelIsolation();
+        rc |= TestNext220CleanDisconnectAndSilenceProbe();
     }
 
     if (rc == 0)

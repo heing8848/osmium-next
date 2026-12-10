@@ -338,6 +338,7 @@ namespace
         std::atomic<uint32_t> clientFeedbackLossPermille{0};
         std::atomic<uint64_t> clientFeedbackSeq{0};
         std::atomic<int32_t> congestionLevel{0}; // 0=clean, 1=mild, 2=severe
+        std::atomic<uint64_t> lastPeerRxMs{0};
         std::atomic<bool> stopFlag{false};
 
         struct CachedKeyFrame
@@ -464,6 +465,7 @@ namespace
         const int attempts = std::max(1, (maxWaitMs / 25) + 1);
         for (int i = 0; i < attempts; ++i)
         {
+            if (ctx->stopFlag.load(std::memory_order_acquire)) return -1;
             const int idx = HostCapture::FindDisplayIndexByGdiName(gdiName.c_str());
             if (idx >= 0) return idx;
             if (i + 1 < attempts) Sleep(25);
@@ -1438,7 +1440,7 @@ namespace
 
         if (!reconfigurePipeline(true))
         {
-            if (ctx->callbacks.onEnded)
+            if (!ctx->stopFlag.exchange(true, std::memory_order_acq_rel) && ctx->callbacks.onEnded)
             {
                 ctx->callbacks.onEnded(-1, "Failed to initialize screen capture or video encoder");
             }
@@ -2666,10 +2668,12 @@ namespace
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         std::vector<uint8_t> plain;
         uint64_t lastPeerRxMs = NowMillis();
-        // Long enough for a client to ride out a Wi-Fi/5G roam, CGNAT port rebind, or a full
-        // 30-second Cloud Relay v2 route failover without tearing down a recoverable session.
-        constexpr uint64_t kClientKeepaliveTimeoutDirectMs = 25000;
-        constexpr uint64_t kClientKeepaliveTimeoutRelayMs = 38000;
+        ctx->lastPeerRxMs.store(lastPeerRxMs, std::memory_order_release);
+        // Clients send Ping every 250ms (4/s). 12s (48 missed pings) on direct UDP/Tailscale and
+        // 18s (72 missed pings) on Relay/WebRTC tolerate temporary Wi-Fi/5G roams while cutting
+        // silent-kill zombie duration in half.
+        constexpr uint64_t kClientKeepaliveTimeoutDirectMs = 12000;
+        constexpr uint64_t kClientKeepaliveTimeoutRelayMs = 18000;
 
         // Held-input safety net for clients that send InputStateSync snapshots: release whatever the
         // snapshot no longer holds, and everything if snapshots stop while something is held.
@@ -2812,7 +2816,7 @@ namespace
             int r = ctx->transport->ReceiveEncrypted(plain, 10);
             if (r < 0)
             {
-                if (!ctx->stopFlag.load() && ctx->callbacks.onEnded)
+                if (!ctx->stopFlag.exchange(true, std::memory_order_acq_rel) && ctx->callbacks.onEnded)
                 {
                     ctx->callbacks.onEnded(-1, "Transport closed");
                 }
@@ -2823,10 +2827,11 @@ namespace
             {
                 // Count any authenticated wire activity (KCP ACKs, partial multi-segment file chunks,
                 // keepalives) as live peer activity so heavy Tailscale/WAN KCP bursts never trip a false
-                // 15s keepalive disconnect while the peer link is actively transferring data.
+                // keepalive disconnect while the peer link is actively transferring data.
                 const uint64_t transportAuthRxMs = ctx->transport->GetLastAuthRxMs();
                 const uint64_t effectiveLastRxMs =
                     (transportAuthRxMs > lastPeerRxMs && transportAuthRxMs <= nowMs) ? transportAuthRxMs : lastPeerRxMs;
+                ctx->lastPeerRxMs.store(effectiveLastRxMs, std::memory_order_release);
                 const uint64_t keepaliveTimeoutMs =
                     (ctx->transport->GetTransportRoute() == static_cast<int32_t>(TransportRoute::CloudRelay))
                         ? kClientKeepaliveTimeoutRelayMs
@@ -2835,8 +2840,7 @@ namespace
                 {
                     OSM_LOG_WARN("Client keepalive timeout (%llu ms, route=%d); ending host session",
                                  keepaliveTimeoutMs, ctx->transport->GetTransportRoute());
-                    ctx->stopFlag.store(true);
-                    if (ctx->callbacks.onEnded)
+                    if (!ctx->stopFlag.exchange(true, std::memory_order_acq_rel) && ctx->callbacks.onEnded)
                     {
                         ctx->callbacks.onEnded(-2, "Client connection timed out");
                     }
@@ -2855,7 +2859,7 @@ namespace
                     r = ctx->transport->ReceiveEncrypted(plain, 0);
                     if (r < 0)
                     {
-                        if (!ctx->stopFlag.load() && ctx->callbacks.onEnded)
+                        if (!ctx->stopFlag.exchange(true, std::memory_order_acq_rel) && ctx->callbacks.onEnded)
                         {
                             ctx->callbacks.onEnded(-1, "Transport closed");
                         }
@@ -2866,6 +2870,7 @@ namespace
                 }
 
                 lastPeerRxMs = nowMs;
+                ctx->lastPeerRxMs.store(nowMs, std::memory_order_release);
                 const auto* appHdr = reinterpret_cast<const proto::AppPacketHeader*>(plain.data());
                 auto type = static_cast<proto::AppPacketType>(plain[0]);
                 if (type != proto::AppPacketType::Ping && type != proto::AppPacketType::Pong &&
@@ -3152,8 +3157,7 @@ namespace
                 }
                 else if (type == proto::AppPacketType::Disconnect)
                 {
-                    ctx->stopFlag.store(true);
-                    if (ctx->callbacks.onEnded)
+                    if (!ctx->stopFlag.exchange(true, std::memory_order_acq_rel) && ctx->callbacks.onEnded)
                     {
                         ctx->callbacks.onEnded(0, "Peer disconnected");
                     }
@@ -3280,15 +3284,16 @@ namespace
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
         std::vector<uint8_t> plain;
         uint64_t lastPeerRxMs = NowMillis();
-        constexpr uint64_t kAuxKeepaliveTimeoutDirectMs = 25000;
-        constexpr uint64_t kAuxKeepaliveTimeoutRelayMs = 38000;
+        ctx->lastPeerRxMs.store(lastPeerRxMs, std::memory_order_release);
+        constexpr uint64_t kAuxKeepaliveTimeoutDirectMs = 12000;
+        constexpr uint64_t kAuxKeepaliveTimeoutRelayMs = 18000;
 
         while (!ctx->stopFlag.load(std::memory_order_acquire))
         {
             int r = ctx->transport->ReceiveEncrypted(plain, 12);
             if (r < 0)
             {
-                if (!ctx->stopFlag.load(std::memory_order_acquire) && ctx->callbacks.onEnded)
+                if (!ctx->stopFlag.exchange(true, std::memory_order_acq_rel) && ctx->callbacks.onEnded)
                 {
                     ctx->callbacks.onEnded(-1, "Transport closed");
                 }
@@ -3301,6 +3306,7 @@ namespace
                 const uint64_t transportAuthRxMs = ctx->transport->GetLastAuthRxMs();
                 const uint64_t effectiveLastRxMs =
                     (transportAuthRxMs > lastPeerRxMs && transportAuthRxMs <= nowMs) ? transportAuthRxMs : lastPeerRxMs;
+                ctx->lastPeerRxMs.store(effectiveLastRxMs, std::memory_order_release);
                 const uint64_t keepaliveTimeoutMs =
                     (ctx->transport->GetTransportRoute() == static_cast<int32_t>(TransportRoute::CloudRelay))
                         ? kAuxKeepaliveTimeoutRelayMs
@@ -3309,8 +3315,7 @@ namespace
                 {
                     OSM_LOG_WARN("Aux-only file peer keepalive timeout (%llu ms, route=%d); closing file channel",
                                  keepaliveTimeoutMs, ctx->transport->GetTransportRoute());
-                    ctx->stopFlag.store(true, std::memory_order_release);
-                    if (ctx->callbacks.onEnded)
+                    if (!ctx->stopFlag.exchange(true, std::memory_order_acq_rel) && ctx->callbacks.onEnded)
                     {
                         ctx->callbacks.onEnded(-2, "Client connection timed out");
                     }
@@ -3327,7 +3332,7 @@ namespace
                     r = ctx->transport->ReceiveEncrypted(plain, 0);
                     if (r < 0)
                     {
-                        if (!ctx->stopFlag.load(std::memory_order_acquire) && ctx->callbacks.onEnded)
+                        if (!ctx->stopFlag.exchange(true, std::memory_order_acq_rel) && ctx->callbacks.onEnded)
                         {
                             ctx->callbacks.onEnded(-1, "Transport closed");
                         }
@@ -3338,6 +3343,7 @@ namespace
                 }
 
                 lastPeerRxMs = nowMs;
+                ctx->lastPeerRxMs.store(nowMs, std::memory_order_release);
                 const auto type = static_cast<proto::AppPacketType>(plain[0]);
 
                 if (type == proto::AppPacketType::AuxData && plain.size() > sizeof(proto::AppPacketHeader))
@@ -3380,8 +3386,7 @@ namespace
                 }
                 else if (type == proto::AppPacketType::Disconnect)
                 {
-                    ctx->stopFlag.store(true, std::memory_order_release);
-                    if (ctx->callbacks.onEnded)
+                    if (!ctx->stopFlag.exchange(true, std::memory_order_acq_rel) && ctx->callbacks.onEnded)
                     {
                         ctx->callbacks.onEnded(0, "Peer disconnected");
                     }
@@ -3400,6 +3405,9 @@ namespace
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
         std::vector<uint8_t> plain;
         uint32_t cleanWindows = 0;
+        uint64_t lastAudioRxMs = NowMillis();
+        constexpr uint64_t kAudioKeepaliveTimeoutDirectMs = 15000;
+        constexpr uint64_t kAudioKeepaliveTimeoutRelayMs = 22000;
 
         while (!ctx->stopFlag.load(std::memory_order_acquire))
         {
@@ -3408,11 +3416,32 @@ namespace
             int r = audioTransport->ReceiveEncrypted(plain, 20);
             if (r < 0)
             {
-                // Independent audio channel closed/errored: NEVER tear down video session!
+                // Independent audio channel closed/errored: close it so audio capture
+                // stops pumping into a dead channel, without tearing down the video session.
                 OSM_LOG_WARN("Host independent audio channel ended; video session remains unaffected");
+                audioTransport->Close();
                 break;
             }
-            if (r == 0 || plain.size() < sizeof(proto::AppPacketHeader)) continue;
+            const uint64_t nowMs = NowMillis();
+            if (r == 0 || plain.size() < sizeof(proto::AppPacketHeader))
+            {
+                const uint64_t authRxMs = audioTransport->GetLastAuthRxMs();
+                const uint64_t effectiveRxMs =
+                    (authRxMs > lastAudioRxMs && authRxMs <= nowMs) ? authRxMs : lastAudioRxMs;
+                const uint64_t timeoutMs =
+                    (audioTransport->GetTransportRoute() == static_cast<int32_t>(TransportRoute::CloudRelay))
+                        ? kAudioKeepaliveTimeoutRelayMs
+                        : kAudioKeepaliveTimeoutDirectMs;
+                if (nowMs >= effectiveRxMs && nowMs - effectiveRxMs >= timeoutMs)
+                {
+                    OSM_LOG_WARN("Host independent audio channel timed out (%llu ms); closing audio transport",
+                                 timeoutMs);
+                    audioTransport->Close();
+                    break;
+                }
+                continue;
+            }
+            lastAudioRxMs = nowMs;
 
             auto type = static_cast<proto::AppPacketType>(plain[0]);
             if (type == proto::AppPacketType::ClientMicAudioFrame && plain.size() >= sizeof(proto::AudioFrameHeader))
@@ -3497,6 +3526,7 @@ namespace
             }
             else if (type == proto::AppPacketType::Disconnect)
             {
+                audioTransport->Close();
                 break;
             }
         }
@@ -5886,6 +5916,12 @@ OSMIUM_API int32_t Osmium_RefreshTransportCandidates(
     return 1;
 }
 
+OSMIUM_API void Osmium_CloseTransport(void* transport)
+{
+    if (!transport) return;
+    static_cast<OsmiumTransport*>(transport)->Close();
+}
+
 OSMIUM_API void Osmium_DestroyTransport(void* transport)
 {
     if (!transport) return;
@@ -6067,6 +6103,12 @@ OSMIUM_API int32_t Osmium_WaitClientAuthHost(
     {
         int r = t->ReceiveEncrypted(plain, 25);
         if (r < 0) return 0;
+        if (r > 0 && plain.size() >= sizeof(proto::AppPacketHeader) &&
+            static_cast<proto::AppPacketType>(plain[0]) == proto::AppPacketType::Disconnect)
+        {
+            OSM_LOG_INFO("Host WaitClientAuth aborted: peer sent Disconnect during handshake");
+            return -1;
+        }
         if (r > 0 && plain.size() >= sizeof(proto::AuthRequestPayload) &&
             static_cast<proto::AppPacketType>(plain[0]) == proto::AppPacketType::AuthRequest)
         {
@@ -6141,6 +6183,7 @@ OSMIUM_API int32_t Osmium_StartHostAuxOnly(
 
     auto* ctx = new HostSessionContext();
     ctx->transport = static_cast<OsmiumTransport*>(transport);
+    ctx->lastPeerRxMs.store(NowMillis(), std::memory_order_release);
     ctx->auxOnlySession = true;
     ctx->auxOnlyPauseVideo.store(true, std::memory_order_release);
     ctx->config = OsmiumHostConfig{};
@@ -6178,6 +6221,7 @@ OSMIUM_API int32_t Osmium_StartHostSession(
 
     auto* ctx = new HostSessionContext();
     ctx->transport = static_cast<OsmiumTransport*>(transport);
+    ctx->lastPeerRxMs.store(NowMillis(), std::memory_order_release);
     ctx->clientSupportsFec.store((ctx->transport->GetPeerCaps() & proto::kPeerCapVideoFec) != 0);
     ctx->clientSupportsCursorStream.store((ctx->transport->GetPeerCaps() & proto::kPeerCapCursorStream) != 0);
     ctx->config = *config;
@@ -6271,6 +6315,19 @@ OSMIUM_API void Osmium_StopHostSession(void* hostHandle)
     Osmium_StopHostSessionEx(hostHandle, 0);
 }
 
+OSMIUM_API int64_t Osmium_HostGetPeerSilenceMs(void* hostHandle)
+{
+    if (!hostHandle) return -1;
+    auto* ctx = static_cast<HostSessionContext*>(hostHandle);
+    if (ctx->stopFlag.load(std::memory_order_acquire) || !ctx->transport) return -1;
+    const uint64_t nowMs = NowMillis();
+    const uint64_t loopRx = ctx->lastPeerRxMs.load(std::memory_order_acquire);
+    const uint64_t wireRx = ctx->transport->GetLastAuthRxMs();
+    const uint64_t latest = (wireRx > loopRx && wireRx <= nowMs) ? wireRx : loopRx;
+    if (latest == 0 || nowMs < latest) return 0;
+    return static_cast<int64_t>(nowMs - latest);
+}
+
 OSMIUM_API void Osmium_StopHostSessionEx(void* hostHandle, int32_t keepVirtualDisplay)
 {
     if (!hostHandle) return;
@@ -6312,6 +6369,10 @@ OSMIUM_API void Osmium_StopHostSessionEx(void* hostHandle, int32_t keepVirtualDi
         ctx->sysActionCv.notify_all();
         ctx->statusCv.notify_all();
         ctx->hostAuxCv.notify_all();
+        // Release PrivacyScreen & held input immediately BEFORE joining worker threads so
+        // a pending driver dialog on sysActionThread can never keep the physical monitor blocked.
+        ctx->privacyScreen.Hide();
+        ctx->injector.ReleaseHeldInput();
         // Signal non-blocking stops first so worker threads exit cleanly without racing
         // concurrent join() calls (HostVideoLoop calls audio.Stop(), HostRecvLoop calls textFocus.Start/Stop).
         ctx->textFocus.RequestStop();

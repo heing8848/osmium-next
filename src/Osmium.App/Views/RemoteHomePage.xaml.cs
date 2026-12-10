@@ -83,7 +83,7 @@ public sealed partial class RemoteHomePage : Page
         engine.Coordinator.HostStatsUpdated += stats =>
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (ActiveHostBanner.Visibility == Visibility.Visible)
+                if (App.Engine.Coordinator.IsHostStreaming && ActiveHostBanner.Visibility == Visibility.Visible)
                 {
                     ActiveHostBannerMessage.Text =
                         $"{stats.CaptureWidth}×{stats.CaptureHeight} @ {stats.Fps:F1} FPS - {stats.BitrateMbps:F2} Mbps - RTT {stats.RttMs} ms";

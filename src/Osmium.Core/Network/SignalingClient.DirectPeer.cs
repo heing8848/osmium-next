@@ -494,6 +494,7 @@ public sealed partial class SignalingClient
     private async Task HandleIncomingDirectTcpAsync(TcpClient tcp, CancellationToken ct)
     {
         DirectPeerSession? boundSession = null;
+        bool explicitSessionEndReceived = false;
         try
         {
             tcp.NoDelay = true;
@@ -503,15 +504,19 @@ public sealed partial class SignalingClient
             var reader = new StreamReader(stream, new UTF8Encoding(false), leaveOpen: true);
             var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = false, NewLine = "\n" };
 
-            using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            idleCts.CancelAfter(TimeSpan.FromSeconds(120));
+            using var handshakeIdleCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            handshakeIdleCts.CancelAfter(TimeSpan.FromSeconds(45));
 
-            while (!idleCts.IsCancellationRequested)
+            while (!ct.IsCancellationRequested)
             {
                 string? line;
                 try
                 {
-                    line = await reader.ReadLineAsync(idleCts.Token);
+                    // Before a session is bound, enforce a 45s handshake timeout; once bound,
+                    // keep the direct TCP control socket alive for the full session lifetime
+                    // (never self-destruct at 120s so later session_end messages always arrive!).
+                    var readToken = boundSession == null ? handshakeIdleCts.Token : ct;
+                    line = await reader.ReadLineAsync(readToken);
                 }
                 catch
                 {
@@ -839,6 +844,7 @@ public sealed partial class SignalingClient
 
                     if (type == "session_end" && boundSession != null)
                     {
+                        explicitSessionEndReceived = true;
                         string reason = root.TryGetProperty("reason", out var rEl) && rEl.ValueKind == JsonValueKind.String
                             ? rEl.GetString() ?? "Peer ended session"
                             : "Peer ended session";
@@ -857,6 +863,12 @@ public sealed partial class SignalingClient
             {
                 _directSessions.TryRemove(boundSession.SessionId, out _);
                 boundSession.Dispose();
+                if (!explicitSessionEndReceived && !ct.IsCancellationRequested)
+                {
+                    // Peer closed DirectPeer TCP without sending session_end (e.g. mobile OS killed app).
+                    // Emit PeerOfflineReason so P2PCoordinator runs its fast 3.5s silence probe!
+                    SessionEnded?.Invoke(boundSession.SessionId, boundSession.PeerDeviceId, PeerOfflineReason);
+                }
             }
             else
             {

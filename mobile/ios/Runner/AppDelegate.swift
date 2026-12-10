@@ -14,6 +14,9 @@ func OsmiumApple_RegisterSurface(_ cb: OsmiumAppleFrameCallback, _ userData: Uns
 @_silgen_name("OsmiumApple_UnregisterSurface")
 func OsmiumApple_UnregisterSurface(_ handleId: Int64)
 
+@_silgen_name("OsmiumMobile_EmergencyDisconnectAll")
+func OsmiumMobile_EmergencyDisconnectAll()
+
 private final class OsmiumIosVideoTexture: NSObject, FlutterTexture {
   private let lock = NSLock()
   private var latestPixelBuffer: CVPixelBuffer?
@@ -91,11 +94,14 @@ private final class OsmiumIosPlatformBridge: NSObject {
   private let deepLinkHandler = OsmiumSimpleStreamHandler()
   private let sharedFilesHandler = OsmiumSimpleStreamHandler()
   private let clipboardHandler = OsmiumSimpleStreamHandler()
+  private let lifecycleHandler = OsmiumSimpleStreamHandler()
 
   private var activeTexture: OsmiumIosVideoTexture?
   private var lastSelfClipboardWriteMs: Int64 = 0
   private var initialDeepLink: String?
   private var clipboardObserver: NSObjectProtocol?
+  private var lifecycleObservers: [NSObjectProtocol] = []
+  private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
   private var activeQuickLookSource: OsmiumQuickLookSource?
 
   init(registrar: FlutterPluginRegistrar) {
@@ -105,9 +111,33 @@ private final class OsmiumIosPlatformBridge: NSObject {
   }
 
   deinit {
+    endBackgroundGraceTask()
     destroySurface()
     if let obs = clipboardObserver {
       NotificationCenter.default.removeObserver(obs)
+    }
+    for obs in lifecycleObservers {
+      NotificationCenter.default.removeObserver(obs)
+    }
+    lifecycleObservers.removeAll()
+  }
+
+  private func beginBackgroundGraceTask() {
+    endBackgroundGraceTask()
+    backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "OsmiumSessionGrace") { [weak self] in
+      // OS is about to suspend/freeze the app: notify Dart & immediately burst C++ Disconnect
+      // so the Windows host releases cleanly BEFORE sockets are frozen by iOS!
+      self?.lifecycleHandler.emit("background_expiring")
+      OsmiumMobile_EmergencyDisconnectAll()
+      self?.endBackgroundGraceTask()
+    }
+  }
+
+  private func endBackgroundGraceTask() {
+    if backgroundTaskId != .invalid {
+      let id = backgroundTaskId
+      backgroundTaskId = .invalid
+      UIApplication.shared.endBackgroundTask(id)
     }
   }
 
@@ -131,6 +161,36 @@ private final class OsmiumIosPlatformBridge: NSObject {
       .setStreamHandler(sharedFilesHandler)
     FlutterEventChannel(name: "com.osmium.mobile/clipboard", binaryMessenger: messenger)
       .setStreamHandler(clipboardHandler)
+    FlutterEventChannel(name: "com.osmium.mobile/lifecycle_events", binaryMessenger: messenger)
+      .setStreamHandler(lifecycleHandler)
+
+    let nc = NotificationCenter.default
+    lifecycleObservers.append(
+      nc.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.beginBackgroundGraceTask()
+        self?.lifecycleHandler.emit("app_backgrounded")
+      }
+    )
+    lifecycleObservers.append(
+      nc.addObserver(forName: UIScene.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.endBackgroundGraceTask()
+        self?.lifecycleHandler.emit("app_foregrounded")
+      }
+    )
+    lifecycleObservers.append(
+      nc.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.lifecycleHandler.emit("app_terminating")
+        OsmiumMobile_EmergencyDisconnectAll()
+        self?.endBackgroundGraceTask()
+      }
+    )
+    lifecycleObservers.append(
+      nc.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.lifecycleHandler.emit("app_terminating")
+        OsmiumMobile_EmergencyDisconnectAll()
+        self?.endBackgroundGraceTask()
+      }
+    )
 
     clipboardObserver = NotificationCenter.default.addObserver(
       forName: UIPasteboard.changedNotification,
@@ -240,6 +300,20 @@ private final class OsmiumIosPlatformBridge: NSObject {
       UNUserNotificationCenter.current().add(req) { err in
         result(err == nil)
       }
+    case "showSessionStatusNotification":
+      let title = (args?["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let body = (args?["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let content = UNMutableNotificationContent()
+      content.title = title.isEmpty ? "Osmium Next" : title
+      content.body = body
+      let req = UNNotificationRequest(identifier: "osmium_session_status", content: content, trigger: nil)
+      UNUserNotificationCenter.current().add(req) { err in
+        result(err == nil)
+      }
+    case "cancelSessionStatusNotification":
+      UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["osmium_session_status"])
+      UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["osmium_session_status"])
+      result(true)
     case "requestPostNotificationsPermission":
       UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
         DispatchQueue.main.async { result(granted) }

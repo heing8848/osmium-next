@@ -504,6 +504,9 @@ public static class NativeMethods
         int jsonBufLen);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void Osmium_CloseTransport(IntPtr transport);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void Osmium_DestroyTransport(IntPtr transport);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
@@ -584,6 +587,9 @@ public static class NativeMethods
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern void Osmium_StopHostSessionEx(IntPtr hostHandle, int keepVirtualDisplay);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern long Osmium_HostGetPeerSilenceMs(IntPtr hostHandle);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int Osmium_AttachHostAudioTransport(IntPtr hostHandle, IntPtr audioTransport);

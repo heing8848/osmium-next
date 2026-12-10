@@ -2104,6 +2104,27 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
         OsmiumSurfaceCard(
           child: Column(
             children: [
+              MiuixOverlayDropdownPreference(
+                key: const ValueKey<String>('settingsBackgroundPolicyPref'),
+                title: '退回桌面断连策略',
+                summary:
+                    '${s.backgroundSessionPolicy.description}；独立文件传输在有任务时自动续传，空闲后按此策略断开',
+                startAction: const OsmiumPrefIcon(Icons.phonelink_off_rounded),
+                items: BackgroundSessionPolicy.values
+                    .map((e) => e.label)
+                    .toList(growable: false),
+                selectedIndex: s.backgroundSessionPolicy.index,
+                onSelectedIndexChange: (i) {
+                  _update(
+                    s.copyWith(
+                      backgroundSessionPolicy: BackgroundSessionPolicy.values[
+                        i.clamp(0, BackgroundSessionPolicy.values.length - 1)
+                      ],
+                    ),
+                  );
+                },
+              ),
+              const OsmiumCardDivider(),
               MiuixArrowPreference(
                 title: '自建信令与 STUN/TURN 服务',
                 startAction: const OsmiumPrefIcon(Icons.dns_outlined),

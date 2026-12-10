@@ -26,6 +26,16 @@ import androidx.core.app.NotificationCompat
  */
 class NotificationSyncService : Service() {
     companion object {
+        init {
+            try {
+                System.loadLibrary("osmium_mobile_engine")
+            } catch (_: Throwable) {
+            }
+        }
+
+        @JvmStatic
+        external fun nativeEmergencyDisconnectAll()
+
         const val ACTION_START = "com.osmium.osmium_mobile.NOTIFY_SYNC_START"
         const val ACTION_STOP = "com.osmium.osmium_mobile.NOTIFY_SYNC_STOP"
         private const val CHANNEL_ID = "osmium_notify_sync_service"
@@ -126,6 +136,18 @@ class NotificationSyncService : Service() {
         OsmiumApplication.ensureFlutterEngineAsync(applicationContext)
 
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // When the user swipes Osmium away from Recents, NotificationSyncService may keep
+        // notification mirroring alive, but ANY active remote desktop or file-transfer session
+        // MUST terminate cleanly & immediately so the host PC is never left thinking it is controlled.
+        OsmiumNotificationBridge.emitLifecycleEvent("task_removed")
+        try {
+            nativeEmergencyDisconnectAll()
+        } catch (_: Throwable) {
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {

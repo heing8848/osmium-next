@@ -59,6 +59,33 @@ public sealed class WebRtcPeerTransport : IDisposable
     private bool _preferTailscale = true;
     private long _lastVideoEnqueuedMs;
     private int _disposed;
+    private int _everConnected;
+    private int _disconnectedRaised;
+
+    public event Action<string>? Disconnected;
+
+    private void NotifyTransportDisconnected(string reason)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (Volatile.Read(ref _everConnected) == 0) return;
+        if (Interlocked.Exchange(ref _disconnectedRaised, 1) != 0) return;
+        _log.Warn($"WebRTC transport disconnected ({_sessionId}): {reason}");
+        try
+        {
+            if (_nativeTransport != IntPtr.Zero)
+            {
+                NativeMethods.Osmium_CloseTransport(_nativeTransport);
+            }
+            if (_nativeAudioTransport != IntPtr.Zero)
+            {
+                NativeMethods.Osmium_CloseTransport(_nativeAudioTransport);
+            }
+        }
+        catch
+        {
+        }
+        Disconnected?.Invoke(reason);
+    }
 
     public string EndpointLabel
     {
@@ -241,6 +268,7 @@ public sealed class WebRtcPeerTransport : IDisposable
                     case RTCIceConnectionState.failed:
                     case RTCIceConnectionState.closed:
                         Diagnostics.MarkFailed(ConnectionStage.IceConnectivity, $"ICE {state}");
+                        NotifyTransportDisconnected($"ICE {state}");
                         break;
                     default:
                         if (Diagnostics.Stage is ConnectionStage.Signaling or ConnectionStage.IceGathering or
@@ -275,6 +303,7 @@ public sealed class WebRtcPeerTransport : IDisposable
 
                     _readyTcs.TrySetResult(false);
                     _mediaReadyTcs.TrySetResult(false);
+                    NotifyTransportDisconnected($"PeerConnection {state}");
                 }
             };
 
@@ -614,8 +643,13 @@ public sealed class WebRtcPeerTransport : IDisposable
             };
             dc.onclose += () =>
             {
-                // Independent audio channel close NEVER terminates video/ctrl session
+                // Independent audio channel close NEVER terminates video/ctrl session,
+                // but closes the native audio transport so host stops pumping audio into it.
                 _log.Info("WebRTC DataChannel closed: audio");
+                if (Volatile.Read(ref _disposed) == 0 && _nativeAudioTransport != IntPtr.Zero)
+                {
+                    try { NativeMethods.Osmium_CloseTransport(_nativeAudioTransport); } catch { }
+                }
             };
             dc.onmessage += (channel, protocol, data) =>
             {
@@ -655,6 +689,7 @@ public sealed class WebRtcPeerTransport : IDisposable
             {
                 if (_readyTcs.TrySetResult(true))
                 {
+                    Volatile.Write(ref _everConnected, 1);
                     Diagnostics.MarkConnected($"{label} channel open ({EndpointLabel})");
                 }
             }
@@ -668,6 +703,7 @@ public sealed class WebRtcPeerTransport : IDisposable
             if (label != "media")
             {
                 _readyTcs.TrySetResult(false);
+                NotifyTransportDisconnected($"DataChannel {label} closed");
             }
         };
 

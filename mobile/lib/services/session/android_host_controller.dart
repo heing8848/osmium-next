@@ -475,6 +475,11 @@ class AndroidHostController extends ChangeNotifier {
               _relaySilenceTimer?.cancel();
               unawaited(_relayWs?.close());
             },
+            onExhausted: () {
+              if (_transport == transport) {
+                engine.closeTransport(transport);
+              }
+            },
           );
           connected = await conn.start(route);
         } else {
@@ -705,6 +710,9 @@ class AndroidHostController extends ChangeNotifier {
         if (!peerReady.isCompleted) {
           peerReady.complete(false);
         } else {
+          if (allocation == null && !stale() && _transport == transport) {
+            engine.closeTransport(transport);
+          }
           connectionLost?.call();
         }
       }
@@ -856,8 +864,6 @@ class AndroidHostController extends ChangeNotifier {
     _epoch++;
     _pollTimer?.cancel();
     _pollTimer = null;
-    _communityRelay?.close();
-    _communityRelay = null;
     _relayPumpTimer?.cancel();
     _relayPumpTimer = null;
     _relayAckTimer?.cancel();
@@ -873,8 +879,6 @@ class AndroidHostController extends ChangeNotifier {
     _activeClientName = '';
     _activeRouteLabel = '';
 
-    await platformBridge.stopHostScreenStream();
-
     if (notifyPeer && sid.isNotEmpty && cid.isNotEmpty) {
       signaling.sendSessionEnd(
         sessionId: sid,
@@ -884,6 +888,8 @@ class AndroidHostController extends ChangeNotifier {
       );
     }
 
+    // Stop native host session and flush the final Disconnect packet over the
+    // open relay WebSocket BEFORE tearing down the relay socket.
     final hs = _hostSession;
     _hostSession = null;
     if (hs != null) {
@@ -891,14 +897,23 @@ class AndroidHostController extends ChangeNotifier {
     }
 
     final ws = _relayWs;
+    final tx = _transport;
+    if (ws != null && tx != null) {
+      _flushRelayOutgoing(ws, tx);
+    }
+
+    _communityRelay?.close();
+    _communityRelay = null;
+
     _relayWs = null;
     if (ws != null) {
       try {
-        await ws.close();
+        await ws.close().timeout(const Duration(milliseconds: 400));
       } catch (_) {}
     }
 
-    final tx = _transport;
+    await platformBridge.stopHostScreenStream();
+
     _transport = null;
     if (tx != null) {
       engine.destroyTransport(tx);

@@ -11,6 +11,9 @@ func OsmiumApple_RegisterSurface(_ cb: OsmiumAppleFrameCallback, _ userData: Uns
 @_silgen_name("OsmiumApple_UnregisterSurface")
 func OsmiumApple_UnregisterSurface(_ handleId: Int64)
 
+@_silgen_name("OsmiumMobile_EmergencyDisconnectAll")
+func OsmiumMobile_EmergencyDisconnectAll()
+
 private final class OsmiumMacVideoTexture: NSObject, FlutterTexture {
   private let lock = NSLock()
   private var latestPixelBuffer: CVPixelBuffer?
@@ -74,9 +77,11 @@ private final class OsmiumMacPlatformBridge: NSObject {
   private let deepLinkHandler = OsmiumMacStreamHandler()
   private let sharedFilesHandler = OsmiumMacStreamHandler()
   private let clipboardHandler = OsmiumMacStreamHandler()
+  private let lifecycleHandler = OsmiumMacStreamHandler()
 
   private var activeTexture: OsmiumMacVideoTexture?
   private var clipboardTimer: Timer?
+  private var lifecycleObservers: [NSObjectProtocol] = []
   private var lastPasteboardChangeCount: Int = NSPasteboard.general.changeCount
   private var lastSelfClipboardWriteMs: Int64 = 0
   private var pointerCaptured = false
@@ -89,6 +94,10 @@ private final class OsmiumMacPlatformBridge: NSObject {
   }
 
   deinit {
+    for obs in lifecycleObservers {
+      NotificationCenter.default.removeObserver(obs)
+    }
+    lifecycleObservers.removeAll()
     clipboardTimer?.invalidate()
     setPointerCapture(false)
     destroySurface()
@@ -104,6 +113,24 @@ private final class OsmiumMacPlatformBridge: NSObject {
       .setStreamHandler(sharedFilesHandler)
     FlutterEventChannel(name: "com.osmium.mobile/clipboard", binaryMessenger: messenger)
       .setStreamHandler(clipboardHandler)
+    FlutterEventChannel(name: "com.osmium.mobile/lifecycle_events", binaryMessenger: messenger)
+      .setStreamHandler(lifecycleHandler)
+
+    let nc = NotificationCenter.default
+    if let win = window {
+      lifecycleObservers.append(
+        nc.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self] _ in
+          self?.lifecycleHandler.emit("app_terminating")
+          OsmiumMobile_EmergencyDisconnectAll()
+        }
+      )
+    }
+    lifecycleObservers.append(
+      nc.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.lifecycleHandler.emit("app_terminating")
+        OsmiumMobile_EmergencyDisconnectAll()
+      }
+    )
 
     clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
       guard let self = self else { return }
@@ -236,6 +263,8 @@ private final class OsmiumMacPlatformBridge: NSObject {
       UNUserNotificationCenter.current().add(req) { err in
         result(err == nil)
       }
+    case "showSessionStatusNotification", "cancelSessionStatusNotification":
+      result(true)
     case "requestPostNotificationsPermission":
       UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
         DispatchQueue.main.async { result(granted) }

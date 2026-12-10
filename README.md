@@ -17,7 +17,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.19-2563EB?style=for-the-badge" alt="Latest Version next-2.19" /></a>
+    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.20-2563EB?style=for-the-badge" alt="Latest Version next-2.20" /></a>
     <a href="https://github.com/heing8848/osmium-next/releases"><img src="https://img.shields.io/github/downloads/heing8848/osmium-next/total?style=for-the-badge&color=0891B2&label=Downloads" alt="GitHub Downloads" /></a>
     <img src="https://img.shields.io/badge/Protocol-1.3.0.0-0EA5E9?style=for-the-badge" alt="Protocol 1.3.0.0" />
     <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20(ARM%2BIntel)%20%7C%20iOS%2FiPad%20%7C%20Android%20%7C%20HarmonyOS%20NEXT-10B981?style=for-the-badge" alt="Windows, macOS ARM64 & Intel, iOS/iPadOS, Android, HarmonyOS NEXT" />
@@ -88,7 +88,7 @@ Unlike remote desktop apps that merely stretch a phone UI onto large screens, **
 
 ---
 
-## Key Highlights (`next-2.19`)
+## Key Highlights (`next-2.20`)
 
 ### 1. Native Tailscale & Mesh Direct Connect (Zero Port Forwarding)
 - **Tier-0 Tailscale Dual-Stack Engine**: Auto-discovers **Tailscale IPv4 (`100.64.0.0/10` `ts4`) & IPv6 (`fd7a:115c:a1e0::/48` `ts6`)**, plus **ZeroTier, EasyTier, WireGuard, Nebula, and NetBird** — automatically bypassing Clash/Mihomo/proxy TUNs and `198.18.0.0/15` Fake-IP traps.

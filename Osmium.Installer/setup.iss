@@ -1,6 +1,6 @@
 ﻿#define AppName       "Osmium"
-#define AppVersion    "next-2.19"
-#define AppVersionNum "1.3.0.48"
+#define AppVersion    "next-2.20"
+#define AppVersionNum "1.3.0.49"
 #define AppPublisher  "Osmium"
 #define AppExe        "Osmium.exe"
 #define AppId         "{{D84B93F2-6C1E-4A95-8B27-5E3C1094F6A2}"

@@ -287,11 +287,26 @@ public sealed partial class P2PCoordinator : IDisposable
                 rtc.AddRemoteIceCandidate(ice.Candidate, ice.SdpMid, ice.SdpMLineIndex);
             }
 
+            bool handshakeAbortedByPeer = false;
+
+            void OnHandshakeSessionEnded(string endedSid, string _, string endedReason)
+            {
+                if (!string.Equals(endedSid, args.SessionId, StringComparison.Ordinal)) return;
+                if (string.Equals(endedReason, SignalingClient.PeerOfflineReason, StringComparison.Ordinal)) return;
+                handshakeAbortedByPeer = true;
+                _log.Info($"Incoming host handshake aborted by peer ({args.SessionId}): {endedReason}");
+                authTcs.TrySetCanceled();
+                bridgeReadyTcs.TrySetCanceled();
+                relayFallbackTcs.TrySetCanceled();
+                webrtcOfferTcs.TrySetCanceled();
+            }
+
             _signaling.ConnectAuthReceived += OnAuth;
             _signaling.BridgeReady += OnBridgeReady;
             _signaling.RelayFallbackReceived += OnRelayFallback;
             _signaling.WebRtcOfferReceived += OnWebRtcOffer;
             _signaling.WebRtcIceReceived += OnWebRtcIce;
+            _signaling.SessionEnded += OnHandshakeSessionEnded;
 
             int transportRoute = 0;
             var epSb = new StringBuilder(128);
@@ -1217,6 +1232,17 @@ public sealed partial class P2PCoordinator : IDisposable
 
                     Volatile.Write(ref fileSess.Handle, fileHandle);
                     _fileHostSessions[args.SessionId] = fileSess;
+                    string ftSid = args.SessionId;
+                    if (hostRelay != null)
+                    {
+                        hostRelay.Disconnected += r =>
+                            _ = Task.Run(() => StopFileTransferHostSession(ftSid, notifyPeer: true, reason: r));
+                    }
+                    if (hostWebRtc != null)
+                    {
+                        hostWebRtc.Disconnected += r =>
+                            _ = Task.Run(() => StopFileTransferHostSession(ftSid, notifyPeer: true, reason: r));
+                    }
                     startedHost = true;
                     transport = IntPtr.Zero;
                     hostRelay = null;
@@ -1562,8 +1588,10 @@ public sealed partial class P2PCoordinator : IDisposable
 
                 startedHost = true;
                 var confirmWatchdogCts = new CancellationTokenSource();
+                long sessionGen;
                 lock (_hostLock)
                 {
+                    sessionGen = ++_hostSessionGeneration;
                     _activeHostHandle = hostHandle;
                     _activeHostTransport = transport;
                     _activeHostAudioTransport = audioTransport;
@@ -1587,6 +1615,41 @@ public sealed partial class P2PCoordinator : IDisposable
                     _hostConfirmTimeoutCts = confirmWatchdogCts;
                     HostSessionStartedAtUtc = null;
                     ActiveHostSessionInfo = null;
+                }
+
+                string liveHostSid = args.SessionId;
+                if (hostRelay != null)
+                {
+                    hostRelay.Disconnected += r =>
+                    {
+                        bool match;
+                        lock (_hostLock) match = _hostSessionGeneration == sessionGen && _activeHostHandle == hostHandle;
+                        if (match)
+                        {
+                            _log.Info($"Host relay closed ({liveHostSid}): {r}; stopping host session immediately");
+                            _ = Task.Run(() => StopHostSession(notifyPeer: true, notifyEndedReason: r));
+                        }
+                    };
+                }
+                if (hostWebRtc != null)
+                {
+                    hostWebRtc.Disconnected += r =>
+                    {
+                        bool match;
+                        lock (_hostLock) match = _hostSessionGeneration == sessionGen && _activeHostHandle == hostHandle;
+                        if (match)
+                        {
+                            _log.Info($"Host WebRTC closed ({liveHostSid}): {r}; stopping host session immediately");
+                            _ = Task.Run(() => StopHostSession(notifyPeer: true, notifyEndedReason: r));
+                        }
+                    };
+                }
+
+                if (handshakeAbortedByPeer)
+                {
+                    _log.Info($"Stopping host session {liveHostSid} immediately because peer cancelled during final startup");
+                    _ = Task.Run(() => StopHostSession(notifyPeer: false, notifyEndedReason: "Peer cancelled during handshake"));
+                    return;
                 }
 
                 // Attach audio transport immediately if already ready, or register hostHandle for async hot-attach
@@ -1652,34 +1715,45 @@ public sealed partial class P2PCoordinator : IDisposable
                             bool stillPendingDirect;
                             lock (_hostLock)
                             {
-                                stillPendingDirect = _activeHostHandle != IntPtr.Zero &&
+                                stillPendingDirect = _activeHostHandle == hostHandle &&
+                                                     _hostSessionGeneration == sessionGen &&
                                                      !_hostSessionEstablished &&
                                                      string.Equals(_activeHostSessionId, confirmSid, StringComparison.Ordinal);
                             }
                             if (stillPendingDirect)
                             {
-                                _log.Info($"Direct peer session {confirmSid} authenticated over direct transport; confirming locally");
-                                OnSignalingSessionEstablished(new SessionEstablishedEventArgs
+                                long silenceMs = QueryActiveHostPeerSilenceMs(hostHandle, sessionGen);
+                                if (silenceMs >= 0 && silenceMs <= 4000)
                                 {
-                                    SessionId = confirmSid,
-                                    StartedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                                    ClientDeviceId = args.ClientDeviceId,
-                                    HostDeviceId = _settings.Identity.DeviceId
-                                });
+                                    _log.Info($"Direct peer session {confirmSid} authenticated & active (silence={silenceMs}ms); confirming locally");
+                                    OnSignalingSessionEstablished(new SessionEstablishedEventArgs
+                                    {
+                                        SessionId = confirmSid,
+                                        StartedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                        ClientDeviceId = args.ClientDeviceId,
+                                        HostDeviceId = _settings.Identity.DeviceId
+                                    });
+                                }
+                                else
+                                {
+                                    _log.Warn($"Direct peer session {confirmSid} silent/dead before confirmation (silence={silenceMs}ms); tearing down");
+                                    StopHostSession(notifyPeer: true, notifyEndedReason: "Client disconnected before confirmation");
+                                }
                                 return;
                             }
                         }
 
-                        // Retry session_confirm periodically while awaiting mutual establishment so a
-                        // transient signaling 502/reconnect during startup does not kill a live stream.
-                        var retryDelays = new[] { 6, 10, 10 };
+                        // Retry session_confirm periodically (2s + 4s + 6s = 12s total, strictly shorter
+                        // than the 18s native relay keepalive timeout so dead startups never get promoted).
+                        var retryDelays = new[] { 4, 6 };
                         foreach (int delaySec in retryDelays)
                         {
                             await Task.Delay(TimeSpan.FromSeconds(delaySec), confirmWatchdogCts.Token);
                             bool stillPendingRetry;
                             lock (_hostLock)
                             {
-                                stillPendingRetry = _activeHostHandle != IntPtr.Zero &&
+                                stillPendingRetry = _activeHostHandle == hostHandle &&
+                                                    _hostSessionGeneration == sessionGen &&
                                                     !_hostSessionEstablished &&
                                                     string.Equals(_activeHostSessionId, confirmSid, StringComparison.Ordinal);
                             }
@@ -1691,26 +1765,33 @@ public sealed partial class P2PCoordinator : IDisposable
                         bool stillPendingAtEnd;
                         lock (_hostLock)
                         {
-                            stillPendingAtEnd = _activeHostHandle != IntPtr.Zero &&
+                            stillPendingAtEnd = _activeHostHandle == hostHandle &&
+                                                _hostSessionGeneration == sessionGen &&
                                                 !_hostSessionEstablished &&
                                                 string.Equals(_activeHostSessionId, confirmSid, StringComparison.Ordinal);
                         }
 
                         if (stillPendingAtEnd)
                         {
-                            // Both peers already passed AES-256-GCM mutual authentication and the native
-                            // media session survived 28s of active keepalives (which would have closed at
-                            // client keepalive timeout if the peer were gone). Confirm locally rather than
-                            // killing a live stream due to a cloud signaling server blip.
-                            _log.Warn(
-                                $"Host session {confirmSid} still streaming after 30s without signaling session_established; promoting to confirmed locally");
-                            OnSignalingSessionEstablished(new SessionEstablishedEventArgs
+                            long silenceMs = QueryActiveHostPeerSilenceMs(hostHandle, sessionGen);
+                            if (silenceMs >= 0 && silenceMs <= 3500)
                             {
-                                SessionId = confirmSid,
-                                StartedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                                ClientDeviceId = args.ClientDeviceId,
-                                HostDeviceId = _settings.Identity.DeviceId
-                            });
+                                _log.Warn(
+                                    $"Host session {confirmSid} actively streaming after 12s (silence={silenceMs}ms) without signaling session_established; promoting to confirmed locally");
+                                OnSignalingSessionEstablished(new SessionEstablishedEventArgs
+                                {
+                                    SessionId = confirmSid,
+                                    StartedAtUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                    ClientDeviceId = args.ClientDeviceId,
+                                    HostDeviceId = _settings.Identity.DeviceId
+                                });
+                            }
+                            else
+                            {
+                                _log.Warn(
+                                    $"Host session {confirmSid} unconfirmed and silent (silence={silenceMs}ms); stopping dead startup session");
+                                StopHostSession(notifyPeer: true, notifyEndedReason: "Client connection timed out before confirmation");
+                            }
                         }
                     }
                     catch (OperationCanceledException)
@@ -1728,6 +1809,7 @@ public sealed partial class P2PCoordinator : IDisposable
                 _signaling.RelayFallbackReceived -= OnRelayFallback;
                 _signaling.WebRtcOfferReceived -= OnWebRtcOffer;
                 _signaling.WebRtcIceReceived -= OnWebRtcIce;
+                _signaling.SessionEnded -= OnHandshakeSessionEnded;
                 if (aesKey != null) CryptographicOperations.ZeroMemory(aesKey);
                 CryptographicOperations.ZeroMemory(tempTag);
                 CryptographicOperations.ZeroMemory(fixedTag);
@@ -1850,6 +1932,7 @@ public sealed partial class P2PCoordinator : IDisposable
         bool shouldRefreshTempCode = false;
         AuxTransferChannel? auxCh = null;
         CancellationTokenSource? confirmCts = null;
+        long confirmedGen = 0;
 
         lock (_hostLock)
         {
@@ -1858,6 +1941,7 @@ public sealed partial class P2PCoordinator : IDisposable
                 string.Equals(_activeHostSessionId, args.SessionId, StringComparison.Ordinal))
             {
                 _hostSessionEstablished = true;
+                confirmedGen = _hostSessionGeneration;
                 confirmedHostInfo = _pendingHostSessionInfo;
                 _pendingHostSessionInfo = null;
                 shouldRefreshTempCode = _pendingHostRefreshTempCode;
@@ -1885,6 +1969,21 @@ public sealed partial class P2PCoordinator : IDisposable
                 confirmCts.Dispose();
             }
 
+            // Re-verify generation inside _hostLock before starting watchers or firing HostSessionStarted
+            // so a racing StopHostSession can NEVER cause HostSessionStarted to fire after HostSessionEnded!
+            bool stillCurrentSession;
+            lock (_hostLock)
+            {
+                stillCurrentSession = _activeHostHandle != IntPtr.Zero &&
+                                      _hostSessionEstablished &&
+                                      _hostSessionGeneration == confirmedGen;
+            }
+            if (!stillCurrentSession)
+            {
+                _log.Info($"Skipping HostSessionStarted for {args.SessionId}: session already ended concurrently");
+                return;
+            }
+
             if (auxCh != null)
             {
                 if (!confirmedHostInfo.IsFileTransferOnly)
@@ -1898,6 +1997,20 @@ public sealed partial class P2PCoordinator : IDisposable
             if (shouldRefreshTempCode)
             {
                 _settings.RefreshTemporaryAccessCode();
+            }
+
+            // Final check before broadcasting UI start event
+            lock (_hostLock)
+            {
+                stillCurrentSession = _activeHostHandle != IntPtr.Zero &&
+                                      _hostSessionEstablished &&
+                                      _hostSessionGeneration == confirmedGen;
+            }
+            if (!stillCurrentSession)
+            {
+                StopHostClipboardWatcher();
+                StopHostForegroundWatcher();
+                return;
             }
 
             _log.Info($"Host session mutually confirmed by both peers: {args.SessionId}");
@@ -1922,31 +2035,131 @@ public sealed partial class P2PCoordinator : IDisposable
         }
     }
 
+    private long QueryActiveHostPeerSilenceMs(IntPtr expectedHandle, long expectedGen)
+    {
+        _hostNativeHandleLock.EnterReadLock();
+        try
+        {
+            lock (_hostLock)
+            {
+                if (_activeHostHandle == IntPtr.Zero ||
+                    _activeHostHandle != expectedHandle ||
+                    _hostSessionGeneration != expectedGen)
+                {
+                    return -1;
+                }
+            }
+            return NativeMethods.Osmium_HostGetPeerSilenceMs(expectedHandle);
+        }
+        catch
+        {
+            return -1;
+        }
+        finally
+        {
+            _hostNativeHandleLock.ExitReadLock();
+        }
+    }
+
+    private void ProbeHostSilenceOnSignalingOffline(string sessionId, IntPtr expectedHandle, long expectedGen)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Clients send Ping every 250ms. Wait 3.5s after PEER_SIGNALING_OFFLINE:
+                // - If mobile was killed / frozen by OS, silence >= 2500ms -> tear down immediately (~3.5s)!
+                // - If mobile merely had a brief signaling blip while P2P/Tailscale stays alive,
+                //   silence < 1500ms -> keep the live stream uninterrupted!
+                await Task.Delay(3500);
+                long silenceMs = QueryActiveHostPeerSilenceMs(expectedHandle, expectedGen);
+                if (silenceMs < 0) return; // already stopped
+                if (silenceMs >= 2500)
+                {
+                    _log.Warn($"Peer signaling offline AND media silent ({silenceMs}ms) for {sessionId}; terminating zombie host session");
+                    StopHostSession(notifyPeer: true, notifyEndedReason: "Peer went offline");
+                }
+                else
+                {
+                    _log.Info($"Peer signaling dropped ({sessionId}) but media is actively alive (silence={silenceMs}ms); keeping session");
+                }
+            }
+            catch
+            {
+            }
+        });
+    }
+
+    private void ProbeFileSessionSilenceOnSignalingOffline(string sessionId)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(3500);
+                if (!_fileHostSessions.TryGetValue(sessionId, out var sess)) return;
+                long silenceMs = -1;
+                sess.NativeHandleLock.EnterReadLock();
+                try
+                {
+                    IntPtr h = Volatile.Read(ref sess.Handle);
+                    if (h != IntPtr.Zero && Volatile.Read(ref sess.Disposed) == 0)
+                    {
+                        silenceMs = NativeMethods.Osmium_HostGetPeerSilenceMs(h);
+                    }
+                }
+                finally
+                {
+                    sess.NativeHandleLock.ExitReadLock();
+                }
+
+                if (silenceMs >= 2500)
+                {
+                    _log.Warn($"File-transfer peer signaling offline AND channel silent ({silenceMs}ms) for {sessionId}; closing channel");
+                    StopFileTransferHostSession(sessionId, notifyPeer: false, reason: "Peer went offline");
+                }
+            }
+            catch
+            {
+            }
+        });
+    }
+
     private void OnSignalingSessionEnded(string sessionId, string fromDeviceId, string reason)
     {
-        // A peer whose signaling socket dropped (Wi-Fi blip, 5G roam, signaling 502) may still be
-        // actively streaming over direct UDP, Cloud Relay, or WebRTC — all of which run on
-        // independent sockets with explicit in-band Disconnect packets and native keepalive
-        // watchdogs. Never tear down a live media session solely because the signaling socket blipped.
         bool peerSignalingOffline = string.Equals(reason, SignalingClient.PeerOfflineReason, StringComparison.Ordinal);
 
-        if (!peerSignalingOffline && !string.IsNullOrEmpty(sessionId) && _fileHostSessions.ContainsKey(sessionId))
+        if (!string.IsNullOrEmpty(sessionId) && _fileHostSessions.ContainsKey(sessionId))
         {
-            _log.Info($"Peer signaled session_end for dedicated file channel ({sessionId}): {reason}");
-            _ = Task.Run(() => StopFileTransferHostSession(sessionId, notifyPeer: false, reason: reason));
+            if (peerSignalingOffline)
+            {
+                ProbeFileSessionSilenceOnSignalingOffline(sessionId);
+            }
+            else
+            {
+                _log.Info($"Peer signaled session_end for dedicated file channel ({sessionId}): {reason}");
+                _ = Task.Run(() => StopFileTransferHostSession(sessionId, notifyPeer: false, reason: reason));
+            }
         }
 
         bool matchesHost;
+        IntPtr activeHandleSnapshot = IntPtr.Zero;
+        long activeGenSnapshot = 0;
         lock (_hostLock)
         {
             matchesHost = _activeHostHandle != IntPtr.Zero &&
                           !string.IsNullOrEmpty(sessionId) &&
                           string.Equals(_activeHostSessionId, sessionId, StringComparison.Ordinal);
+            if (matchesHost)
+            {
+                activeHandleSnapshot = _activeHostHandle;
+                activeGenSnapshot = _hostSessionGeneration;
+            }
         }
 
         if (matchesHost && peerSignalingOffline)
         {
-            _log.Info($"Peer signaling dropped ({sessionId}); keeping active media session alive");
+            ProbeHostSilenceOnSignalingOffline(sessionId, activeHandleSnapshot, activeGenSnapshot);
             matchesHost = false;
         }
 
@@ -2489,6 +2702,7 @@ public sealed partial class P2PCoordinator : IDisposable
             _activeHostSessionId = null;
             _activeHostPeerId = null;
             _hostSessionEstablished = false;
+            _hostSessionGeneration++;
             _pendingHostSessionInfo = null;
             _pendingHostRefreshTempCode = false;
             HostSessionStartedAtUtc = null;

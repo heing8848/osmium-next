@@ -169,6 +169,7 @@ OSMIUM_MOBILE_API int32_t OsmiumMobile_AuthenticateClient(
     char* outErrorMsg,
     int32_t errorCap);
 
+OSMIUM_MOBILE_API void OsmiumMobile_CloseTransport(void* transport);
 OSMIUM_MOBILE_API void OsmiumMobile_DestroyTransport(void* transport);
 
 // ---------------------------------------------------------------------------
@@ -181,6 +182,17 @@ OSMIUM_MOBILE_API int32_t OsmiumMobile_StartSession(
     void** outSession);
 
 OSMIUM_MOBILE_API void OsmiumMobile_StopSession(void* session);
+
+// Pauses/resumes background video decode recovery watchdogs & surface-rebind requests
+// while the mobile app sits in a background grace window.
+OSMIUM_MOBILE_API void OsmiumMobile_SetBackgroundPaused(void* session, int32_t paused);
+
+// Emergency synchronous teardown safe to invoke from OS lifecycle hooks
+// (iOS applicationWillTerminate/sceneDidDisconnect/backgroundTaskExpiration,
+//  macOS windowWillClose/applicationWillTerminate, Android onTaskRemoved/onDestroy).
+// Immediately releases held remote input, bursts Disconnect packets on all active
+// client and host sessions, and closes direct sockets so remote hosts release at once.
+OSMIUM_MOBILE_API void OsmiumMobile_EmergencyDisconnectAll(void);
 
 OSMIUM_MOBILE_API int32_t OsmiumMobile_AttachAudioTransport(
     void* session,
