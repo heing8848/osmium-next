@@ -271,6 +271,95 @@ namespace osmium
                                                           InvisibleOverlayInfo& outInfo);
         static bool TryMitigateGhostOverlayAtPoint(POINT screenPt);
         static bool ConsumeRecentBlockedOverlayNotice(std::string& outProcess, std::string& outReason);
+
+        struct HostImeState
+        {
+            bool chineseMode = false;
+            bool nativePunctuation = false;
+            bool capsLock = false;
+            std::string langTag = "en-US";
+
+            bool operator==(const HostImeState& o) const
+            {
+                return chineseMode == o.chineseMode &&
+                       nativePunctuation == o.nativePunctuation &&
+                       capsLock == o.capsLock &&
+                       langTag == o.langTag;
+            }
+            bool operator!=(const HostImeState& o) const { return !(*this == o); }
+        };
+
+        // Pure testable classifier for Windows HKL + IMM32 IME conversion mode + CapsLock.
+        static HostImeState ClassifyImeState(uint16_t langId,
+                                             bool imeOpen,
+                                             uint32_t conversionMode,
+                                             bool capsLock,
+                                             bool immQueryOk,
+                                             bool convQueryOk = true)
+        {
+            HostImeState out{};
+            out.capsLock = capsLock;
+            const uint16_t primary = static_cast<uint16_t>(langId & 0x03FFU);
+            const uint16_t sub = static_cast<uint16_t>((langId >> 10) & 0x003FU);
+            constexpr uint16_t kLangChinese = 0x04;
+            constexpr uint16_t kLangEnglish = 0x09;
+            constexpr uint16_t kLangJapanese = 0x11;
+            constexpr uint16_t kLangKorean = 0x12;
+            constexpr uint32_t kImeCmodeNative = 0x0001U;
+            constexpr uint32_t kImeCmodeFullshape = 0x0008U;
+            constexpr uint32_t kImeCmodeSymbol = 0x0400U;
+
+            if (primary == kLangChinese)
+            {
+                out.langTag = (sub == 0x01 || sub == 0x03 || sub == 0x05) ? "zh-TW" : "zh-CN";
+                if (immQueryOk)
+                {
+                    if (convQueryOk)
+                    {
+                        const bool nativeActive = (conversionMode & kImeCmodeNative) != 0;
+                        out.chineseMode = imeOpen && nativeActive && !capsLock;
+                        out.nativePunctuation =
+                            out.chineseMode &&
+                            (((conversionMode & kImeCmodeSymbol) != 0) ||
+                             ((conversionMode & kImeCmodeFullshape) != 0) ||
+                             (conversionMode == kImeCmodeNative));
+                    }
+                    else
+                    {
+                        out.chineseMode = imeOpen && !capsLock;
+                        out.nativePunctuation = out.chineseMode;
+                    }
+                }
+                else
+                {
+                    out.chineseMode = false;
+                    out.nativePunctuation = false;
+                }
+            }
+            else if (primary == kLangJapanese)
+            {
+                out.langTag = "ja-JP";
+                out.chineseMode = false;
+                out.nativePunctuation = false;
+            }
+            else if (primary == kLangKorean)
+            {
+                out.langTag = "ko-KR";
+                out.chineseMode = false;
+                out.nativePunctuation = false;
+            }
+            else if (primary == kLangEnglish || primary == 0)
+            {
+                out.langTag = "en-US";
+            }
+            else
+            {
+                out.langTag = "other";
+            }
+            return out;
+        }
+        static HostImeState QueryForegroundImeState();
+
         static bool SetTabletKeyboardEnabled(bool enabled);
         static void SuppressTabletKeyboardIfVisible();
         static void RestoreTabletKeyboardPolicy();

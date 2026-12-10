@@ -308,6 +308,34 @@ public sealed class HostSessionStatusDto
         set;
     }
 
+    [JsonPropertyName("imeChineseMode")]
+    public bool ImeChineseMode
+    {
+        get;
+        set;
+    }
+
+    [JsonPropertyName("imeNativePunctuation")]
+    public bool ImeNativePunctuation
+    {
+        get;
+        set;
+    }
+
+    [JsonPropertyName("imeCapsLock")]
+    public bool ImeCapsLock
+    {
+        get;
+        set;
+    }
+
+    [JsonPropertyName("imeLangTag")]
+    public string ImeLangTag
+    {
+        get;
+        set;
+    } = "en-US";
+
     [JsonPropertyName("displays")]
     public List<HostStatusDisplayDto> Displays
     {

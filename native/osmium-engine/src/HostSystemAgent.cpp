@@ -13,6 +13,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <dwmapi.h>
+#include <imm.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -29,6 +30,7 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "imm32.lib")
 
 namespace osmium
 {
@@ -3506,6 +3508,76 @@ namespace osmium
             {nullptr, nullptr}
         };
         return StartServiceCtrlDispatcherW(tbl) ? 0 : static_cast<int>(GetLastError());
+    }
+
+    HostSystemAgent::HostImeState HostSystemAgent::QueryForegroundImeState()
+    {
+        const bool capsLock = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+        HWND fg = GetForegroundWindow();
+        if (!fg)
+        {
+            return ClassifyImeState(0x0409, false, 0, capsLock, false, false);
+        }
+
+        DWORD fgPid = 0;
+        DWORD fgTid = GetWindowThreadProcessId(fg, &fgPid);
+        HWND focusHwnd = fg;
+        if (fgTid != 0)
+        {
+            GUITHREADINFO gti{};
+            gti.cbSize = sizeof(gti);
+            if (GetGUIThreadInfo(fgTid, &gti))
+            {
+                if (gti.hwndFocus)
+                {
+                    focusHwnd = gti.hwndFocus;
+                    DWORD focusTid = GetWindowThreadProcessId(focusHwnd, nullptr);
+                    if (focusTid != 0) fgTid = focusTid;
+                }
+                else if (gti.hwndActive)
+                {
+                    focusHwnd = gti.hwndActive;
+                }
+            }
+        }
+
+        HKL hkl = GetKeyboardLayout(fgTid);
+        const uint16_t langId = static_cast<uint16_t>(reinterpret_cast<uintptr_t>(hkl) & 0xFFFFU);
+
+        bool imeOpen = false;
+        uint32_t convMode = 0;
+        bool immQueryOk = false;
+        bool convQueryOk = false;
+
+        HWND imeWnd = ImmGetDefaultIMEWnd(focusHwnd);
+        if (!imeWnd && focusHwnd != fg)
+        {
+            imeWnd = ImmGetDefaultIMEWnd(fg);
+        }
+        if (imeWnd)
+        {
+            constexpr WPARAM kImcGetConversionMode = 0x0001;
+            constexpr WPARAM kImcGetOpenStatus = 0x0005;
+            DWORD_PTR openRes = 0;
+            if (SendMessageTimeoutW(
+                    imeWnd, WM_IME_CONTROL, kImcGetOpenStatus, 0,
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK, 15, &openRes) != 0)
+            {
+                immQueryOk = true;
+                imeOpen = (openRes != 0);
+            }
+            DWORD_PTR convRes = 0;
+            if (SendMessageTimeoutW(
+                    imeWnd, WM_IME_CONTROL, kImcGetConversionMode, 0,
+                    SMTO_ABORTIFHUNG | SMTO_BLOCK, 15, &convRes) != 0)
+            {
+                immQueryOk = true;
+                convQueryOk = true;
+                convMode = static_cast<uint32_t>(convRes);
+            }
+        }
+
+        return ClassifyImeState(langId, imeOpen, convMode, capsLock, immQueryOk, convQueryOk);
     }
 
     int HostSystemAgent::RunSystemServiceMain()

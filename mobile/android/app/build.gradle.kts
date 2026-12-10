@@ -28,7 +28,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = flutter.versionCode
-        versionName = "next-2.22"
+        versionName = "next-2.23"
 
         ndk {
             abiFilters.clear()

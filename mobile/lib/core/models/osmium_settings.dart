@@ -1182,10 +1182,10 @@ class OsmiumSettings {
     for (final item in raw) {
       if (item is Map<String, dynamic>) {
         final combo = CustomKeyCombo.fromJson(item);
-        if (combo.resolveKeys().isNotEmpty) out.add(combo);
+        if (combo.isValid) out.add(combo);
       } else if (item is Map) {
         final combo = CustomKeyCombo.fromJson(Map<String, dynamic>.from(item));
-        if (combo.resolveKeys().isNotEmpty) out.add(combo);
+        if (combo.isValid) out.add(combo);
       }
     }
     return List<CustomKeyCombo>.unmodifiable(out);

@@ -1,8 +1,10 @@
+import AVFoundation
 import CoreGraphics
 import CoreVideo
 import Flutter
 import Photos
 import QuickLook
+import Speech
 import UIKit
 import UserNotifications
 
@@ -95,6 +97,15 @@ private final class OsmiumIosPlatformBridge: NSObject {
   private let sharedFilesHandler = OsmiumSimpleStreamHandler()
   private let clipboardHandler = OsmiumSimpleStreamHandler()
   private let lifecycleHandler = OsmiumSimpleStreamHandler()
+  private let voiceHandler = OsmiumSimpleStreamHandler()
+
+  private var audioEngine: AVAudioEngine?
+  private var speechRecognizer: SFSpeechRecognizer?
+  private var speechRequest: SFSpeechAudioBufferRecognitionRequest?
+  private var speechTask: SFSpeechRecognitionTask?
+  private var lastVoiceTranscript: String = ""
+  private var voiceFinalEmitted: Bool = false
+  private var voiceSessionGen: Int = 0
 
   private var activeTexture: OsmiumIosVideoTexture?
   private var lastSelfClipboardWriteMs: Int64 = 0
@@ -111,6 +122,7 @@ private final class OsmiumIosPlatformBridge: NSObject {
   }
 
   deinit {
+    stopVoiceRecognition(cancel: true)
     endBackgroundGraceTask()
     destroySurface()
     if let obs = clipboardObserver {
@@ -163,6 +175,8 @@ private final class OsmiumIosPlatformBridge: NSObject {
       .setStreamHandler(clipboardHandler)
     FlutterEventChannel(name: "com.osmium.mobile/lifecycle_events", binaryMessenger: messenger)
       .setStreamHandler(lifecycleHandler)
+    FlutterEventChannel(name: "com.osmium.mobile/voice_events", binaryMessenger: messenger)
+      .setStreamHandler(voiceHandler)
 
     let nc = NotificationCenter.default
     lifecycleObservers.append(
@@ -323,9 +337,169 @@ private final class OsmiumIosPlatformBridge: NSObject {
         let ok = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
         DispatchQueue.main.async { result(ok) }
       }
+    case "startVoiceInput":
+      let locale = (args?["locale"] as? String ?? "zh-CN").trimmingCharacters(in: .whitespacesAndNewlines)
+      startVoiceRecognition(localeId: locale.isEmpty ? "zh-CN" : locale, result: result)
+    case "stopVoiceInput":
+      let cancel = (args?["cancel"] as? Bool) ?? false
+      stopVoiceRecognition(cancel: cancel)
+      result(true)
     default:
       result(false)
     }
+  }
+
+  private func startVoiceRecognition(localeId: String, result: @escaping FlutterResult) {
+    SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
+      guard let self = self else { return }
+      guard authStatus == .authorized else {
+        DispatchQueue.main.async {
+          self.voiceHandler.emit(["type": "error", "code": "permission_denied"])
+          result(false)
+        }
+        return
+      }
+      AVAudioSession.sharedInstance().requestRecordPermission { [weak self] micGranted in
+        guard let self = self else { return }
+        DispatchQueue.main.async {
+          guard micGranted else {
+            self.voiceHandler.emit(["type": "error", "code": "mic_denied"])
+            result(false)
+            return
+          }
+          self.beginSpeechSessionOnMain(localeId: localeId, result: result)
+        }
+      }
+    }
+  }
+
+  private func beginSpeechSessionOnMain(localeId: String, result: @escaping FlutterResult) {
+    stopVoiceRecognition(cancel: true)
+
+    let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeId))
+      ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
+      ?? SFSpeechRecognizer()
+    guard let rec = recognizer, rec.isAvailable else {
+      voiceHandler.emit(["type": "error", "code": "unavailable"])
+      result(false)
+      return
+    }
+
+    do {
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+      try session.setActive(true, options: .notifyOthersOnDeactivation)
+
+      let engine = AVAudioEngine()
+      let req = SFSpeechAudioBufferRecognitionRequest()
+      req.shouldReportPartialResults = true
+      if #available(iOS 16.0, *) {
+        req.addsPunctuation = true
+      }
+
+      let inputNode = engine.inputNode
+      let rawFormat = inputNode.outputFormat(forBus: 0)
+      let tapFormat: AVAudioFormat? =
+        (rawFormat.sampleRate > 0 && rawFormat.channelCount > 0) ? rawFormat : nil
+      inputNode.removeTap(onBus: 0)
+      inputNode.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { buffer, _ in
+        req.append(buffer)
+      }
+
+      engine.prepare()
+      try engine.start()
+
+      self.voiceSessionGen += 1
+      let sessionGen = self.voiceSessionGen
+      self.audioEngine = engine
+      self.speechRecognizer = rec
+      self.speechRequest = req
+      self.lastVoiceTranscript = ""
+      self.voiceFinalEmitted = false
+
+      self.speechTask = rec.recognitionTask(with: req) { [weak self] speechRes, err in
+        DispatchQueue.main.async {
+          guard let self = self, self.voiceSessionGen == sessionGen else { return }
+          if let r = speechRes {
+            let text = r.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+              self.lastVoiceTranscript = text
+            }
+            if r.isFinal {
+              if !self.voiceFinalEmitted {
+                self.voiceFinalEmitted = true
+                self.voiceHandler.emit(["type": "final", "text": self.lastVoiceTranscript])
+              }
+              self.cleanupSpeechResourcesOnMain()
+            } else if !text.isEmpty {
+              self.voiceHandler.emit(["type": "partial", "text": text])
+            }
+          }
+          if err != nil {
+            if !self.voiceFinalEmitted {
+              self.voiceFinalEmitted = true
+              if !self.lastVoiceTranscript.isEmpty {
+                self.voiceHandler.emit(["type": "final", "text": self.lastVoiceTranscript])
+              } else {
+                self.voiceHandler.emit(["type": "error", "code": "recognition_error"])
+              }
+            }
+            self.cleanupSpeechResourcesOnMain()
+          }
+        }
+      }
+
+      voiceHandler.emit(["type": "ready"])
+      result(true)
+    } catch {
+      cleanupSpeechResourcesOnMain()
+      voiceHandler.emit(["type": "error", "code": "audio_error"])
+      result(false)
+    }
+  }
+
+  private func stopVoiceRecognition(cancel: Bool) {
+    if !Thread.isMainThread {
+      DispatchQueue.main.async { [weak self] in
+        self?.stopVoiceRecognition(cancel: cancel)
+      }
+      return
+    }
+    audioEngine?.stop()
+    audioEngine?.inputNode.removeTap(onBus: 0)
+    speechRequest?.endAudio()
+    if cancel {
+      voiceSessionGen += 1
+      voiceFinalEmitted = true
+      speechTask?.cancel()
+      cleanupSpeechResourcesOnMain()
+    } else {
+      // Allow Apple SFSpeechRecognizer a brief moment to emit isFinal; if still pending, commit latest transcript.
+      let expectedGen = voiceSessionGen
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+        guard let self = self, self.voiceSessionGen == expectedGen else { return }
+        if !self.voiceFinalEmitted {
+          self.voiceFinalEmitted = true
+          self.voiceHandler.emit(["type": "final", "text": self.lastVoiceTranscript])
+          self.cleanupSpeechResourcesOnMain()
+        }
+      }
+    }
+  }
+
+  private func cleanupSpeechResourcesOnMain() {
+    if !Thread.isMainThread {
+      DispatchQueue.main.async { [weak self] in
+        self?.cleanupSpeechResourcesOnMain()
+      }
+      return
+    }
+    audioEngine?.stop()
+    audioEngine?.inputNode.removeTap(onBus: 0)
+    audioEngine = nil
+    speechRequest = nil
+    speechTask = nil
+    speechRecognizer = nil
   }
 
   private func createSurface() -> [String: Int64] {

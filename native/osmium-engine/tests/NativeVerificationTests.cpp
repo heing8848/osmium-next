@@ -1401,6 +1401,57 @@ namespace
         std::cout << "[PASS] next-2.21 Dead-Zone Privacy HID Passthrough & Ghost Overlay Classifier" << std::endl;
         return 0;
     }
+
+    int TestNext223HostImeStateClassifier()
+    {
+        constexpr uint16_t kZhCn = 0x0804;
+        constexpr uint16_t kZhTw = 0x0404;
+        constexpr uint16_t kEnUs = 0x0409;
+        constexpr uint32_t kNative = 0x0001U;
+        constexpr uint32_t kFullshape = 0x0008U;
+        constexpr uint32_t kSymbol = 0x0400U;
+
+        // 1) Simplified Chinese IME open + native + symbol punctuation -> Chinese mode + Chinese punctuation
+        auto s1 = osmium::HostSystemAgent::ClassifyImeState(kZhCn, true, kNative | kSymbol, false, true, true);
+        if (!s1.chineseMode || !s1.nativePunctuation || s1.capsLock || s1.langTag != "zh-CN")
+            return Fail("Next223.ZhCnNativeSymbol", "expected zh-CN chineseMode=true nativePunctuation=true");
+
+        // 2) Chinese IME open + native + ASCII punctuation (conversionMode has extra non-symbol bits) -> Chinese mode, English punctuation
+        auto s2 = osmium::HostSystemAgent::ClassifyImeState(kZhCn, true, kNative | 0x0020U, false, true, true);
+        if (!s2.chineseMode || s2.nativePunctuation || s2.langTag != "zh-CN")
+            return Fail("Next223.ZhCnAsciiPunct", "expected zh-CN chineseMode=true nativePunctuation=false");
+
+        // 3) Chinese IME toggled to English mode (native bit cleared) -> English mode
+        auto s3 = osmium::HostSystemAgent::ClassifyImeState(kZhCn, true, 0x0000U, false, true, true);
+        if (s3.chineseMode || s3.nativePunctuation || s3.langTag != "zh-CN")
+            return Fail("Next223.ZhCnEnglishSubmode", "expected zh-CN English submode to report chineseMode=false");
+
+        // 4) CapsLock active forces English uppercase even while Chinese IME is open
+        auto s4 = osmium::HostSystemAgent::ClassifyImeState(kZhCn, true, kNative | kSymbol | kFullshape, true, true, true);
+        if (s4.chineseMode || s4.nativePunctuation || !s4.capsLock)
+            return Fail("Next223.CapsLockOverridesChinese", "CapsLock must override Chinese IME into English uppercase");
+
+        // 5) Traditional Chinese (zh-TW) with convQueryOk=false falls back cleanly to imeOpen
+        auto s5 = osmium::HostSystemAgent::ClassifyImeState(kZhTw, true, 0, false, true, false);
+        if (!s5.chineseMode || !s5.nativePunctuation || s5.langTag != "zh-TW")
+            return Fail("Next223.ZhTwFallback", "expected zh-TW fallback when conversion query unavailable");
+
+        // 6) English US keyboard layout -> en-US, chineseMode=false
+        auto s6 = osmium::HostSystemAgent::ClassifyImeState(kEnUs, false, 0, false, false, false);
+        if (s6.chineseMode || s6.nativePunctuation || s6.capsLock || s6.langTag != "en-US")
+            return Fail("Next223.EnUs", "expected en-US English mode");
+
+        // 7) Japanese / Korean / IMM-unavailable fallback must never falsely claim Chinese punctuation
+        auto s7 = osmium::HostSystemAgent::ClassifyImeState(0x0411, true, kNative | kSymbol, false, true, true);
+        if (s7.chineseMode || s7.nativePunctuation || s7.langTag != "ja-JP")
+            return Fail("Next223.JaJp", "expected ja-JP non-Chinese classification");
+        auto s8 = osmium::HostSystemAgent::ClassifyImeState(kZhCn, false, 0, false, false, false);
+        if (s8.chineseMode || s8.nativePunctuation || s8.langTag != "zh-CN")
+            return Fail("Next223.ImmUnavailable", "IMM-unavailable query must safely default chineseMode=false");
+
+        std::cout << "[PASS] next-2.23 Host IME Language/Punctuation/CapsLock Classifier (zh-CN/zh-TW/en-US/ja-JP + CapsLock + ASCII/Native punct)" << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -1418,6 +1469,7 @@ int main(int argc, char** argv)
         rc |= TestNext28MouseMtuAndReorderInvariants();
         rc |= TestNext29SecondDisplayAndPrivacyExport();
         rc |= TestNext221DeadZonePrivacyAndGhostOverlay();
+        rc |= TestNext223HostImeStateClassifier();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {

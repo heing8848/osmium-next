@@ -1204,11 +1204,12 @@ class _SessionViewState extends State<SessionView>
             ],
           ),
 
-          // Keyboard overlay (sticky modifiers + custom combos + system IME / full PC keyboard)
+          // Keyboard overlay (adaptive PC keyboard + hold/repeat + arrows/numpad/touchpad + voice + system IME)
           VirtualKeyboardOverlay(
             mode: widget.keyboardMode,
             opacity: settings.keyboardOpacity,
             controller: widget.controller,
+            signals: widget.signals,
             onModeChanged: _setKeyboardMode,
             customCombos: settings.effectiveKeyCombos,
             onCustomCombosChanged: (next) => widget.onSettingsChanged(

@@ -86,6 +86,9 @@ class PlatformBridge {
   static const _lifecycleEventsChannel = EventChannel(
     'com.osmium.mobile/lifecycle_events',
   );
+  static const _voiceEventsChannel = EventChannel(
+    'com.osmium.mobile/voice_events',
+  );
 
   Stream<NativeInputEvent>? _events;
   Stream<String>? _deepLinks;
@@ -94,6 +97,7 @@ class PlatformBridge {
   Stream<Map<String, dynamic>>? _postedNotifications;
   Stream<String>? _networkEvents;
   Stream<String>? _lifecycleEvents;
+  Stream<Map<String, dynamic>>? _voiceEvents;
 
   Stream<String> get deepLinks {
     if (!PlatformInfo.supportsNativeVideoBridge) {
@@ -759,6 +763,38 @@ class PlatformBridge {
     if (!Platform.isAndroid) return;
     try {
       await _methodChannel.invokeMethod<bool>('requestHostKeyFrame');
+    } catch (_) {}
+  }
+
+  Stream<Map<String, dynamic>> get voiceEvents {
+    if (!Platform.isAndroid && !Platform.isIOS) {
+      return const Stream.empty();
+    }
+    _voiceEvents ??= _voiceEventsChannel
+        .receiveBroadcastStream()
+        .where((e) => e is Map)
+        .map((e) => Map<String, dynamic>.from(e as Map));
+    return _voiceEvents!;
+  }
+
+  Future<bool> startVoiceInput({String locale = 'zh-CN'}) async {
+    if (!Platform.isAndroid && !Platform.isIOS) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>('startVoiceInput', {
+            'locale': locale,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> stopVoiceInput({bool cancel = false}) async {
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    try {
+      await _methodChannel.invokeMethod<bool>('stopVoiceInput', {
+        'cancel': cancel,
+      });
     } catch (_) {}
   }
 

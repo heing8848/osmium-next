@@ -23,6 +23,9 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -64,6 +67,11 @@ class MainActivity : FlutterActivity() {
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
     private var pendingProjectionResult: MethodChannel.Result? = null
     private var pendingPostNotifPermResult: MethodChannel.Result? = null
+    private var voiceSink: EventChannel.EventSink? = null
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var pendingVoiceLocale: String? = null
+    private var pendingVoiceResult: MethodChannel.Result? = null
+    private var lastAndroidVoicePartial: String = ""
 
     companion object {
         init {
@@ -78,6 +86,7 @@ class MainActivity : FlutterActivity() {
 
         private const val REQUEST_MEDIA_PROJECTION = 4201
         private const val REQUEST_POST_NOTIFICATIONS = 4202
+        private const val REQUEST_RECORD_AUDIO_VOICE = 4203
     }
 
     override fun getCachedEngineId(): String = OsmiumApplication.ENGINE_ID
@@ -357,6 +366,20 @@ class MainActivity : FlutterActivity() {
             }
         })
 
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.osmium.mobile/voice_events"
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                voiceSink = events
+            }
+
+            override fun onCancel(arguments: Any?) {
+                voiceSink = null
+                stopAndroidVoiceInput(cancel = true)
+            }
+        })
+
         // Ensure Application-scoped notification & network bridges stay attached on the cached engine
         OsmiumNotificationBridge.attachToEngine(applicationContext, flutterEngine)
 
@@ -404,6 +427,15 @@ class MainActivity : FlutterActivity() {
                 }
                 "markSelfClipboardWrite" -> {
                     lastSelfClipboardWriteMs = SystemClock.elapsedRealtime()
+                    result.success(true)
+                }
+                "startVoiceInput" -> {
+                    val locale = call.argument<String>("locale")?.trim().orEmpty().ifEmpty { "zh-CN" }
+                    startAndroidVoiceInput(locale, result)
+                }
+                "stopVoiceInput" -> {
+                    val cancel = call.argument<Boolean>("cancel") ?: false
+                    stopAndroidVoiceInput(cancel = cancel)
                     result.success(true)
                 }
                 "openExternalUrl" -> {
@@ -1140,7 +1172,145 @@ class MainActivity : FlutterActivity() {
             cb?.success(effectiveGranted)
             return
         }
+        if (requestCode == REQUEST_RECORD_AUDIO_VOICE) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val cb = pendingVoiceResult
+            val loc = pendingVoiceLocale ?: "zh-CN"
+            pendingVoiceResult = null
+            pendingVoiceLocale = null
+            if (granted) {
+                startAndroidVoiceSessionOnMain(loc, cb)
+            } else {
+                emitVoiceEvent(mapOf("type" to "error", "code" to "mic_denied"))
+                cb?.success(false)
+            }
+            return
+        }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    private fun emitVoiceEvent(payload: Map<String, Any>) {
+        runOnUiThread {
+            try {
+                voiceSink?.success(payload)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun startAndroidVoiceInput(locale: String, result: MethodChannel.Result) {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            emitVoiceEvent(mapOf("type" to "error", "code" to "unavailable"))
+            result.success(false)
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingVoiceLocale = locale
+            pendingVoiceResult = result
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                REQUEST_RECORD_AUDIO_VOICE
+            )
+            return
+        }
+        startAndroidVoiceSessionOnMain(locale, result)
+    }
+
+    private fun startAndroidVoiceSessionOnMain(locale: String, result: MethodChannel.Result?) {
+        runOnUiThread {
+            stopAndroidVoiceInput(cancel = true)
+            try {
+                val sr = SpeechRecognizer.createSpeechRecognizer(this)
+                lastAndroidVoicePartial = ""
+                sr.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        emitVoiceEvent(mapOf("type" to "ready"))
+                    }
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        val fallback = lastAndroidVoicePartial.trim()
+                        if (fallback.isNotEmpty() &&
+                            (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                        ) {
+                            emitVoiceEvent(mapOf("type" to "final", "text" to fallback))
+                        } else {
+                            val code = when (error) {
+                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "mic_denied"
+                                SpeechRecognizer.ERROR_NETWORK,
+                                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network_error"
+                                SpeechRecognizer.ERROR_NO_MATCH,
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "no_speech"
+                                else -> "unavailable"
+                            }
+                            emitVoiceEvent(mapOf("type" to "error", "code" to code))
+                        }
+                        destroyAndroidSpeechRecognizer()
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = matches?.firstOrNull()?.trim().orEmpty().ifEmpty { lastAndroidVoicePartial.trim() }
+                        emitVoiceEvent(mapOf("type" to "final", "text" to text))
+                        destroyAndroidSpeechRecognizer()
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val text = matches?.firstOrNull()?.trim().orEmpty()
+                        if (text.isNotEmpty()) {
+                            lastAndroidVoicePartial = text
+                            emitVoiceEvent(mapOf("type" to "partial", "text" to text))
+                        }
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, locale)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                }
+                speechRecognizer = sr
+                sr.startListening(intent)
+                result?.success(true)
+            } catch (_: Throwable) {
+                destroyAndroidSpeechRecognizer()
+                emitVoiceEvent(mapOf("type" to "error", "code" to "unavailable"))
+                result?.success(false)
+            }
+        }
+    }
+
+    private fun stopAndroidVoiceInput(cancel: Boolean) {
+        runOnUiThread {
+            val sr = speechRecognizer ?: return@runOnUiThread
+            try {
+                if (cancel) {
+                    sr.cancel()
+                    destroyAndroidSpeechRecognizer()
+                } else {
+                    sr.stopListening()
+                }
+            } catch (_: Throwable) {
+                destroyAndroidSpeechRecognizer()
+            }
+        }
+    }
+
+    private fun destroyAndroidSpeechRecognizer() {
+        val sr = speechRecognizer ?: return
+        speechRecognizer = null
+        try {
+            sr.destroy()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun isRemoteAccessibilityEnabled(): Boolean {
@@ -1208,6 +1378,9 @@ class MainActivity : FlutterActivity() {
         pendingProjectionResult = null
         pendingPostNotifPermResult?.success(false)
         pendingPostNotifPermResult = null
+        pendingVoiceResult?.success(false)
+        pendingVoiceResult = null
+        destroyAndroidSpeechRecognizer()
         unregisterClipboardListener()
         setLowLatencyWifiLock(false)
         lowLatencyWifiLock = null

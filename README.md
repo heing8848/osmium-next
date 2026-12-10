@@ -17,7 +17,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.22-2563EB?style=for-the-badge" alt="Latest Version next-2.22" /></a>
+    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.23-2563EB?style=for-the-badge" alt="Latest Version next-2.23" /></a>
     <a href="https://github.com/heing8848/osmium-next/releases"><img src="https://img.shields.io/github/downloads/heing8848/osmium-next/total?style=for-the-badge&color=0891B2&label=Downloads" alt="GitHub Downloads" /></a>
     <img src="https://img.shields.io/badge/Protocol-1.3.0.0-0EA5E9?style=for-the-badge" alt="Protocol 1.3.0.0" />
     <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20(ARM%2BIntel)%20%7C%20iOS%2FiPad%20%7C%20Android%20%7C%20HarmonyOS%20NEXT-10B981?style=for-the-badge" alt="Windows, macOS ARM64 & Intel, iOS/iPadOS, Android, HarmonyOS NEXT" />

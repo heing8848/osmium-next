@@ -262,5 +262,10 @@ class SessionSignals {
           a.virtualDisplayOrientation == b.virtualDisplayOrientation &&
           a.blockedOverlayProcess == b.blockedOverlayProcess &&
           a.blockedOverlaySeq == b.blockedOverlaySeq &&
+          a.hasImeState == b.hasImeState &&
+          a.imeChineseMode == b.imeChineseMode &&
+          a.imeNativePunctuation == b.imeNativePunctuation &&
+          a.imeCapsLock == b.imeCapsLock &&
+          a.imeLangTag == b.imeLangTag &&
           a.lastAction == b.lastAction);
 }

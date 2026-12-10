@@ -51,7 +51,9 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Osmium Next uses the local network and Tailscale mesh for ultra-low-latency direct P2P remote desktop streaming and file transfer.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Osmium Next uses the microphone when you enable virtual microphone passthrough to the remote PC.</string>
+	<string>Osmium Next uses the microphone for virtual microphone passthrough and voice dictation input to the remote PC.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Osmium Next uses on-device speech recognition for fast Chinese/English voice typing directly into your remote PC.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Osmium Next saves received photos and videos to your Photo Library when you tap Save to Photos.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

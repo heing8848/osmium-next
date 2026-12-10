@@ -125,6 +125,8 @@ WinKeySpec? resolveNamedWinKey(String rawKey) {
     'ALT' || 'LALT' => WinKeys.lAlt,
     'RALT' => WinKeys.rAlt,
     'WIN' || 'LWIN' || 'META' => WinKeys.lWin,
+    'RWIN' => WinKeys.rWin,
+    'APPS' || 'MENU' => WinKeys.apps,
     'SPACE' || 'SPACEBAR' => WinKeys.space,
     'ENTER' || 'RETURN' => WinKeys.enter,
     'BACKSPACE' || 'BKSP' => WinKeys.backspace,
@@ -135,10 +137,28 @@ WinKeySpec? resolveNamedWinKey(String rawKey) {
     'PGUP' || 'PAGEUP' => WinKeys.pageUp,
     'PGDN' || 'PAGEDOWN' => WinKeys.pageDown,
     'PRTSC' || 'PRINTSCREEN' => WinKeys.printScreen,
-    'UP' || 'ARROWUP' => WinKeys.arrowUp,
-    'DOWN' || 'ARROWDOWN' => WinKeys.arrowDown,
-    'LEFT' || 'ARROWLEFT' => WinKeys.arrowLeft,
-    'RIGHT' || 'ARROWRIGHT' => WinKeys.arrowRight,
+    'NUMLOCK' || 'NUM' => WinKeys.numLock,
+    'NUM0' || 'NUMPAD0' => WinKeys.numpad0,
+    'NUM1' || 'NUMPAD1' => WinKeys.numpad1,
+    'NUM2' || 'NUMPAD2' => WinKeys.numpad2,
+    'NUM3' || 'NUMPAD3' => WinKeys.numpad3,
+    'NUM4' || 'NUMPAD4' => WinKeys.numpad4,
+    'NUM5' || 'NUMPAD5' => WinKeys.numpad5,
+    'NUM6' || 'NUMPAD6' => WinKeys.numpad6,
+    'NUM7' || 'NUMPAD7' => WinKeys.numpad7,
+    'NUM8' || 'NUMPAD8' => WinKeys.numpad8,
+    'NUM9' || 'NUMPAD9' => WinKeys.numpad9,
+    'NUM*' || 'NUMPADMULTIPLY' => WinKeys.numpadMultiply,
+    'NUM+' || 'NUMPADADD' => WinKeys.numpadAdd,
+    'NUM-' || 'NUMPADSUBTRACT' => WinKeys.numpadSubtract,
+    'NUM.' || 'NUMPADDECIMAL' => WinKeys.numpadDecimal,
+    'NUM/' || 'NUMPADDIVIDE' => WinKeys.numpadDivide,
+    'NUMENTER' || 'NUMPADENTER' => WinKeys.numpadEnter,
+    'UP' || 'ARROWUP' || '↑' => WinKeys.arrowUp,
+    'DOWN' || 'ARROWDOWN' || '↓' => WinKeys.arrowDown,
+    'LEFT' || 'ARROWLEFT' || '←' => WinKeys.arrowLeft,
+    'RIGHT' || 'ARROWRIGHT' || '→' => WinKeys.arrowRight,
+    '~' => WinKeys.byLabel['`'],
     'F1' => WinKeys.f1,
     'F2' => WinKeys.f2,
     'F3' => WinKeys.f3,
@@ -151,28 +171,141 @@ WinKeySpec? resolveNamedWinKey(String rawKey) {
     'F10' => WinKeys.f10,
     'F11' => WinKeys.f11,
     'F12' => WinKeys.f12,
+    'VOLMUTE' || 'MUTE' => WinKeys.volumeMute,
+    'VOLUP' => WinKeys.volumeUp,
+    'VOLDOWN' => WinKeys.volumeDown,
+    'PLAYPAUSE' => WinKeys.mediaPlayPause,
     _ => null,
   };
 }
 
-/// User-saved keyboard shortcut combo shown on the mobile PC keyboard bar.
+/// What a custom button on the mobile PC keyboard toolbar executes.
+enum CustomButtonActionType {
+  /// Arbitrary ordered sequence of 1..N PC keys (no modifier/count restriction;
+  /// supports modifier-only combos like Ctrl+Win and 5+ simultaneous keys).
+  keyCombo,
+
+  /// Built-in local Chinese/English voice recognition streamed straight to PC.
+  localChineseVoice,
+
+  /// Trigger Windows native voice typing (`Win+H`) on the remote host.
+  pcVoiceTyping,
+
+  /// Built-in special PC system action (`toggleIme`, `switchLayout`,
+  /// `screenshot`, `taskManager`, `lockScreen`, `showDesktop`, `paste`).
+  systemAction,
+}
+
+/// Curated icon gallery for customizable PC keyboard special buttons.
+class CustomButtonIcons {
+  CustomButtonIcons._();
+
+  static const List<({String id, String label, IconData? icon})> catalog = [
+    (id: '', label: '无图标', icon: null),
+    (id: 'mic', label: '麦克风', icon: Icons.mic_rounded),
+    (id: 'voice', label: '语音输入', icon: Icons.keyboard_voice_rounded),
+    (id: 'waveform', label: '声波', icon: Icons.graphic_eq_rounded),
+    (id: 'sparkle', label: 'AI 助手', icon: Icons.auto_awesome_rounded),
+    (id: 'translate', label: '中英切换', icon: Icons.translate_rounded),
+    (id: 'keyboard', label: '快捷键', icon: Icons.keyboard_command_key_rounded),
+    (id: 'screenshot', label: '截屏', icon: Icons.screenshot_monitor_rounded),
+    (id: 'camera', label: '拍照', icon: Icons.photo_camera_outlined),
+    (id: 'copy', label: '复制', icon: Icons.content_copy_rounded),
+    (id: 'paste', label: '粘贴', icon: Icons.content_paste_rounded),
+    (id: 'cut', label: '剪切', icon: Icons.content_cut_rounded),
+    (id: 'undo', label: '撤销', icon: Icons.undo_rounded),
+    (id: 'search', label: '搜索', icon: Icons.search_rounded),
+    (id: 'terminal', label: '终端', icon: Icons.terminal_rounded),
+    (id: 'window', label: '切窗', icon: Icons.grid_view_rounded),
+    (id: 'desktop', label: '桌面', icon: Icons.desktop_windows_outlined),
+    (id: 'gamepad', label: '游戏', icon: Icons.sports_esports_rounded),
+    (id: 'mute', label: '静音', icon: Icons.volume_off_rounded),
+    (id: 'volume', label: '音量', icon: Icons.volume_up_rounded),
+    (id: 'play', label: '播放', icon: Icons.play_arrow_rounded),
+    (id: 'lock', label: '锁屏', icon: Icons.lock_outline_rounded),
+    (id: 'bolt', label: '闪电', icon: Icons.bolt_rounded),
+    (id: 'star', label: '收藏', icon: Icons.star_rounded),
+    (id: 'rocket', label: '启动', icon: Icons.rocket_launch_rounded),
+  ];
+
+  static IconData? resolve(String? id) {
+    final norm = (id ?? '').trim().toLowerCase();
+    if (norm.isEmpty) return null;
+    for (final entry in catalog) {
+      if (entry.id == norm) return entry.icon;
+    }
+    return null;
+  }
+}
+
+/// Built-in special PC actions bindable to any custom keyboard button.
+class CustomSpecialActions {
+  CustomSpecialActions._();
+
+  static const List<({String id, String label, String defaultIcon})> catalog = [
+    (id: 'toggleIme', label: '切换中/英输入法 (Shift)', defaultIcon: 'translate'),
+    (id: 'switchLayout', label: '切换输入法列表 (Win+Space)', defaultIcon: 'translate'),
+    (id: 'screenshot', label: '区域截屏 (Win+Shift+S)', defaultIcon: 'screenshot'),
+    (id: 'showDesktop', label: '显示桌面 (Win+D)', defaultIcon: 'desktop'),
+    (id: 'taskManager', label: '任务管理器', defaultIcon: 'terminal'),
+    (id: 'lockScreen', label: '锁定电脑', defaultIcon: 'lock'),
+    (id: 'paste', label: '粘贴 (Ctrl+V)', defaultIcon: 'paste'),
+  ];
+
+  static String labelOf(String id) {
+    for (final item in catalog) {
+      if (item.id == id) return item.label;
+    }
+    return id;
+  }
+}
+
+/// User-saved keyboard shortcut combo or customizable special action button
+/// shown on the mobile PC keyboard toolbar.
+///
+/// Supports:
+/// - Arbitrary unlimited key combinations ([keys]): 1 key, modifier-only combos
+///   such as `['Ctrl', 'Win']`, or 5+ simultaneous keys.
+/// - Customizable icon ([iconId]) from [CustomButtonIcons].
+/// - Special bindings ([actionType]): local Chinese voice dictation, Windows
+///   voice typing (`Win+H`), or PC system actions.
+/// - Hold-to-press support: pressing and holding a keyCombo holds every key
+///   down until release (ideal for hold-to-talk voice hotkeys like `Ctrl+Win`).
 @immutable
 class CustomKeyCombo {
   const CustomKeyCombo({
     required this.id,
     required this.label,
-    required this.modifiers,
-    required this.keyId,
+    this.modifiers = const <String>[],
+    this.keyId = '',
+    this.keys = const <String>[],
+    this.iconId = '',
+    this.actionType = CustomButtonActionType.keyCombo,
+    this.specialActionId = '',
   });
 
   final String id;
   final String label;
 
-  /// Subset of ['ctrl', 'shift', 'alt', 'win'].
+  /// Legacy modifier list (kept for backward compatibility with older configs).
   final List<String> modifiers;
 
-  /// Canonical key id resolved via [resolveNamedWinKey].
+  /// Legacy single key id (kept for backward compatibility with older configs).
   final String keyId;
+
+  /// Unrestricted ordered list of key ids (e.g. `['Ctrl', 'Win']` or
+  /// `['Ctrl', 'Shift', 'Alt', 'Win', 'S']`). When non-empty, takes precedence
+  /// over legacy [modifiers] + [keyId].
+  final List<String> keys;
+
+  /// Optional icon identifier resolved via [CustomButtonIcons.resolve].
+  final String iconId;
+
+  /// Action executed by this custom button.
+  final CustomButtonActionType actionType;
+
+  /// Identifier when [actionType] is [CustomButtonActionType.systemAction].
+  final String specialActionId;
 
   static const List<String> modifierOrder = ['ctrl', 'shift', 'alt', 'win'];
 
@@ -181,8 +314,29 @@ class CustomKeyCombo {
     'shift' => 'Shift',
     'alt' => 'Alt',
     'win' => 'Win',
+    'rctrl' => 'RCtrl',
+    'rshift' => 'RShift',
+    'ralt' => 'RAlt',
+    'rwin' => 'RWin',
     _ => m,
   };
+
+  /// Normalized key list combining modern [keys] or legacy [modifiers]+[keyId].
+  List<String> get effectiveKeyNames {
+    if (keys.isNotEmpty) return keys;
+    return <String>[
+      for (final m in modifierOrder)
+        if (modifiers.contains(m)) modifierDisplay(m),
+      if (keyId.trim().isNotEmpty) keyId.trim(),
+    ];
+  }
+
+  static String buildAutoLabelFromKeys(List<String> keyNames) {
+    return keyNames
+        .map((k) => modifierDisplay(k.trim()))
+        .where((k) => k.isNotEmpty)
+        .join('+');
+  }
 
   static String buildAutoLabel(List<String> modifiers, String keyId) {
     final parts = <String>[
@@ -193,45 +347,71 @@ class CustomKeyCombo {
     return parts.join('+');
   }
 
-  String get displayLabel =>
-      label.trim().isNotEmpty ? label.trim() : buildAutoLabel(modifiers, keyId);
+  String get displayLabel {
+    if (label.trim().isNotEmpty) return label.trim();
+    return switch (actionType) {
+      CustomButtonActionType.localChineseVoice => '语音',
+      CustomButtonActionType.pcVoiceTyping => '电脑听写',
+      CustomButtonActionType.systemAction =>
+        CustomSpecialActions.labelOf(specialActionId),
+      CustomButtonActionType.keyCombo =>
+        buildAutoLabelFromKeys(effectiveKeyNames),
+    };
+  }
+
+  IconData? get resolvedIcon => CustomButtonIcons.resolve(iconId);
+
+  bool get isValid =>
+      actionType != CustomButtonActionType.keyCombo ||
+      resolveKeys().isNotEmpty;
 
   List<WinKeySpec> resolveKeys() {
     final out = <WinKeySpec>[];
-    for (final m in modifierOrder) {
-      if (!modifiers.contains(m)) continue;
-      final spec = resolveNamedWinKey(m);
+    for (final raw in effectiveKeyNames) {
+      final spec = resolveNamedWinKey(raw);
       if (spec != null) out.add(spec);
     }
-    final mainKey = resolveNamedWinKey(keyId);
-    if (mainKey != null) out.add(mainKey);
     return out;
   }
 
   static const List<CustomKeyCombo> defaultCombos = [
     CustomKeyCombo(
+      id: 'voice_cn',
+      label: '语音',
+      iconId: 'mic',
+      actionType: CustomButtonActionType.localChineseVoice,
+    ),
+    CustomKeyCombo(
       id: 'ctrl_c',
-      label: 'Ctrl+C',
+      label: '复制',
+      keys: ['Ctrl', 'C'],
       modifiers: ['ctrl'],
       keyId: 'C',
+      iconId: 'copy',
     ),
     CustomKeyCombo(
       id: 'ctrl_v',
-      label: 'Ctrl+V',
+      label: '粘贴',
+      keys: ['Ctrl', 'V'],
       modifiers: ['ctrl'],
       keyId: 'V',
+      iconId: 'paste',
     ),
     CustomKeyCombo(
       id: 'ctrl_z',
-      label: 'Ctrl+Z',
+      label: '撤销',
+      keys: ['Ctrl', 'Z'],
       modifiers: ['ctrl'],
       keyId: 'Z',
+      iconId: 'undo',
     ),
     CustomKeyCombo(
       id: 'alt_tab',
-      label: 'Alt+Tab',
+      label: '切窗',
+      keys: ['Alt', 'Tab'],
       modifiers: ['alt'],
       keyId: 'Tab',
+      iconId: 'window',
     ),
   ];
 
@@ -240,6 +420,10 @@ class CustomKeyCombo {
     'label': label,
     'modifiers': modifiers,
     'keyId': keyId,
+    'keys': effectiveKeyNames,
+    if (iconId.isNotEmpty) 'iconId': iconId,
+    'actionType': actionType.index,
+    if (specialActionId.isNotEmpty) 'specialActionId': specialActionId,
   };
 
   factory CustomKeyCombo.fromJson(Map<String, dynamic> j) {
@@ -254,15 +438,52 @@ class CustomKeyCombo {
       }
     }
     final keyId = (j['keyId'] ?? '').toString().trim();
+
+    final rawKeys = j['keys'];
+    final parsedKeys = <String>[];
+    if (rawKeys is List) {
+      for (final k in rawKeys) {
+        final norm = (k ?? '').toString().trim();
+        if (norm.isNotEmpty && resolveNamedWinKey(norm) != null) {
+          parsedKeys.add(modifierDisplay(norm));
+        }
+      }
+    }
+    final effectiveKeys = parsedKeys.isNotEmpty
+        ? parsedKeys
+        : <String>[
+            for (final m in modifierOrder)
+              if (mods.contains(m)) modifierDisplay(m),
+            if (keyId.isNotEmpty) keyId,
+          ];
+
+    final rawActionIdx = (j['actionType'] as num?)?.toInt() ?? 0;
+    final actionType =
+        (rawActionIdx >= 0 && rawActionIdx < CustomButtonActionType.values.length)
+        ? CustomButtonActionType.values[rawActionIdx]
+        : CustomButtonActionType.keyCombo;
+    final specialActionId = (j['specialActionId'] ?? '').toString().trim();
+    final iconId = (j['iconId'] ?? '').toString().trim();
     final label = (j['label'] ?? '').toString().trim();
     final id = (j['id'] ?? '').toString().trim();
+    final autoLbl = actionType == CustomButtonActionType.keyCombo
+        ? buildAutoLabelFromKeys(effectiveKeys)
+        : (actionType == CustomButtonActionType.localChineseVoice
+              ? '语音'
+              : (actionType == CustomButtonActionType.pcVoiceTyping
+                    ? '电脑听写'
+                    : CustomSpecialActions.labelOf(specialActionId)));
     return CustomKeyCombo(
       id: id.isNotEmpty
           ? id
-          : '${mods.join("_")}_${keyId.toLowerCase()}_${label.hashCode}',
-      label: label.isNotEmpty ? label : buildAutoLabel(mods, keyId),
+          : '${effectiveKeys.join("_").toLowerCase()}_${actionType.name}_${label.hashCode}',
+      label: label.isNotEmpty ? label : autoLbl,
       modifiers: List<String>.unmodifiable(mods),
       keyId: keyId,
+      keys: List<String>.unmodifiable(effectiveKeys),
+      iconId: iconId,
+      actionType: actionType,
+      specialActionId: specialActionId,
     );
   }
 }

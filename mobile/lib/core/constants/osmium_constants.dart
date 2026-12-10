@@ -4,7 +4,7 @@ class OsmiumConstants {
   static const String defaultSignalingUrl = 'wss://api.osmiumremote.org';
   static const String defaultApiBaseUrl = 'https://api.osmiumremote.org';
   static const String protocolVersion = '1.3.0.0';
-  static const String displayVersion = 'next-2.22';
+  static const String displayVersion = 'next-2.23';
   static const String defaultGitHubUpdateRepo = 'heing8848/osmium-next';
   static const String minimumSupportedVersion = '1.3.0.0';
   static const String userAgent = 'Osmium-Mobile/1.3.0.0';
@@ -137,6 +137,8 @@ class WinKeys {
   static const lAlt = WinKeySpec(vk: 0xA4, scan: 0x38);
   static const rAlt = WinKeySpec(vk: 0xA5, scan: 0x38, isExtended: true);
   static const lWin = WinKeySpec(vk: 0x5B, scan: 0x5B, isExtended: true);
+  static const rWin = WinKeySpec(vk: 0x5C, scan: 0x5C, isExtended: true);
+  static const apps = WinKeySpec(vk: 0x5D, scan: 0x5D, isExtended: true);
   static const space = WinKeySpec(vk: 0x20, scan: 0x39);
   static const enter = WinKeySpec(vk: 0x0D, scan: 0x1C);
   static const backspace = WinKeySpec(vk: 0x08, scan: 0x0E);
@@ -147,6 +149,24 @@ class WinKeys {
   static const pageUp = WinKeySpec(vk: 0x21, scan: 0x49, isExtended: true);
   static const pageDown = WinKeySpec(vk: 0x22, scan: 0x51, isExtended: true);
   static const printScreen = WinKeySpec(vk: 0x2C, scan: 0x37, isExtended: true);
+
+  static const numLock = WinKeySpec(vk: 0x90, scan: 0x45, isExtended: true);
+  static const numpad0 = WinKeySpec(vk: 0x60, scan: 0x52);
+  static const numpad1 = WinKeySpec(vk: 0x61, scan: 0x4F);
+  static const numpad2 = WinKeySpec(vk: 0x62, scan: 0x50);
+  static const numpad3 = WinKeySpec(vk: 0x63, scan: 0x51);
+  static const numpad4 = WinKeySpec(vk: 0x64, scan: 0x4B);
+  static const numpad5 = WinKeySpec(vk: 0x65, scan: 0x4C);
+  static const numpad6 = WinKeySpec(vk: 0x66, scan: 0x4D);
+  static const numpad7 = WinKeySpec(vk: 0x67, scan: 0x47);
+  static const numpad8 = WinKeySpec(vk: 0x68, scan: 0x48);
+  static const numpad9 = WinKeySpec(vk: 0x69, scan: 0x49);
+  static const numpadMultiply = WinKeySpec(vk: 0x6A, scan: 0x37);
+  static const numpadAdd = WinKeySpec(vk: 0x6B, scan: 0x4E);
+  static const numpadSubtract = WinKeySpec(vk: 0x6D, scan: 0x4A);
+  static const numpadDecimal = WinKeySpec(vk: 0x6E, scan: 0x53);
+  static const numpadDivide = WinKeySpec(vk: 0x6F, scan: 0x35, isExtended: true);
+  static const numpadEnter = WinKeySpec(vk: 0x0D, scan: 0x1C, isExtended: true);
 
   static const arrowUp = WinKeySpec(vk: 0x26, scan: 0x48, isExtended: true);
   static const arrowDown = WinKeySpec(vk: 0x28, scan: 0x50, isExtended: true);

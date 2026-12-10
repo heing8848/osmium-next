@@ -1,29 +1,29 @@
 {
-  "version": "next-2.22",
-  "buildNumber": 51,
+  "version": "next-2.23",
+  "buildNumber": 52,
   "releasedAt": "2026-12-11",
-  "notes": "Osmium Next next-2.22 正式为移动端补齐与桌面端一致的「超级屏 4 种屏幕投影模式」，彻底重构 iPad / 平板人体工学双手握持分翼操控体验，并同步规范 iOS-iPhone&iPad 全平台命名：\n1. 移动端全链路支持 4 种屏幕投影模式（手机 / 平板 / iPad / Mac 通用）：在远控「控制面板 → 画面与显示」与「设置 → 网络与虚拟屏」中新增「投影模式」四选一切换——「仅超级屏」（独立主屏、窗口集中）、「同步镜像」（与电脑物理主屏实时镜像复制）、「扩展主屏」（延伸多屏且虚拟屏为主屏）、「无线副屏」（保留电脑主屏，将 iPad/平板/手机变为无线扩展第二屏幕，鼠标直接跨屏滑入）；同步修复移动端原生引擎层截断投影标志位与主机未回传实时投影模式的问题；\n2. iPad / 平板人体工学双手握持分翼操控重构（告别拥挤顶部条）：\n   - 默认采用「双侧拇指分翼」磨砂玻璃布局：将操控区移出顶部，自然落在双手握持时左右拇指可轻松触及的侧边中下方，画面顶部与中央区域 100% 零遮挡，且自动隐藏重复悬浮球；\n   - 右侧极简 5 键主控胶囊（操控模式 / 键盘[长按切默认键盘] / 文件传输 / 控制中心 / 一键贴边隐藏），左侧极简 `⌘` 拇指翼轻点即在原地展开分组清晰、留白充足的 PC 快捷键与投影模式卡片（支持上下自由拖动定位与贴边收起）；\n   - 支持在设置与控制面板自由切换「双侧拇指分翼（推荐）」「仅右侧拇指栏」「仅左侧拇指栏」或「经典顶部栏（配妙控键盘支架）」；\n3. iOS 安装包与平台标识全面更名为 `iOS-iPhone&iPad`（`Osmium-next-2.22-iOS-iPhone-iPad.ipa`），清晰表明同时支持 iPhone 与 iPad 双形态。",
+  "notes": "Osmium Next next-2.23 全面重构移动端虚拟 PC 键盘、中文原生语音输入、自由自定义图标组合键与被控电脑输入法实时联动：\n1. PC 虚拟键盘全面支持真长按连发与按住组合键：所有按键改为硬件级 PointerDown/PointerUp 注入（按住 360ms 起 60ms 自动连发，如长按 Backspace / 方向键 / 字符键）；自定义组合键（如 Ctrl+Win 按住语音）同样支持按住期间保持所有按键按下、松手自动逆序释放，绝不粘键；\n2. 修复苹果 iOS/iPadOS 原生键盘语音听写吐乱码/无关字并新增原生中文语音输入：定位并根治隐藏直通输入桥（DirectImeBridge）中 16 字节零宽锚点 + 650ms 空闲缓冲重置在语音听写停顿时破坏 UIKit 听写区及未拦截 U+FFFC 波形占位符的问题；同时内置原生中文语音识别（iOS/iPadOS SFSpeechRecognizer + Android SpeechRecognizer，实时边说边预览并直接向电脑打字，不可用时自动无缝切换纯净草稿输入）；\n3. 真实物理美式 PC 键盘布局 + 顶部工具栏扩展面板：移除主键盘区右下角方向键，将 Tab / Caps / Shift / Ctrl / Win / Alt / Backspace / Enter 及全部标点键归位到真实实体键盘对应位置；方向与导航键、数字小键盘（Numpad）、迷你触控板统一迁至键盘顶部工具栏一键切换；\n4. 解放自定义按键与图标自由定制：取消“必须绑定常规键”和按键数目限制，支持纯修饰键组合（如 Ctrl+Win）及 5 个及以上任意数量按键组合；同时支持将自定义按键绑定为本地中文语音、Windows 语音听写（Win+H）等特殊功能，并提供 24 种可选图标自由更换；\n5. 被控 Windows 实时中英文 / 标点 / CapsLock 状态双向同步：原生 C++ 引擎实时检测前台窗口 HKL 键盘布局、IMM32 中英文/全半角标点转换模式及 CapsLock 状态并推送至移动端，PC 虚拟键盘实时显示 中/EN 与 Caps 指示灯，键帽标点（，。？！、《》：“”【】·——￥……（） vs 英文符号）、字母大小写及空格/回车提示随电脑当前输入法动态变化。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 51,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-Android.apk"
+    "versionCode": 52,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-Android.apk"
   },
   "macos": {
-    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-macOS-arm64.dmg",
-    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-macOS-arm64.dmg",
-    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-macOS-x86_64.dmg",
-    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-macOS-x86_64.dmg"
+    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-macOS-arm64.dmg",
+    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-macOS-arm64.dmg",
+    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-macOS-x86_64.dmg",
+    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-macOS-x86_64.dmg"
   },
   "ios": {
-    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-iOS-iPhone-iPad.ipa",
-    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-iOS-iPhone-iPad.ipa"
+    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-iOS-iPhone-iPad.ipa",
+    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-iOS-iPhone-iPad.ipa"
   },
   "harmonyos": {
-    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-HarmonyOS-NEXT-unsigned.hap",
-    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.22/Osmium-next-2.22-HarmonyOS-NEXT-unsigned.hap"
+    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-HarmonyOS-NEXT-unsigned.hap",
+    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.23/Osmium-next-2.23-HarmonyOS-NEXT-unsigned.hap"
   }
 }

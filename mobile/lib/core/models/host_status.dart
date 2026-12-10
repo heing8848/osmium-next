@@ -70,6 +70,11 @@ class HostSessionStatusDto {
     this.lastActionSeq = 0,
     this.blockedOverlayProcess = '',
     this.blockedOverlaySeq = 0,
+    this.hasImeState = false,
+    this.imeChineseMode = false,
+    this.imeNativePunctuation = false,
+    this.imeCapsLock = false,
+    this.imeLangTag = 'en-US',
     this.displays = const [],
   });
 
@@ -114,6 +119,11 @@ class HostSessionStatusDto {
   final int lastActionSeq;
   final String blockedOverlayProcess;
   final int blockedOverlaySeq;
+  final bool hasImeState;
+  final bool imeChineseMode;
+  final bool imeNativePunctuation;
+  final bool imeCapsLock;
+  final String imeLangTag;
   final List<HostDisplayDto> displays;
 
   factory HostSessionStatusDto.fromJson(Map<String, dynamic> json) {
@@ -171,6 +181,12 @@ class HostSessionStatusDto {
       lastActionSeq: (json['lastActionSeq'] as num?)?.toInt() ?? 0,
       blockedOverlayProcess: (json['blockedOverlayProcess'] ?? '').toString(),
       blockedOverlaySeq: (json['blockedOverlaySeq'] as num?)?.toInt() ?? 0,
+      hasImeState: json.containsKey('imeChineseMode') ||
+          json.containsKey('imeLangTag'),
+      imeChineseMode: json['imeChineseMode'] == true,
+      imeNativePunctuation: json['imeNativePunctuation'] == true,
+      imeCapsLock: json['imeCapsLock'] == true,
+      imeLangTag: (json['imeLangTag'] ?? 'en-US').toString(),
       displays: displays,
     );
   }

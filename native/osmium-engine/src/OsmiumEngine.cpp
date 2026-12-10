@@ -524,6 +524,7 @@ namespace
         bool locked = (authKind == AuthPromptKind::LockScreen);
         bool credPrompt = (authKind == AuthPromptKind::CredentialUi || authKind == AuthPromptKind::Uac);
         const char* authKindStr = HostSystemAgent::AuthPromptKindToString(authKind);
+        HostSystemAgent::HostImeState imeState = HostSystemAgent::QueryForegroundImeState();
         bool hasUsb = ctx->cachedHasUsb;
         bool hasVdd = ctx->cachedHasVirtualDisplay;
         bool vddActive = ctx->virtualDisplay.IsActive();
@@ -598,6 +599,10 @@ namespace
             << ",\"lastActionSeq\":" << lastActSeq
             << ",\"blockedOverlayProcess\":\"" << EscapeJson(blockedOverlayProc.c_str()) << "\""
             << ",\"blockedOverlaySeq\":" << blockedOverlaySeq
+            << ",\"imeChineseMode\":" << (imeState.chineseMode ? "true" : "false")
+            << ",\"imeNativePunctuation\":" << (imeState.nativePunctuation ? "true" : "false")
+            << ",\"imeCapsLock\":" << (imeState.capsLock ? "true" : "false")
+            << ",\"imeLangTag\":\"" << EscapeJson(imeState.langTag.c_str()) << "\""
             << ",\"displays\":[";
 
         constexpr size_t kMaxStatusJsonBytes = 1360;
@@ -635,6 +640,7 @@ namespace
         HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         uint64_t lastAuthPromptPollMs = 0;
         AuthPromptKind lastAuthPromptKind = AuthPromptKind::None;
+        HostSystemAgent::HostImeState lastImeState{};
         uint64_t lastPushMs = 0;
         bool lastPrivacyActive = false;
 
@@ -653,6 +659,7 @@ namespace
             const uint64_t nowMs = NowMillis();
             const bool privacyActive = ctx->privacyScreen.IsActive();
             bool authPromptChanged = false;
+            bool imeStateChanged = false;
             if (lastAuthPromptPollMs == 0 || (nowMs - lastAuthPromptPollMs) >= 120ULL)
             {
                 lastAuthPromptPollMs = nowMs;
@@ -662,10 +669,17 @@ namespace
                     lastAuthPromptKind = curAuthKind;
                     authPromptChanged = true;
                 }
+                const HostSystemAgent::HostImeState curImeState = HostSystemAgent::QueryForegroundImeState();
+                if (curImeState != lastImeState)
+                {
+                    lastImeState = curImeState;
+                    imeStateChanged = true;
+                }
             }
             if (ctx->statusDirty.exchange(false, std::memory_order_acq_rel) ||
                 privacyActive != lastPrivacyActive ||
                 authPromptChanged ||
+                imeStateChanged ||
                 lastPushMs == 0 ||
                 (nowMs - lastPushMs) >= 2000ULL)
             {
