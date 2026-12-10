@@ -2,6 +2,7 @@
 #include "../include/OsmiumProtocol.h"
 #include "../include/OsmiumKcp.h"
 #include "../src/DriverSetupHelper.h"
+#include "../src/HostPrivacyScreen.h"
 #include "../src/HostSystemAgent.h"
 #include "../src/VirtualDisplayManager.h"
 #include "../../drivers/osmium_idd/OsmiumIddIoctl.h"
@@ -1356,6 +1357,50 @@ namespace
                   << std::endl;
         return 0;
     }
+
+    int TestNext221DeadZonePrivacyAndGhostOverlay()
+    {
+        // 1) Privacy screen WH_MOUSE_LL must NOT intercept remote USB/IP kernel HID mouse clicks
+        //    (flags == 0) arriving within the remote HID delivery window, while still allowing
+        //    genuine local physical mouse clicks outside the window.
+        if (osmium::HostPrivacyScreen::ShouldInterceptLocalMouseEvent(0x01, true, 1000, 0, 0))
+            return Fail("Next221.PrivacyLlmhfInjected", "LLMHF_INJECTED click must never be intercepted");
+        if (osmium::HostPrivacyScreen::ShouldInterceptLocalMouseEvent(0, true, 1050, 1050, 1000))
+            return Fail("Next221.PrivacyRemoteHidClick", "remote USB/IP HID click (50ms window) must never be swallowed");
+        if (osmium::HostPrivacyScreen::ShouldInterceptLocalMouseEvent(0, false, 1080, 1000, 0))
+            return Fail("Next221.PrivacyRemoteHidMove", "remote USB/IP HID move (80ms window) must never be intercepted");
+        if (!osmium::HostPrivacyScreen::ShouldInterceptLocalMouseEvent(0, true, 1500, 1000, 1000))
+            return Fail("Next221.PrivacyLocalPhysicalClick", "genuine physical local click after 500ms must still work");
+
+        // 2) Invisible / capture-excluded / cloaked / zero-alpha ghost overlay classifier
+        constexpr uint64_t kExTopmost = 0x00000008ULL;
+        constexpr uint64_t kExTransparent = 0x00000020ULL;
+        constexpr uint64_t kExLayered = 0x00080000ULL;
+        constexpr uint32_t kWdaExclude = 0x00000011U;
+
+        if (!osmium::HostSystemAgent::ClassifyInvisibleOverlay(true, false, kExTopmost, kWdaExclude, 0, false, 255, false))
+            return Fail("Next221.GhostCaptureExcluded", "WDA_EXCLUDEFROMCAPTURE non-transparent window must be detected");
+        if (!osmium::HostSystemAgent::ClassifyInvisibleOverlay(true, false, kExTopmost, 0, 2, false, 255, false))
+            return Fail("Next221.GhostCloaked", "DWMWA_CLOAKED non-transparent window must be detected");
+        if (!osmium::HostSystemAgent::ClassifyInvisibleOverlay(true, false, kExTopmost | kExLayered, 0, 0, true, 0, false))
+            return Fail("Next221.GhostZeroAlpha", "0-alpha non-transparent layered window must be detected");
+        if (osmium::HostSystemAgent::ClassifyInvisibleOverlay(true, false, kExTopmost | kExTransparent, kWdaExclude, 2, true, 0, false))
+            return Fail("Next221.GhostTransparentIgnored", "WS_EX_TRANSPARENT click-through window must NOT be flagged");
+        if (osmium::HostSystemAgent::ClassifyInvisibleOverlay(true, false, kExTopmost, 0, 0, true, 255, false))
+            return Fail("Next221.GhostNormalVisibleIgnored", "normal visible opaque window must NOT be flagged");
+        if (osmium::HostSystemAgent::ClassifyInvisibleOverlay(true, true, kExTopmost, kWdaExclude, 2, true, 0, false))
+            return Fail("Next221.GhostSameForegroundIgnored", "foreground window itself must NOT be flagged");
+        if (osmium::HostSystemAgent::ClassifyInvisibleOverlay(true, false, kExTopmost, kWdaExclude, 2, true, 0, true))
+            return Fail("Next221.GhostShellIgnored", "Windows shell chrome must NOT be flagged");
+
+        // 3) OpenCode / Codex / Claude desktop tools must be classified as non-games
+        if (!osmium::HostSystemAgent::IsKnownDesktopNonGameExe("OpenCode.exe") ||
+            !osmium::HostSystemAgent::IsKnownDesktopNonGameExe("codex.exe"))
+            return Fail("Next221.DesktopNonGameExes", "OpenCode.exe/codex.exe must be known desktop non-games");
+
+        std::cout << "[PASS] next-2.21 Dead-Zone Privacy HID Passthrough & Ghost Overlay Classifier" << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -1372,6 +1417,7 @@ int main(int argc, char** argv)
         rc |= TestVirtualDisplayFastLookupAndDriverProbe();
         rc |= TestNext28MouseMtuAndReorderInvariants();
         rc |= TestNext29SecondDisplayAndPrivacyExport();
+        rc |= TestNext221DeadZonePrivacyAndGhostOverlay();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {

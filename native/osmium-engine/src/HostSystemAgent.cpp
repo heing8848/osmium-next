@@ -12,6 +12,7 @@
 #include <aclapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <dwmapi.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -27,6 +28,7 @@
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "dwmapi.lib")
 
 namespace osmium
 {
@@ -1294,6 +1296,166 @@ namespace osmium
         st.dxgiSeen = false;
         st.dxgiVisible = true;
         st.dxgiTransparent = false;
+    }
+
+    namespace
+    {
+        struct BlockedOverlayNoticeState
+        {
+            std::mutex mutex;
+            bool pending = false;
+            std::string processName;
+            std::string reason;
+            std::string lastNotifiedProcess;
+            uint64_t lastNotifiedMs = 0;
+            uint64_t lastLogMs = 0;
+        };
+
+        BlockedOverlayNoticeState& GetBlockedOverlayNoticeState()
+        {
+            static BlockedOverlayNoticeState s_State;
+            return s_State;
+        }
+
+        bool IsIgnoredShellOverlayClass(const wchar_t* cls)
+        {
+            if (!cls || !*cls) return false;
+            return _wcsicmp(cls, L"Shell_TrayWnd") == 0 ||
+                   _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+                   _wcsicmp(cls, L"Progman") == 0 ||
+                   _wcsicmp(cls, L"WorkerW") == 0 ||
+                   _wcsicmp(cls, L"OsmiumPrivacyScreen") == 0 ||
+                   _wcsicmp(cls, L"NotifyIconOverflowWindow") == 0 ||
+                   _wcsicmp(cls, L"#32768") == 0;
+        }
+    }
+
+    bool HostSystemAgent::InspectInvisibleBlockingWindowAtPoint(POINT screenPt,
+                                                                HWND foregroundHwnd,
+                                                                InvisibleOverlayInfo& outInfo)
+    {
+        outInfo = InvisibleOverlayInfo{};
+        HWND hit = WindowFromPoint(screenPt);
+        if (!hit || !IsWindow(hit)) return false;
+        HWND root = GetAncestor(hit, GA_ROOT);
+        if (!root || !IsWindow(root)) root = hit;
+
+        const bool visible = (IsWindowVisible(root) != FALSE);
+        const bool sameFg = (foregroundHwnd != nullptr &&
+                             (root == foregroundHwnd || GetAncestor(foregroundHwnd, GA_ROOT) == root));
+
+        wchar_t clsW[128]{};
+        GetClassNameW(root, clsW, ARRAYSIZE(clsW));
+        const bool shellChrome = IsIgnoredShellOverlayClass(clsW);
+
+        const LONG_PTR exStyle = GetWindowLongPtrW(root, GWL_EXSTYLE);
+        DWORD affinity = 0;
+        const bool hasAffinity = (GetWindowDisplayAffinity(root, &affinity) != FALSE);
+        DWORD cloaked = 0;
+        if (FAILED(DwmGetWindowAttribute(root, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))))
+        {
+            cloaked = 0;
+        }
+        BYTE alpha = 255;
+        DWORD lwaFlags = 0;
+        const bool gotLwa = ((exStyle & WS_EX_LAYERED) != 0) &&
+                            (GetLayeredWindowAttributes(root, nullptr, &alpha, &lwaFlags) != FALSE);
+        const bool hasAlpha = gotLwa && ((lwaFlags & LWA_ALPHA) != 0);
+
+        if (!ClassifyInvisibleOverlay(visible, sameFg, static_cast<uint64_t>(exStyle),
+                                      hasAffinity ? affinity : 0U, cloaked, hasAlpha, alpha, shellChrome))
+        {
+            return false;
+        }
+
+        outInfo.detected = true;
+        outInfo.captureExcluded = hasAffinity && ((affinity & WDA_EXCLUDEFROMCAPTURE) == WDA_EXCLUDEFROMCAPTURE);
+        outInfo.cloaked = (cloaked != 0);
+        outInfo.zeroAlpha = ((exStyle & WS_EX_LAYERED) != 0) && hasAlpha && (alpha <= 4);
+        outInfo.rootHwnd = root;
+        GetWindowRect(root, &outInfo.rect);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(root, &pid);
+        outInfo.pid = pid;
+        outInfo.isSelfProcess = (pid == GetCurrentProcessId());
+        outInfo.processName = QueryProcessBaseNameUtf8Early(pid);
+
+        int n = WideCharToMultiByte(CP_UTF8, 0, clsW, -1, nullptr, 0, nullptr, nullptr);
+        if (n > 1)
+        {
+            outInfo.className.resize(static_cast<size_t>(n - 1));
+            WideCharToMultiByte(CP_UTF8, 0, clsW, -1, outInfo.className.data(), n - 1, nullptr, nullptr);
+        }
+        return true;
+    }
+
+    bool HostSystemAgent::TryMitigateGhostOverlayAtPoint(POINT screenPt)
+    {
+        InvisibleOverlayInfo info{};
+        if (!InspectInvisibleBlockingWindowAtPoint(screenPt, GetForegroundWindow(), info) || !info.detected)
+        {
+            return false;
+        }
+
+        const char* reason = info.cloaked ? "cloaked"
+                           : (info.zeroAlpha ? "zero_alpha" : "capture_excluded");
+        const uint64_t nowMs = NowMillis();
+        bool recovered = false;
+
+        if (info.isSelfProcess && info.rootHwnd)
+        {
+            ShowWindowAsync(info.rootHwnd, SW_HIDE);
+            recovered = true;
+        }
+        else if ((info.cloaked || info.zeroAlpha) && info.rootHwnd)
+        {
+            // Non-destructive z-order recovery for genuinely invisible Windows ghost frames
+            // (e.g. DWM-cloaked TextInputHost / 0-alpha dead overlays sitting over games/apps).
+            SetWindowPos(info.rootHwnd, HWND_BOTTOM, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            recovered = true;
+        }
+
+        auto& ns = GetBlockedOverlayNoticeState();
+        std::lock_guard<std::mutex> lock(ns.mutex);
+        if (ns.lastLogMs == 0 || (nowMs - ns.lastLogMs) >= 3000ULL)
+        {
+            ns.lastLogMs = nowMs;
+            OSM_LOG_WARN("[GhostOverlay] Remote click at (%ld,%ld) hit invisible host window: exe=%s cls=%s rect=[%ld,%ld,%ld,%ld] reason=%s recovered=%d",
+                         screenPt.x, screenPt.y,
+                         info.processName.empty() ? "<unknown>" : info.processName.c_str(),
+                         info.className.empty() ? "<none>" : info.className.c_str(),
+                         info.rect.left, info.rect.top, info.rect.right, info.rect.bottom,
+                         reason, recovered ? 1 : 0);
+        }
+
+        // Only surface a client toast for unrecoverable capture-excluded third-party overlays
+        // (e.g. local screen recorder/privacy/AI bars invisible in DXGI capture).
+        if (!recovered && !info.processName.empty())
+        {
+            const bool sameProcRecent = (info.processName == ns.lastNotifiedProcess) &&
+                                        (ns.lastNotifiedMs != 0 && (nowMs - ns.lastNotifiedMs) < 20000ULL);
+            if (!sameProcRecent)
+            {
+                ns.pending = true;
+                ns.processName = info.processName;
+                ns.reason = reason;
+                ns.lastNotifiedProcess = info.processName;
+                ns.lastNotifiedMs = nowMs;
+            }
+        }
+        return recovered;
+    }
+
+    bool HostSystemAgent::ConsumeRecentBlockedOverlayNotice(std::string& outProcess, std::string& outReason)
+    {
+        auto& ns = GetBlockedOverlayNoticeState();
+        std::lock_guard<std::mutex> lock(ns.mutex);
+        if (!ns.pending) return false;
+        outProcess = ns.processName;
+        outReason = ns.reason;
+        ns.pending = false;
+        return true;
     }
 
     bool HostSystemAgent::CaptureHostCursorSnapshot(RECT targetDisplayRect,

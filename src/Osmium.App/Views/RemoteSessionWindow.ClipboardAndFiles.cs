@@ -764,6 +764,7 @@ public sealed partial class RemoteSessionWindow : Window
         if (_fileTransferPanelOpen == open) return;
         _fileTransferPanelOpen = open;
         FileTransferPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        FileTransferPanel.IsHitTestVisible = open;
         if (open)
         {
             _openFlyoutCount++;

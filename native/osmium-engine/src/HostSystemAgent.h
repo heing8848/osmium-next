@@ -130,6 +130,9 @@ namespace osmium
             }
             static const char* const kDesktopExes[] = {
                 "antigravity.exe",
+                "opencode.exe",
+                "codex.exe",
+                "claude.exe",
                 "code.exe",
                 "cursor.exe",
                 "windsurf.exe",
@@ -228,6 +231,46 @@ namespace osmium
         static void NotifyInjectedMouseMove(bool isAbsolute, int32_t dx, int32_t dy, int32_t screenX, int32_t screenY);
         static void NotifyDxgiPointerState(bool seen, bool visible, bool transparent);
         static void ResetSmartCursorDetector();
+
+        struct InvisibleOverlayInfo
+        {
+            bool detected = false;
+            bool captureExcluded = false;
+            bool cloaked = false;
+            bool zeroAlpha = false;
+            bool isSelfProcess = false;
+            HWND rootHwnd = nullptr;
+            DWORD pid = 0;
+            RECT rect{};
+            std::string processName;
+            std::string className;
+        };
+
+        // Pure classification helper for invisible / capture-excluded blocking overlays.
+        static bool ClassifyInvisibleOverlay(bool isVisible,
+                                             bool isSameAsForeground,
+                                             uint64_t exStyle,
+                                             uint32_t displayAffinity,
+                                             uint32_t dwmCloaked,
+                                             bool hasLayeredAlpha,
+                                             uint8_t layeredAlpha,
+                                             bool isShellChrome)
+        {
+            if (!isVisible || isSameAsForeground || isShellChrome) return false;
+            constexpr uint64_t kExTransparent = 0x00000020ULL;
+            constexpr uint64_t kExLayered = 0x00080000ULL;
+            constexpr uint32_t kWdaExcludeFromCapture = 0x00000011U;
+            if ((exStyle & kExTransparent) != 0) return false;
+            const bool captureExcluded = (displayAffinity & kWdaExcludeFromCapture) == kWdaExcludeFromCapture;
+            const bool cloaked = (dwmCloaked != 0);
+            const bool zeroAlpha = ((exStyle & kExLayered) != 0) && hasLayeredAlpha && (layeredAlpha <= 4);
+            return captureExcluded || cloaked || zeroAlpha;
+        }
+        static bool InspectInvisibleBlockingWindowAtPoint(POINT screenPt,
+                                                          HWND foregroundHwnd,
+                                                          InvisibleOverlayInfo& outInfo);
+        static bool TryMitigateGhostOverlayAtPoint(POINT screenPt);
+        static bool ConsumeRecentBlockedOverlayNotice(std::string& outProcess, std::string& outReason);
         static bool SetTabletKeyboardEnabled(bool enabled);
         static void SuppressTabletKeyboardIfVisible();
         static void RestoreTabletKeyboardPolicy();

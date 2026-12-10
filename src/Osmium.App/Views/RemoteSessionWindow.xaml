@@ -31,6 +31,8 @@
                                      PointerEntered="VideoInputSurface_PointerEntered"
                                      PointerPressed="VideoInputSurface_PointerPressed"
                                      PointerReleased="VideoInputSurface_PointerReleased"
+                                     PointerCanceled="VideoInputSurface_PointerCanceled"
+                                     PointerCaptureLost="VideoInputSurface_PointerCaptureLost"
                                      PointerMoved="VideoInputSurface_PointerMoved"
                                      PointerWheelChanged="VideoInputSurface_PointerWheelChanged"
                                      PointerExited="VideoInputSurface_PointerExited" />
@@ -378,12 +380,12 @@
             </Border>
 
             <Border x:Name="FullscreenTopHoverTrigger"
-                    Height="6"
+                    Height="1"
                     HorizontalAlignment="Stretch"
                     VerticalAlignment="Top"
                     Background="Transparent"
                     Visibility="Collapsed"
-                    PointerEntered="FullscreenTopHoverTrigger_PointerEntered" />
+                    IsHitTestVisible="False" />
         </controls:CursorLockGrid>
 
 
@@ -544,6 +546,8 @@
                         BorderThickness="0"
                         IsTabStop="False"
                         UseSystemFocusVisuals="False"
+                        PointerEntered="MouseModeToolbarButton_PointerEntered"
+                        PointerExited="MouseModeToolbarButton_PointerExited"
                         Click="MouseModeToolbarButton_Click">
                     <Button.Template>
                         <ControlTemplate TargetType="Button">
@@ -986,6 +990,220 @@
                     </Button.Flyout>
                 </Button>
             </StackPanel>
+        </Grid>
+
+        <!-- Hover Popover under Smart Mouse button: mode switcher + Desktop (2D) & 3D sensitivity -->
+        <Grid x:Name="MouseSensitivityPopoverHost"
+              Grid.Row="0"
+              Grid.RowSpan="2"
+              HorizontalAlignment="Left"
+              VerticalAlignment="Top"
+              Padding="0,8,0,0"
+              Background="Transparent"
+              Visibility="Collapsed"
+              IsHitTestVisible="False"
+              PointerEntered="MouseSensitivityPopoverHost_PointerEntered"
+              PointerExited="MouseSensitivityPopoverHost_PointerExited">
+            <Border Width="304"
+                    CornerRadius="12"
+                    Padding="14,12"
+                    Background="#F5141923"
+                    BorderBrush="#3CFFFFFF"
+                    BorderThickness="1">
+                <StackPanel Spacing="10">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon FontFamily="{StaticResource FluentIconsFont}"
+                                      Glyph="&#xE48D;"
+                                      FontSize="13.5"
+                                      Foreground="#60CDFF"
+                                      VerticalAlignment="Center" />
+                            <TextBlock Text="鼠标模式与灵敏度"
+                                       FontSize="12.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#F8FAFC"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Border Grid.Column="1"
+                                CornerRadius="6"
+                                Padding="6,2"
+                                Background="#1E38BDF8"
+                                VerticalAlignment="Center">
+                            <TextBlock x:Name="MousePopoverHidBadgeText"
+                                       Text="HID 硬件鼠标"
+                                       FontSize="10.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#7DD3FC" />
+                        </Border>
+                    </Grid>
+
+                    <Grid ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="MousePopoverSmartBtn"
+                                Grid.Column="0"
+                                Tag="2"
+                                Content="智能鼠标"
+                                HorizontalAlignment="Stretch"
+                                Height="28"
+                                Padding="0"
+                                FontSize="11.5"
+                                FontWeight="SemiBold"
+                                CornerRadius="6"
+                                BorderThickness="0"
+                                IsTabStop="False"
+                                UseSystemFocusVisuals="False"
+                                Click="MousePopoverModeBtn_Click" />
+                        <Button x:Name="MousePopoverDesktopBtn"
+                                Grid.Column="1"
+                                Tag="0"
+                                Content="办公鼠标"
+                                HorizontalAlignment="Stretch"
+                                Height="28"
+                                Padding="0"
+                                FontSize="11.5"
+                                FontWeight="SemiBold"
+                                CornerRadius="6"
+                                BorderThickness="0"
+                                IsTabStop="False"
+                                UseSystemFocusVisuals="False"
+                                Click="MousePopoverModeBtn_Click" />
+                        <Button x:Name="MousePopover3DLockBtn"
+                                Grid.Column="2"
+                                Tag="1"
+                                Content="3D 锁鼠"
+                                HorizontalAlignment="Stretch"
+                                Height="28"
+                                Padding="0"
+                                FontSize="11.5"
+                                FontWeight="SemiBold"
+                                CornerRadius="6"
+                                BorderThickness="0"
+                                IsTabStop="False"
+                                UseSystemFocusVisuals="False"
+                                Click="MousePopoverModeBtn_Click" />
+                    </Grid>
+
+                    <Border Height="1" Background="#1FFFFFFF" />
+
+                    <!-- 2D Desktop Mouse Sensitivity -->
+                    <StackPanel Spacing="3">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="电脑操控灵敏度（2D 桌面）"
+                                       FontSize="12"
+                                       Foreground="#E2E8F0"
+                                       VerticalAlignment="Center" />
+                            <Button x:Name="DesktopSensitivityResetBtn"
+                                    Grid.Column="1"
+                                    Content="重置"
+                                    Visibility="Collapsed"
+                                    Height="20"
+                                    Padding="6,0"
+                                    Margin="0,0,6,0"
+                                    FontSize="10.5"
+                                    CornerRadius="4"
+                                    Background="#22FFFFFF"
+                                    Foreground="#CBD5E1"
+                                    BorderThickness="0"
+                                    IsTabStop="False"
+                                    UseSystemFocusVisuals="False"
+                                    Click="DesktopSensitivityResetBtn_Click" />
+                            <TextBlock x:Name="DesktopSensitivityValueText"
+                                       Grid.Column="2"
+                                       Text="1.00x"
+                                       FontSize="11.5"
+                                       FontFamily="Consolas"
+                                       FontWeight="SemiBold"
+                                       Foreground="#60CDFF"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                        <Slider x:Name="DesktopSensitivitySlider"
+                                Minimum="0.2"
+                                Maximum="3.0"
+                                StepFrequency="0.05"
+                                SmallChange="0.05"
+                                LargeChange="0.2"
+                                Value="1.0"
+                                IsThumbToolTipEnabled="False"
+                                IsTabStop="False"
+                                PointerPressed="MouseSensitivitySlider_PointerPressed"
+                                PointerReleased="MouseSensitivitySlider_PointerReleasedOrLost"
+                                PointerCaptureLost="MouseSensitivitySlider_PointerReleasedOrLost"
+                                ValueChanged="DesktopSensitivitySlider_ValueChanged" />
+                        <TextBlock Text="1.00x 为系统原生 1:1 绝对定位；调节可按比例加速或降速"
+                                   FontSize="10.5"
+                                   Foreground="#94A3B8"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <!-- 3D Relative Camera Sensitivity -->
+                    <StackPanel Spacing="3">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="3D 视角灵敏度（游戏相对鼠标）"
+                                       FontSize="12"
+                                       Foreground="#E2E8F0"
+                                       VerticalAlignment="Center" />
+                            <Button x:Name="Mouse3DSensitivityResetBtn"
+                                    Grid.Column="1"
+                                    Content="重置"
+                                    Visibility="Collapsed"
+                                    Height="20"
+                                    Padding="6,0"
+                                    Margin="0,0,6,0"
+                                    FontSize="10.5"
+                                    CornerRadius="4"
+                                    Background="#22FFFFFF"
+                                    Foreground="#CBD5E1"
+                                    BorderThickness="0"
+                                    IsTabStop="False"
+                                    UseSystemFocusVisuals="False"
+                                    Click="Mouse3DSensitivityResetBtn_Click" />
+                            <TextBlock x:Name="Mouse3DSensitivityValueText"
+                                       Grid.Column="2"
+                                       Text="1.00x"
+                                       FontSize="11.5"
+                                       FontFamily="Consolas"
+                                       FontWeight="SemiBold"
+                                       Foreground="#34D399"
+                                       VerticalAlignment="Center" />
+                        </Grid>
+                        <Slider x:Name="Mouse3DSensitivitySlider"
+                                Minimum="0.2"
+                                Maximum="3.0"
+                                StepFrequency="0.05"
+                                SmallChange="0.05"
+                                LargeChange="0.2"
+                                Value="1.0"
+                                IsThumbToolTipEnabled="False"
+                                IsTabStop="False"
+                                PointerPressed="MouseSensitivitySlider_PointerPressed"
+                                PointerReleased="MouseSensitivitySlider_PointerReleasedOrLost"
+                                PointerCaptureLost="MouseSensitivitySlider_PointerReleasedOrLost"
+                                ValueChanged="Mouse3DSensitivitySlider_ValueChanged" />
+                        <TextBlock Text="实时调整 3D 游戏视角转向速率 · 快捷键 Ctrl+Alt+Shift+M"
+                                   FontSize="10.5"
+                                   Foreground="#94A3B8"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
         </Grid>
     </controls:CursorLockGrid>
 </Window>

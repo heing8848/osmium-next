@@ -1,29 +1,29 @@
 {
-  "version": "next-2.20",
-  "buildNumber": 49,
+  "version": "next-2.21",
+  "buildNumber": 50,
   "releasedAt": "2026-12-11",
-  "notes": "Osmium Next next-2.20 全面重构移动设备与电脑之间的连接生命周期与干净断连机制，彻底终结「退出 App 后电脑仍以为连着 / 退回桌面残留僵尸连接 / 中继与直连断连拖延」问题：\n1. 退回桌面智能断连策略（可自定义）：默认采用「退回桌面 15 秒后自动彻底断开」——短时切出回消息/看验证码不断线，超过 15 秒自动释放电脑并弹出清晰状态通知；同时可在「设置」与远控「控制面板」随时切换为「退回桌面立即断开」或「后台保持连接」（Android 显示常驻状态通知，iOS 在系统后台冻结前自动干净断开）；\n2. 独立文件传输后台智能续传：独立文件通道有文件传输任务时后台持续续传，全部完成后自动按退回桌面策略彻底断开释放，避免空挂通道；\n3. 划掉 App / 关闭窗口全平台同步立即断开：修复 Android 后台常驻缓存引擎导致的“划掉卡片仍在后台发心跳”隐患；Android (`onDestroy` / `onTaskRemoved`)、iOS/iPadOS (`sceneDidDisconnect` / `applicationWillTerminate` / `beginBackgroundTask` 到期前)、macOS (`windowWillClose` / `Cmd+Q`) 均接入原生同步断连钩子，瞬间释放远端按键、立即发出信令 `session_end` 并在关闭 WebSocket 前刷出原生 `Disconnect` 报文；\n4. Windows 被控端与原生引擎双保险：新增 `Osmium_HostGetPeerSilenceMs` 与 `Osmium_CloseTransport`，在信令掉线时 3.5 秒智能探测静默即刻释放（同时保留活着的 Tailscale/LAN 直连），消除锁定遮罩误卡与 Confirm Watchdog 误判僵尸会话，收紧超时并保证全链路单次干净收尾。",
+  "notes": "Osmium Next next-2.21 彻底根治游戏与桌面场景下的「屏幕局部区域无法点击/无法选中（点击死区）」问题，优化全屏顶栏触发判定，并新增「智能鼠标」悬停灵敏度调节面板：\n1. 全链路根治「屏幕点击死区」问题（被控端 + Windows 远控端 + 移动端触控）：\n   - 被控端新增隐形遮挡窗口诊断与自动化解机制：点击与触控按下时自动识别挡在游戏/应用前方的 DWM 隐藏残留、全透明无穿透壳层与防截屏透明浮窗（`WDA_EXCLUDEFROMCAPTURE`），无损下沉系统透明幽灵层，并在遇第三方防截屏透明浮窗拦截点击时向控制端弹出明确进程名提示；同步修复被控端隐私保护 `WH_MOUSE_LL` 钩子未识别内核 HID 虚拟鼠标导致局部点击被误吞的隐患，以及 `OpenCode.exe` / `Codex.exe` / `Claude.exe` 等非游戏程序误触发 3D 锁定的问题；\n   - Windows 远控端修复 `VideoInputSurface` 缺少 `PointerCanceled` / `PointerCaptureLost` 清理导致鼠标按压掩码卡死引发的静默丢点击，移除全屏模式下占用顶部 6 DIP 的不可见拦截条，并在鼠标进入视频面时主动关闭滞留的透明 WinUI Tooltip 弹层；\n   - 移动端（Android / iOS / iPadOS）为顶部状态提示条 `_ToastHost` 与收起动画中的虚拟键盘补全 `IgnorePointer` 穿透保护，并在关闭 OSD 时彻底卸载容器，避免任何透明浮层吞噬触控点击；\n2. 全屏顶部控制栏严苛贴顶触发：仅当鼠标真正贴近屏幕最顶部边缘（`<= 1px`）并稳定停留 `180ms` 时才自动展开顶栏，拖拽/按键按住或 3D 锁定期间完全静默抑制，彻底消除点击远程窗口顶部标签与按钮时误弹顶栏的干扰；\n3. 顶栏「智能鼠标」悬停灵敏度调节浮窗（Windows 远控端）：鼠标悬停在顶栏「智能鼠标」按钮上即可自动向下展开紧凑浮窗，支持实时独立调节「桌面操控灵敏度（2D）」与「3D 视角灵敏度（FPS/TPS）」（`0.20x ~ 3.00x`，支持一键重置 `1.00x` 与模式快速切换），设置自动持久化，2D 非 1.00x 缩放具备无锁死边缘释放体验，1.00x 保持零额外开销的原生 1:1 映射。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 49,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-Android.apk"
+    "versionCode": 50,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-Android.apk"
   },
   "macos": {
-    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-macOS-arm64.dmg",
-    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-macOS-arm64.dmg",
-    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-macOS-x86_64.dmg",
-    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-macOS-x86_64.dmg"
+    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-macOS-arm64.dmg",
+    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-macOS-arm64.dmg",
+    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-macOS-x86_64.dmg",
+    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-macOS-x86_64.dmg"
   },
   "ios": {
-    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-iOS-iPadOS.ipa",
-    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-iOS-iPadOS.ipa"
+    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-iOS-iPadOS.ipa",
+    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-iOS-iPadOS.ipa"
   },
   "harmonyos": {
-    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-HarmonyOS-NEXT-unsigned.hap",
-    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.20/Osmium-next-2.20-HarmonyOS-NEXT-unsigned.hap"
+    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-HarmonyOS-NEXT-unsigned.hap",
+    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.21/Osmium-next-2.21-HarmonyOS-NEXT-unsigned.hap"
   }
 }

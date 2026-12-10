@@ -520,6 +520,20 @@ public sealed class OsmiumSettings
         set;
     } = RemoteMouseMode.SmartMode;
 
+    private double _clientDesktopMouseSensitivity = RemoteSessionInputPolicy.DefaultMouseSensitivity;
+    public double ClientDesktopMouseSensitivity
+    {
+        get => _clientDesktopMouseSensitivity;
+        set => _clientDesktopMouseSensitivity = RemoteSessionInputPolicy.ClampSensitivity(value);
+    }
+
+    private double _client3DMouseSensitivity = RemoteSessionInputPolicy.DefaultMouseSensitivity;
+    public double Client3DMouseSensitivity
+    {
+        get => _client3DMouseSensitivity;
+        set => _client3DMouseSensitivity = RemoteSessionInputPolicy.ClampSensitivity(value);
+    }
+
     public bool AbsoluteTouchMode
     {
         get;

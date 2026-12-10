@@ -109,6 +109,7 @@ class _SessionViewState extends State<SessionView>
   // Only applies in ControlMode.directTouch (never hijacks precisionMouse), and
   // ONLY raises the keyboard when the user actively taps inside an input box.
   bool _imeRaisedByFocus = false;
+  int _lastBlockedOverlaySeq = 0;
   int _lastDirectTouchTapMs = 0;
   Offset? _lastDirectTouchTapNorm;
   HostTextFocus _focusAtTap = HostTextFocus.none;
@@ -168,6 +169,14 @@ class _SessionViewState extends State<SessionView>
 
   void _onAuthPromptSignalChanged() {
     if (!mounted) return;
+    final hostStatus = widget.signals.hostStatus.value;
+    if (hostStatus.blockedOverlaySeq > _lastBlockedOverlaySeq &&
+        hostStatus.blockedOverlayProcess.isNotEmpty) {
+      _lastBlockedOverlaySeq = hostStatus.blockedOverlaySeq;
+      widget.controller.showHintToast(
+        '被控端透明/防截屏浮窗「${hostStatus.blockedOverlayProcess}」遮挡了该区域点击',
+      );
+    }
     final kind = _effectiveAuthPromptKind();
     if (kind == 'none') {
       if (_dismissedAuthPromptKind.isNotEmpty) {
@@ -1019,29 +1028,33 @@ class _SessionViewState extends State<SessionView>
             ),
           ),
 
-          // Draggable OSD telemetry capsule, avoiding the docked rail
-          _DraggableOsd(
-            keyboardBar: _keyboardBar,
-            initialAlignment: Alignment(settings.osdAlignX, settings.osdAlignY),
-            onAlignmentChanged: (align) => widget.onSettingsChanged(
-              settings.copyWith(osdAlignX: align.x, osdAlignY: align.y),
-            ),
-            rightInset: railRightInset,
-            // Clear the docked bottom rail (portrait) and precision mouse dock.
-            bottomInset:
-                railBottomInset +
-                (useEdgeRail &&
-                        settings.controlMode == ControlMode.precisionMouse
-                    ? 52
-                    : 0),
-            onTap: _cycleOsdLevel,
-            child: RepaintBoundary(
-              child: _OsdHost(
-                signals: widget.signals,
-                level: settings.osdLevel,
+          // Draggable OSD telemetry capsule, avoiding the docked rail.
+          // Unmounted completely when OSD is off or not streaming so zero
+          // hidden GestureDetector layer can ever absorb touches.
+          if (phase == SessionPhase.streaming &&
+              settings.osdLevel != OsdLevel.off)
+            _DraggableOsd(
+              keyboardBar: _keyboardBar,
+              initialAlignment: Alignment(settings.osdAlignX, settings.osdAlignY),
+              onAlignmentChanged: (align) => widget.onSettingsChanged(
+                settings.copyWith(osdAlignX: align.x, osdAlignY: align.y),
+              ),
+              rightInset: railRightInset,
+              // Clear the docked bottom rail (portrait) and precision mouse dock.
+              bottomInset:
+                  railBottomInset +
+                  (useEdgeRail &&
+                          settings.controlMode == ControlMode.precisionMouse
+                      ? 52
+                      : 0),
+              onTap: _cycleOsdLevel,
+              child: RepaintBoundary(
+                child: _OsdHost(
+                  signals: widget.signals,
+                  level: settings.osdLevel,
+                ),
               ),
             ),
-          ),
 
           // Frosted control panel docked flush beside/above the primary rail
           RepaintBoundary(
@@ -1221,12 +1234,15 @@ class _SessionViewState extends State<SessionView>
               ),
             ),
 
-          // Floating status toast pill
+          // Floating status toast pill (strictly non-interactive so toasts never eat touches)
           Positioned(
             top: pad.top + (topDockClearance > 0 ? topDockClearance + 10 : 54),
             left: 0,
             right: 0,
-            child: RepaintBoundary(child: _ToastHost(signals: widget.signals)),
+            child: IgnorePointer(
+              ignoring: true,
+              child: RepaintBoundary(child: _ToastHost(signals: widget.signals)),
+            ),
           ),
         ],
       ),

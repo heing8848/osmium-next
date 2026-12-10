@@ -254,5 +254,7 @@ class SessionSignals {
           a.virtualDisplayActive == b.virtualDisplayActive &&
           a.virtualDisplayDpiPercent == b.virtualDisplayDpiPercent &&
           a.virtualDisplayOrientation == b.virtualDisplayOrientation &&
+          a.blockedOverlayProcess == b.blockedOverlayProcess &&
+          a.blockedOverlaySeq == b.blockedOverlaySeq &&
           a.lastAction == b.lastAction);
 }

@@ -56,6 +56,8 @@ namespace osmium
         };
 
         std::atomic<WindowState*> g_ActivePrivacyState{nullptr};
+        std::atomic<uint64_t> g_LastRemoteHidMoveMs{0};
+        std::atomic<uint64_t> g_LastRemoteHidButtonMs{0};
 
         void AddRoundedRectPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& rect, float radius)
         {
@@ -344,9 +346,14 @@ namespace osmium
                 if (state && state->hwnd && !state->buttonScreenRects.empty())
                 {
                     const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
-                    // Only respond to physical local mouse events (ignore remote SendInput-injected clicks)
-                    const bool isInjected = (ms->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0;
-                    if (!isInjected)
+                    const bool isButtonMsg = (wParam == WM_LBUTTONDOWN || wParam == WM_LBUTTONUP);
+                    const bool isLocalPhysical = HostPrivacyScreen::ShouldInterceptLocalMouseEvent(
+                        ms->flags,
+                        isButtonMsg,
+                        NowMillis(),
+                        g_LastRemoteHidMoveMs.load(std::memory_order_acquire),
+                        g_LastRemoteHidButtonMs.load(std::memory_order_acquire));
+                    if (isLocalPhysical)
                     {
                         const int hit = HitTestDisconnectButton(*state, ms->pt);
                         if (wParam == WM_MOUSEMOVE)
@@ -562,6 +569,18 @@ namespace osmium
             std::unique_ptr<Gdiplus::Image> logo;
         };
     }
+
+    void HostPrivacyScreen::NotifyRemoteHidMouseActivity(bool isButtonEvent)
+    {
+        const uint64_t nowMs = NowMillis();
+        g_LastRemoteHidMoveMs.store(nowMs, std::memory_order_release);
+        if (isButtonEvent)
+        {
+            g_LastRemoteHidButtonMs.store(nowMs, std::memory_order_release);
+        }
+    }
+
+    // LLMHF_INJECTED filtering + remote HID window check live in HostPrivacyScreen::ShouldInterceptLocalMouseEvent.
 
     HostPrivacyScreen::~HostPrivacyScreen()
     {

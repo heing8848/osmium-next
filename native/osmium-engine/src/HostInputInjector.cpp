@@ -1,4 +1,5 @@
 #include "HostInputInjector.h"
+#include "HostPrivacyScreen.h"
 #include "HostSystemAgent.h"
 #include "DriverSetupHelper.h"
 #include "UsbIpVirtualDevices.h"
@@ -448,8 +449,17 @@ namespace osmium
                             Sleep(1);
                         }
                     }
+                    if (pkt.button == 1 && pkt.isDown != 0)
+                    {
+                        POINT curPt{};
+                        if (GetCursorPos(&curPt))
+                        {
+                            HostSystemAgent::TryMitigateGhostOverlayAtPoint(curPt);
+                        }
+                    }
                 }
             }
+            HostPrivacyScreen::NotifyRemoteHidMouseActivity(true);
             m_VirtualDevices->PushMouseButton(hidBit, pkt.isDown != 0);
             return HeldInputRoute::VirtualHid;
         }
@@ -467,6 +477,7 @@ namespace osmium
         if (forced == HeldInputRoute::None && hidBit != 0 && m_VirtualDevices &&
             m_VirtualDevices->HasActiveHidConsumer())
         {
+            HostPrivacyScreen::NotifyRemoteHidMouseActivity(true);
             m_VirtualDevices->PushMouseButton(hidBit, pkt.isDown != 0);
             return HeldInputRoute::VirtualHid;
         }
@@ -721,6 +732,7 @@ namespace osmium
 
             if (m_VirtualDevices && m_VirtualDevices->HasActiveHidConsumer())
             {
+                HostPrivacyScreen::NotifyRemoteHidMouseActivity(false);
                 m_VirtualDevices->PushMouseDelta(dx, dy);
                 if (!m_LoggedFirstRelMove)
                 {
@@ -831,6 +843,7 @@ namespace osmium
                 static_cast<long>(std::lround(nx * 32767.0)), 0L, 32767L));
             const uint16_t hidY = static_cast<uint16_t>(std::clamp<long>(
                 static_cast<long>(std::lround(ny * 32767.0)), 0L, 32767L));
+            HostPrivacyScreen::NotifyRemoteHidMouseActivity(false);
             m_VirtualDevices->PushMouseAbsolute(hidX, hidY);
             m_LastHidAbsTargetX.store(targetPxX, std::memory_order_relaxed);
             m_LastHidAbsTargetY.store(targetPxY, std::memory_order_relaxed);
@@ -904,6 +917,15 @@ namespace osmium
     bool HostInputInjector::HandleMouseButtonLocal(const proto::InputMouseButtonPayload& pkt)
     {
         HostSystemAgent::SyncThreadDesktopToInput(&m_LastInputDesk);
+
+        if (pkt.button == 1 && pkt.isDown != 0 && !m_UseVirtualMouse.load(std::memory_order_relaxed))
+        {
+            POINT curPt{};
+            if (GetCursorPos(&curPt))
+            {
+                HostSystemAgent::TryMitigateGhostOverlayAtPoint(curPt);
+            }
+        }
 
         INPUT input{};
         input.type = INPUT_MOUSE;

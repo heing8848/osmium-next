@@ -8,5 +8,6 @@
     <ItemGroup>
         <Compile Include="../../Osmium.Core/Network/RelaySendWindow.cs" />
         <Compile Include="../../Osmium.Core/Network/StaggeredTcpConnect.cs" />
+        <Compile Include="../../Osmium.Core/Models/RemoteSessionInputPolicy.cs" />
     </ItemGroup>
 </Project>

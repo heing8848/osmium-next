@@ -167,6 +167,7 @@ function ensureNativeVerifyBinary() {
     path.join(repoRoot, 'native', 'osmium-engine', 'src', 'VirtualDisplayManager.h'),
     path.join(repoRoot, 'native', 'osmium-engine', 'src', 'DriverSetupHelper.cpp'),
     path.join(repoRoot, 'native', 'osmium-engine', 'src', 'DriverSetupHelper.h'),
+    path.join(repoRoot, 'native', 'osmium-engine', 'src', 'HostPrivacyScreen.h'),
     path.join(repoRoot, 'native', 'osmium-engine', 'src', 'HostSystemAgent.h'),
     path.join(repoRoot, 'native', 'osmium-engine', 'include', 'OsmiumNative.h'),
     path.join(repoRoot, 'native', 'osmium-engine', 'include', 'OsmiumProtocol.h'),

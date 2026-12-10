@@ -425,7 +425,7 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
 
     final pad = MediaQuery.paddingOf(context);
     final ime = MediaQuery.viewInsetsOf(context).bottom;
-    final opacity = widget.settings.floatingBubbleOpacity.clamp(0.25, 1.0);
+    final opacity = widget.settings.floatingBubbleOpacity.clamp(0.38, 1.0);
     final isPillMode =
         widget.settings.toolbarLayoutStyle == ToolbarLayoutStyle.floatingPill;
 

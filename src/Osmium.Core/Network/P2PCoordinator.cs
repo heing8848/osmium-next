@@ -287,6 +287,20 @@ public sealed class HostSessionStatusDto
         set;
     }
 
+    [JsonPropertyName("blockedOverlayProcess")]
+    public string BlockedOverlayProcess
+    {
+        get;
+        set;
+    } = string.Empty;
+
+    [JsonPropertyName("blockedOverlaySeq")]
+    public uint BlockedOverlaySeq
+    {
+        get;
+        set;
+    }
+
     [JsonPropertyName("displays")]
     public List<HostStatusDisplayDto> Displays
     {

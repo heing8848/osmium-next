@@ -142,28 +142,39 @@ public sealed partial class RemoteSessionWindow : Window
 
         if (!captured)
         {
-            if ((rm.LastX != 0 || rm.LastY != 0) && !_pointerInTopBar)
+            if ((rm.LastX != 0 || rm.LastY != 0) && !_pointerInTopBar && !_pointerInMousePopover && !_mousePopoverOpen)
             {
-                lock (_mousePacerLock)
+                IntPtr handle = _clientHandle;
+                if (handle != IntPtr.Zero && !_isClosed && !_remoteSessionEnded)
                 {
-                    IntPtr handle = _clientHandle;
-                    if (handle == IntPtr.Zero || _isClosed || _remoteSessionEnded) return;
-                    if ((now - _lastMouseSendTicks) >= minTicks)
+                    if (IsDesktopSensitivityScaledNow)
                     {
-                        if (TrySampleCurrentCursorNorm(out float nx, out float ny) &&
-                            (Math.Abs(nx - _lastSentNormX) >= 1e-5f || Math.Abs(ny - _lastSentNormY) >= 1e-5f))
-                        {
-                            _lastSentNormX = nx;
-                            _lastSentNormY = ny;
-                            _hasPendingAbsMove = false;
-                            _lastMouseSendTicks = now;
-                            NativeMethods.Osmium_ClientSendMouseMove(handle, 1, nx, ny);
-                        }
+                        ProcessDesktopScaledRawMouseMove(in rm, handle, now, minTicks);
                     }
                     else
                     {
-                        _hasPendingAbsMove = true;
-                        _mousePacerWake.Set();
+                        lock (_mousePacerLock)
+                        {
+                            handle = _clientHandle;
+                            if (handle == IntPtr.Zero || _isClosed || _remoteSessionEnded) return;
+                            if ((now - _lastMouseSendTicks) >= minTicks)
+                            {
+                                if (TrySampleCurrentCursorNorm(out float nx, out float ny) &&
+                                    (Math.Abs(nx - _lastSentNormX) >= 1e-5f || Math.Abs(ny - _lastSentNormY) >= 1e-5f))
+                                {
+                                    _lastSentNormX = nx;
+                                    _lastSentNormY = ny;
+                                    _hasPendingAbsMove = false;
+                                    _lastMouseSendTicks = now;
+                                    NativeMethods.Osmium_ClientSendMouseMove(handle, 1, nx, ny);
+                                }
+                            }
+                            else
+                            {
+                                _hasPendingAbsMove = true;
+                                _mousePacerWake.Set();
+                            }
+                        }
                     }
                 }
             }
@@ -213,8 +224,10 @@ public sealed partial class RemoteSessionWindow : Window
 
             if (dx != 0.0 || dy != 0.0)
             {
-                _pendingRelX += dx;
-                _pendingRelY += dy;
+                var (sdx, sdy) = RemoteSessionInputPolicy.ScaleRelative3DDelta(
+                    dx, dy, Volatile.Read(ref _mouse3DSensitivity));
+                _pendingRelX += sdx;
+                _pendingRelY += sdy;
             }
 
             if (hasButtons || (now - _lastMouseSendTicks) >= minTicks)
@@ -511,6 +524,7 @@ public sealed partial class RemoteSessionWindow : Window
         _gamepadTimer.Stop();
         _toastHideTimer.Stop();
         _fullscreenBarHideTimer.Stop();
+        StopFullscreenEdgeAndMouseSensitivityTimers();
 
         StopMousePacer();
         ReleaseCursorCapture(manualPause: false);

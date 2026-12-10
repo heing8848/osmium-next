@@ -829,12 +829,10 @@ public sealed partial class RemoteSessionWindow : Window
     private void UpdateMouseModeToolbarButtonVisual()
     {
         if (MouseModeToolbarButton == null || SessionMenuButton == null) return;
-        string hidHint = (_hostStatus.VirtualMouseHardware, _hostStatus.VirtualKeyboardHardware) switch
-        {
-            (true, true) => "硬件 HID 键鼠就绪",
-            (true, false) => "硬件 HID 鼠标就绪",
-            _ => "虚拟相对模式"
-        };
+
+        // Hovering MouseModeToolbarButton opens the custom MouseSensitivityPopoverHost card,
+        // so clear any WinUI native ToolTip that would overlap or fight the popover.
+        ToolTipService.SetToolTip(MouseModeToolbarButton, null);
 
         if (_isCursorCaptured)
         {
@@ -843,8 +841,6 @@ public sealed partial class RemoteSessionWindow : Window
             MouseModeToolbarText.Text = "视角已锁";
             MouseModeActiveDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x38, 0xBD, 0xF8));
             MouseModeActiveDot.Visibility = Visibility.Visible;
-            ToolTipService.SetToolTip(MouseModeToolbarButton,
-                $"游戏相对视角已锁定（{hidHint} · 按 Ctrl+Alt+Shift+M 或点击解锁）");
         }
         else if (_mouseMode == 1)
         {
@@ -853,8 +849,6 @@ public sealed partial class RemoteSessionWindow : Window
             MouseModeToolbarText.Text = "锁鼠暂停";
             MouseModeActiveDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFD, 0xE0, 0x47));
             MouseModeActiveDot.Visibility = Visibility.Visible;
-            ToolTipService.SetToolTip(MouseModeToolbarButton,
-                $"游戏鼠标暂停中（点击画面恢复锁定 · 点击此按钮切回智能模式）");
         }
         else if (_mouseMode == 2)
         {
@@ -863,8 +857,6 @@ public sealed partial class RemoteSessionWindow : Window
             MouseModeToolbarText.Text = "智能鼠标";
             MouseModeActiveDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x22, 0xC5, 0x5E));
             MouseModeActiveDot.Visibility = _hostStatus.VirtualMouseHardware ? Visibility.Visible : Visibility.Collapsed;
-            ToolTipService.SetToolTip(MouseModeToolbarButton,
-                $"智能游戏鼠标（{hidHint} · 进 3D 游戏自动锁定 · 点击或按 Ctrl+Alt+Shift+M 立即锁定）");
         }
         else
         {
@@ -872,9 +864,9 @@ public sealed partial class RemoteSessionWindow : Window
             MouseModeToolbarButton.Foreground = SessionMenuButton.Foreground;
             MouseModeToolbarText.Text = "办公鼠标";
             MouseModeActiveDot.Visibility = Visibility.Collapsed;
-            ToolTipService.SetToolTip(MouseModeToolbarButton,
-                "桌面绝对定位模式 · 点击或按 Ctrl+Alt+Shift+M 一键锁定游戏相对鼠标");
         }
+
+        SyncMouseSensitivityPopoverUi();
     }
 
     private string GetActiveLocalMicDisplayName()

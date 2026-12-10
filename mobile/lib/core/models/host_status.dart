@@ -67,6 +67,8 @@ class HostSessionStatusDto {
     this.virtualDisplayDevice = '',
     this.lastAction = '',
     this.lastActionSeq = 0,
+    this.blockedOverlayProcess = '',
+    this.blockedOverlaySeq = 0,
     this.displays = const [],
   });
 
@@ -108,6 +110,8 @@ class HostSessionStatusDto {
   final String virtualDisplayDevice;
   final String lastAction;
   final int lastActionSeq;
+  final String blockedOverlayProcess;
+  final int blockedOverlaySeq;
   final List<HostDisplayDto> displays;
 
   factory HostSessionStatusDto.fromJson(Map<String, dynamic> json) {
@@ -155,6 +159,8 @@ class HostSessionStatusDto {
       virtualDisplayDevice: (json['virtualDisplayDevice'] ?? '').toString(),
       lastAction: (json['lastAction'] ?? '').toString(),
       lastActionSeq: (json['lastActionSeq'] as num?)?.toInt() ?? 0,
+      blockedOverlayProcess: (json['blockedOverlayProcess'] ?? '').toString(),
+      blockedOverlaySeq: (json['blockedOverlaySeq'] as num?)?.toInt() ?? 0,
       displays: displays,
     );
   }

@@ -69,9 +69,11 @@ public sealed partial class RemoteSessionWindow : Window
     {
         _pointerInVideoSurface = true;
         _pointerInTopBar = false;
+        DismissStrayToolTipPopups();
         EnsureChildHwndsSubclassed();
         UpdateCachedVideoSurfaceBounds();
         var pt = e.GetCurrentPoint(VideoInputSurface);
+        SeedVirtualDesktopCursorFromSurfaceDip(pt.Position);
         PositionRemoteCursorOverlay(pt.Position);
         UpdateLocalVideoCursorVisibility();
         if (_clientHandle == IntPtr.Zero || _isCursorCaptured || _isClosed || _remoteSessionEnded ||
@@ -140,6 +142,14 @@ public sealed partial class RemoteSessionWindow : Window
                 }
             }
 
+            if (!_isCursorCaptured && (_xamlPressedButtonsMask & bit) != 0)
+            {
+                // Recover cleanly if a previous WinUI pointer capture/cancel skipped PointerReleased
+                // so a stale bit never blocks subsequent clicks on the video surface.
+                _xamlPressedButtonsMask &= ~bit;
+                NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 0);
+            }
+
             if ((_xamlPressedButtonsMask & bit) != 0) return;
             _xamlPressedButtonsMask |= bit;
             if (_isCursorCaptured && !_loggedFirst3DClick)
@@ -169,6 +179,16 @@ public sealed partial class RemoteSessionWindow : Window
             SetForegroundWindow(_hwnd);
         }
 
+        DismissStrayToolTipPopups();
+        if (_mousePopoverOpen)
+        {
+            CloseMouseSensitivityPopover();
+        }
+        if (_fileTransferPanelOpen)
+        {
+            SetFileTransferPanelOpen(false);
+        }
+
         // If a WinUI MenuFlyout missed its Closed event during focus/fullscreen switch,
         // a direct pointer press on VideoInputSurface proves no modal flyout is open.
         if (_openFlyoutCount > 0)
@@ -179,6 +199,7 @@ public sealed partial class RemoteSessionWindow : Window
         _pointerInVideoSurface = true;
         _pointerInTopBar = false;
         _isWindowFocused = true;
+        _fullscreenBarRevealTimer?.Stop();
         VideoInputSurface.Focus(FocusState.Programmatic);
         UpdateCachedVideoSurfaceBounds();
         if (_clientHandle == IntPtr.Zero || _remoteSessionEnded) return;
@@ -196,7 +217,19 @@ public sealed partial class RemoteSessionWindow : Window
         var pt = e.GetCurrentPoint(VideoInputSurface);
         if (!_isCursorCaptured)
         {
-            var (nx, ny) = ComputeNormalizedVideoCoords(pt.Position);
+            float nx, ny;
+            if (IsDesktopSensitivityScaledNow && _virtualDesktopSeeded)
+            {
+                lock (_mousePacerLock)
+                {
+                    nx = _virtualDesktopNormX;
+                    ny = _virtualDesktopNormY;
+                }
+            }
+            else
+            {
+                (nx, ny) = ComputeNormalizedVideoCoords(pt.Position);
+            }
             SendAbsoluteMouseImmediate(nx, ny, force: true);
         }
 
@@ -220,7 +253,19 @@ public sealed partial class RemoteSessionWindow : Window
         var pt = e.GetCurrentPoint(VideoInputSurface);
         if (!_isCursorCaptured)
         {
-            var (nx, ny) = ComputeNormalizedVideoCoords(pt.Position);
+            float nx, ny;
+            if (IsDesktopSensitivityScaledNow && _virtualDesktopSeeded)
+            {
+                lock (_mousePacerLock)
+                {
+                    nx = _virtualDesktopNormX;
+                    ny = _virtualDesktopNormY;
+                }
+            }
+            else
+            {
+                (nx, ny) = ComputeNormalizedVideoCoords(pt.Position);
+            }
             SendAbsoluteMouseImmediate(nx, ny, force: true);
         }
 
@@ -238,6 +283,37 @@ public sealed partial class RemoteSessionWindow : Window
         }
 
         e.Handled = true;
+    }
+
+    private void VideoInputSurface_PointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        ReleaseStuckXamlMouseButtons();
+        try
+        {
+            VideoInputSurface.ReleasePointerCapture(e.Pointer);
+        }
+        catch
+        {
+        }
+    }
+
+    private void VideoInputSurface_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        ReleaseStuckXamlMouseButtons();
+    }
+
+    private void ReleaseStuckXamlMouseButtons()
+    {
+        int held = _xamlPressedButtonsMask;
+        if (held == 0) return;
+        for (byte btn = 1; btn <= 5; btn++)
+        {
+            int bit = 1 << (btn - 1);
+            if ((held & bit) != 0)
+            {
+                SendClientMouseButtonUnified(btn, isDown: false, fromRawInput: false);
+            }
+        }
     }
 
     private static byte PressedButtonOf(PointerUpdateKind kind) => kind switch
@@ -280,7 +356,33 @@ public sealed partial class RemoteSessionWindow : Window
             }
         }
 
+        if (_isFullscreen && !_isCursorCaptured && _isWindowFocused)
+        {
+            EvaluateFullscreenTopEdgeHover();
+        }
+
         var ptCur = e.GetCurrentPoint(VideoInputSurface);
+        if (IsDesktopSensitivityScaledNow)
+        {
+            // When 2D desktop sensitivity != 1.0x, WM_INPUT raw deltas drive _virtualDesktopNormX/Y
+            // so the remote cursor moves smoothly at the chosen speed without raw-position snapback.
+            if (!_virtualDesktopSeeded)
+            {
+                SeedVirtualDesktopCursorFromSurfaceDip(ptCur.Position);
+            }
+            if (!_remoteCursorUseVideo)
+            {
+                float vx, vy;
+                lock (_mousePacerLock)
+                {
+                    vx = _virtualDesktopNormX;
+                    vy = _virtualDesktopNormY;
+                }
+                PositionRemoteCursorOverlay(MapNormToSurfaceDip(vx, vy));
+            }
+            return;
+        }
+
         if (!_isCursorCaptured && _isWindowFocused && !_remoteCursorUseVideo)
         {
             PositionRemoteCursorOverlay(ptCur.Position);
@@ -512,6 +614,8 @@ public sealed partial class RemoteSessionWindow : Window
 
         if (!_isWindowFocused)
         {
+            _fullscreenBarRevealTimer?.Stop();
+            CloseMouseSensitivityPopover();
             ReleaseCursorCapture(manualPause: false);
             UpdateLocalVideoCursorVisibility();
             SetLowLevelKeyboardHook(false);
@@ -521,6 +625,10 @@ public sealed partial class RemoteSessionWindow : Window
         {
             SyncKeyboardHookAndCursorCapture();
             UpdateLocalVideoCursorVisibility();
+            if (_isFullscreen)
+            {
+                UpdateTitleBarPassthroughRegions();
+            }
             OnSessionWindowActivatedForClipboard();
         }
     }
@@ -579,6 +687,10 @@ public sealed partial class RemoteSessionWindow : Window
             UpdateVideoSwapChainSize();
             UpdateTitleBarPassthroughRegions();
             UpdateCachedVideoSurfaceBounds();
+            if (_mousePopoverOpen)
+            {
+                PositionMouseSensitivityPopover();
+            }
         });
     }
 
@@ -709,6 +821,11 @@ public sealed partial class RemoteSessionWindow : Window
             AddElementRect(UnlockWithSavedPasswordBtn);
             AddElementRect(StatsHudToolbarButton);
             AddElementRect(MouseModeToolbarButton);
+            if (_mousePopoverOpen && MouseSensitivityPopoverHost != null &&
+                MouseSensitivityPopoverHost.Visibility == Visibility.Visible)
+            {
+                AddElementRect(MouseSensitivityPopoverHost);
+            }
             AddElementRect(RemoteUsbToolbarButton);
             AddElementRect(MicToolbarButton);
             AddElementRect(FileTransferToolbarButton);
@@ -979,6 +1096,12 @@ public sealed partial class RemoteSessionWindow : Window
                     win.ProcessRawMouseInput(lParam);
                 }
 
+                if (msg == WmMouseMove && win._isFullscreen && !win._isCursorCaptured &&
+                    win._isWindowFocused && !win._remoteSessionEnded)
+                {
+                    win.EvaluateFullscreenTopEdgeHover();
+                }
+
                 if (win._isCursorCaptured && win._isWindowFocused && !win._remoteSessionEnded &&
                     !win.IsWindowMinimizedOrHidden())
                 {
@@ -1176,7 +1299,19 @@ public sealed partial class RemoteSessionWindow : Window
         else if (_hasPendingAbsMove)
         {
             _hasPendingAbsMove = false;
-            if (TrySampleCurrentCursorNorm(out float nx, out float ny) &&
+            float nx, ny;
+            bool haveCoords;
+            if (IsDesktopSensitivityScaledNow && _virtualDesktopSeeded)
+            {
+                nx = _virtualDesktopNormX;
+                ny = _virtualDesktopNormY;
+                haveCoords = true;
+            }
+            else
+            {
+                haveCoords = TrySampleCurrentCursorNorm(out nx, out ny);
+            }
+            if (haveCoords &&
                 (Math.Abs(nx - _lastSentNormX) >= 1e-5f || Math.Abs(ny - _lastSentNormY) >= 1e-5f))
             {
                 _lastSentNormX = nx;

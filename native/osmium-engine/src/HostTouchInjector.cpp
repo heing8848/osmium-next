@@ -371,6 +371,10 @@ namespace osmium
             usedIds |= 1u << pointerId;
 
             Contact c{e.id, pointerId, MapToScreen(e.x, e.y), frame.seq};
+            if (phase == proto::TouchPhase::Down)
+            {
+                HostSystemAgent::TryMitigateGhostOverlayAtPoint(c.pt);
+            }
             infos.push_back(MakeInfo(c, kFlagsDown));
             next.push_back(c);
         }

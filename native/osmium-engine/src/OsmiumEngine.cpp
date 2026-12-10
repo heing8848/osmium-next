@@ -304,6 +304,8 @@ namespace
         bool userPinnedDisplay = false;
         std::string lastActionMsg;
         uint32_t lastActionSeq = 0;
+        std::string blockedOverlayProcess;
+        uint32_t blockedOverlaySeq = 0;
         int32_t privacyScreenMode = 0;
         std::wstring privacyWallpaperPath;
         std::wstring privacyLogoPath;
@@ -530,6 +532,8 @@ namespace
         std::string vddDev = ctx->virtualDisplay.GetVirtualGdiDeviceNameUtf8();
         std::string lastAct;
         uint32_t lastActSeq = 0;
+        std::string blockedOverlayProc;
+        uint32_t blockedOverlaySeq = 0;
 
         {
             std::lock_guard<std::mutex> lock(ctx->cfgMutex);
@@ -539,6 +543,8 @@ namespace
             smartEng = ctx->smartEngaged;
             lastAct = ctx->lastActionMsg;
             lastActSeq = ctx->lastActionSeq;
+            blockedOverlayProc = ctx->blockedOverlayProcess;
+            blockedOverlaySeq = ctx->blockedOverlaySeq;
         }
 
         for (const auto& d : displays)
@@ -585,6 +591,8 @@ namespace
             << ",\"touchInput\":" << (HostTouchInjector::IsSupported() ? "true" : "false")
             << ",\"lastAction\":\"" << EscapeJson(lastAct.c_str()) << "\""
             << ",\"lastActionSeq\":" << lastActSeq
+            << ",\"blockedOverlayProcess\":\"" << EscapeJson(blockedOverlayProc.c_str()) << "\""
+            << ",\"blockedOverlaySeq\":" << blockedOverlaySeq
             << ",\"displays\":[";
 
         constexpr size_t kMaxStatusJsonBytes = 1360;
@@ -3251,6 +3259,16 @@ namespace
                                 hasLastAbsMouse ? lastAbsMouseX : -1.0f,
                                 hasLastAbsMouse ? lastAbsMouseY : -1.0f);
                         }
+                        std::string ovProc, ovReason;
+                        if (HostSystemAgent::ConsumeRecentBlockedOverlayNotice(ovProc, ovReason))
+                        {
+                            {
+                                std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                                ctx->blockedOverlayProcess = ovProc;
+                                ++ctx->blockedOverlaySeq;
+                            }
+                            NotifyHostStatusDirty(ctx);
+                        }
                     }
                     else if (type == proto::AppPacketType::InputTouch &&
                              plain.size() >= proto::kInputTouchHeaderSize)
@@ -3267,6 +3285,16 @@ namespace
                                     break;
                                 }
                             }
+                        }
+                        std::string ovProc, ovReason;
+                        if (HostSystemAgent::ConsumeRecentBlockedOverlayNotice(ovProc, ovReason))
+                        {
+                            {
+                                std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                                ctx->blockedOverlayProcess = ovProc;
+                                ++ctx->blockedOverlaySeq;
+                            }
+                            NotifyHostStatusDirty(ctx);
                         }
                     }
                 }

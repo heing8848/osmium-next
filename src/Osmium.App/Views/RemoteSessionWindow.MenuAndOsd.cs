@@ -63,12 +63,14 @@ public sealed partial class RemoteSessionWindow : Window
     {
         // Only hide inside the client video area (HTCLIENT = 1) so window resize borders remain normal.
         if ((((uint)wmSetCursorLParam.ToInt64()) & 0xFFFFU) != 1U) return false;
+        bool scaledDesktop = RemoteSessionInputPolicy.IsDesktopScalingActive(Volatile.Read(ref _mouseDesktopSensitivity));
         bool hasRemoteCursorBitmap = RemoteCursorImage?.Source != null && _remoteCursorW > 0 && _remoteCursorH > 0;
-        bool useRemoteOrHostCursor = _hasRemoteCursorStream
+        bool useRemoteOrHostCursor = scaledDesktop || (_hasRemoteCursorStream
             ? (_remoteCursorUseVideo || !_remoteCursorVisible || hasRemoteCursorBitmap)
-            : (_mouseMode != 0);
+            : (_mouseMode != 0));
         if (!useRemoteOrHostCursor || !_firstVideoFrameSeen || !_isWindowFocused || _remoteSessionEnded ||
-            _openFlyoutCount > 0 || _pointerInTopBar || IsWindowMinimizedOrHidden())
+            _openFlyoutCount > 0 || _pointerInTopBar || _pointerInMousePopover || _mousePopoverOpen ||
+            IsWindowMinimizedOrHidden())
         {
             return false;
         }
@@ -270,14 +272,17 @@ public sealed partial class RemoteSessionWindow : Window
     private void UpdateLocalVideoCursorVisibility()
     {
         if (_isClosed || RemoteCursorImage == null) return;
+        bool scaledDesktop = RemoteSessionInputPolicy.IsDesktopScalingActive(Volatile.Read(ref _mouseDesktopSensitivity));
         bool hasRemoteCursorBitmap = RemoteCursorImage.Source != null && _remoteCursorW > 0 && _remoteCursorH > 0;
-        bool useRemoteOrHostCursor = _hasRemoteCursorStream
+        bool useRemoteOrHostCursor = scaledDesktop || (_hasRemoteCursorStream
             ? (_remoteCursorUseVideo || !_remoteCursorVisible || hasRemoteCursorBitmap)
-            : (_mouseMode != 0);
+            : (_mouseMode != 0));
         bool overActiveVideo =
             _firstVideoFrameSeen &&
             _pointerInVideoSurface &&
             !_pointerInTopBar &&
+            !_pointerInMousePopover &&
+            !_mousePopoverOpen &&
             _openFlyoutCount == 0 &&
             _isWindowFocused &&
             !_remoteSessionEnded &&
@@ -338,6 +343,8 @@ public sealed partial class RemoteSessionWindow : Window
 
             _pointerInTopBar = false;
             _pointerInVideoSurface = true;
+            _fullscreenBarRevealTimer?.Stop();
+            CloseMouseSensitivityPopover();
             if (_isFullscreen && AppTitleBar.Visibility == Visibility.Visible)
             {
                 _fullscreenBarHideTimer.Stop();
@@ -1674,12 +1681,20 @@ public sealed partial class RemoteSessionWindow : Window
             AppTitleBar.VerticalAlignment = VerticalAlignment.Top;
             AppTitleBar.Padding = new Thickness(12, 0, 12, 0);
             AppTitleBar.Visibility = Visibility.Collapsed;
-            FullscreenTopHoverTrigger.Visibility = Visibility.Visible;
+            // Fullscreen top-edge reveal is evaluated directly on physical screen y <= top+1px
+            // with dwell timing so zero invisible top Border ever blocks clicks on remote tabs/buttons.
+            FullscreenTopHoverTrigger.Visibility = Visibility.Collapsed;
+            FullscreenTopHoverTrigger.IsHitTestVisible = false;
+            _fullscreenBarRevealTimer?.Stop();
+            CloseMouseSensitivityPopover();
         }
         else
         {
             FullscreenTopHoverTrigger.Visibility = Visibility.Collapsed;
+            FullscreenTopHoverTrigger.IsHitTestVisible = false;
+            _fullscreenBarRevealTimer?.Stop();
             _fullscreenBarHideTimer.Stop();
+            CloseMouseSensitivityPopover();
             _appWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
             TopBarRow.Height = new GridLength(46);
             Grid.SetRow(AppTitleBar, 0);
@@ -1723,7 +1738,7 @@ public sealed partial class RemoteSessionWindow : Window
     {
         _pointerInTopBar = false;
         UpdateLocalVideoCursorVisibility();
-        if (_isFullscreen && _openFlyoutCount == 0)
+        if (_isFullscreen && _openFlyoutCount == 0 && !_pointerInMousePopover && !_mousePopoverOpen)
         {
             _fullscreenBarHideTimer.Stop();
             _fullscreenBarHideTimer.Start();

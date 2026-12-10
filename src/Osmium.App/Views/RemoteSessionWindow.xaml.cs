@@ -398,17 +398,18 @@ public sealed partial class RemoteSessionWindow : Window
         };
 
         _fullscreenBarHideTimer = DispatcherQueue.CreateTimer();
-        _fullscreenBarHideTimer.Interval = TimeSpan.FromMilliseconds(650);
+        _fullscreenBarHideTimer.Interval = TimeSpan.FromMilliseconds(RemoteSessionInputPolicy.FullscreenTopBarAutoHideMs);
         _fullscreenBarHideTimer.Tick += (_, _) =>
         {
             _fullscreenBarHideTimer.Stop();
-            if (_isFullscreen && !_pointerInTopBar && _openFlyoutCount == 0)
+            if (_isFullscreen && !_pointerInTopBar && !_pointerInMousePopover && !_mousePopoverOpen && _openFlyoutCount == 0)
             {
                 AppTitleBar.Visibility = Visibility.Collapsed;
                 UpdateTitleBarPassthroughRegions();
             }
         };
 
+        InitializeFullscreenEdgeAndMouseSensitivity();
         InitializeOsdShadowLayer();
         InitializeChromeAndTheme();
         InitializeUiDefaults();
@@ -1048,6 +1049,13 @@ public sealed partial class RemoteSessionWindow : Window
 
             SyncKeyboardHookAndCursorCapture();
             UpdateMouseModeToolbarButtonVisual();
+
+            if (dto.BlockedOverlaySeq > _lastBlockedOverlaySeq &&
+                !string.IsNullOrWhiteSpace(dto.BlockedOverlayProcess))
+            {
+                _lastBlockedOverlaySeq = dto.BlockedOverlaySeq;
+                ShowTopToast($"被控端透明/防截屏浮窗「{dto.BlockedOverlayProcess}」遮挡了该区域点击");
+            }
 
             if (lastActionChanged)
             {

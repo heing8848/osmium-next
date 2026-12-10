@@ -475,11 +475,14 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
           return Positioned(
             right: math.max(rightPad, isLarge ? 14.0 : 8.0),
             bottom: bottomInset + (isLarge ? 10.0 : 6.0),
-            child: Opacity(
-              opacity: _shown.clamp(0.0, 1.0),
-              child: Transform.translate(
-                offset: Offset(0, (1 - _shown) * 16),
-                child: child,
+            child: IgnorePointer(
+              ignoring: widget.mode == KeyboardOverlayMode.none || _shown < 0.05,
+              child: Opacity(
+                opacity: _shown.clamp(0.0, 1.0),
+                child: Transform.translate(
+                  offset: Offset(0, (1 - _shown) * 16),
+                  child: child,
+                ),
               ),
             ),
           );
@@ -626,10 +629,13 @@ class _VirtualKeyboardOverlayState extends State<VirtualKeyboardOverlay>
           left: 0,
           right: 0,
           bottom: isIme ? bottomInset : 0.0,
-          child: RepaintBoundary(
-            child: FractionalTranslation(
-              translation: Offset(0, 1 - _shown),
-              child: child,
+          child: IgnorePointer(
+            ignoring: widget.mode == KeyboardOverlayMode.none || _shown < 0.05,
+            child: RepaintBoundary(
+              child: FractionalTranslation(
+                translation: Offset(0, 1 - _shown),
+                child: child,
+              ),
             ),
           ),
         );
