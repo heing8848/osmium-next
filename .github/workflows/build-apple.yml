@@ -1,4 +1,4 @@
-name: Build Apple (macOS & iOS/iPadOS)
+name: Build Apple (macOS & iOS-iPhone&iPad)
 
 on:
   workflow_dispatch:
@@ -172,7 +172,7 @@ jobs:
           fi
 
   build-ios:
-    name: Build iOS / iPadOS (arm64 IPA)
+    name: Build iOS-iPhone&iPad (arm64 IPA)
     needs: prepare
     runs-on: macos-15
     steps:
@@ -203,7 +203,7 @@ jobs:
           cmake --build "${BUILD_DIR}" --target osmium_mobile_engine_bundle -j "$(sysctl -n hw.ncpu)"
           lipo -info "${BUILD_DIR}/libosmium_mobile_engine_all.a"
 
-      - name: Build iOS / iPadOS Runner.app (unsigned)
+      - name: Build iOS-iPhone&iPad Runner.app (unsigned)
         working-directory: mobile
         run: |
           flutter pub get
@@ -240,19 +240,19 @@ jobs:
           mkdir -p "${STAGE_DIR}/Payload" "${OUT_DIR}"
           cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/Runner.app"
 
-          IPA_NAME="Osmium-${TAG}-iOS-iPadOS.ipa"
+          IPA_NAME="Osmium-${TAG}-iOS-iPhone-iPad.ipa"
           (cd "${STAGE_DIR}" && zip -r -9 "../${OUT_DIR}/${IPA_NAME}" Payload >/dev/null)
-          (cd "${OUT_DIR}" && shasum -a 256 "${IPA_NAME}" > "SHA256SUMS-iOS-iPadOS.txt")
+          (cd "${OUT_DIR}" && shasum -a 256 "${IPA_NAME}" > "SHA256SUMS-iOS-iPhone-iPad.txt")
           ls -lh "${OUT_DIR}"
 
-      - name: Upload iOS/iPadOS IPA artifact
+      - name: Upload iOS-iPhone&iPad IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Osmium-iOS-iPadOS-${{ needs.prepare.outputs.tag }}
+          name: Osmium-iOS-iPhone-iPad-${{ needs.prepare.outputs.tag }}
           path: apple-dist-ios/*
           if-no-files-found: error
 
-      - name: Attach iOS/iPadOS IPA to GitHub Release
+      - name: Attach iOS-iPhone&iPad IPA to GitHub Release
         if: ${{ needs.prepare.outputs.attach_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -261,7 +261,7 @@ jobs:
           set -euo pipefail
           TAG="${{ needs.prepare.outputs.attach_tag }}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "apple-dist-ios/Osmium-${TAG}-iOS-iPadOS.ipa" --clobber
+            gh release upload "${TAG}" "apple-dist-ios/Osmium-${TAG}-iOS-iPhone-iPad.ipa" --clobber
           else
             echo "::notice::Release ${TAG} does not exist yet; artifact uploaded to workflow run only."
           fi

@@ -16,7 +16,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.21-2563EB?style=for-the-badge" alt="最新版本 next-2.21" /></a>
+    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.22-2563EB?style=for-the-badge" alt="最新版本 next-2.22" /></a>
     <a href="https://github.com/heing8848/osmium-next/releases"><img src="https://img.shields.io/github/downloads/heing8848/osmium-next/total?style=for-the-badge&color=0891B2&label=Downloads" alt="下载总量" /></a>
     <img src="https://img.shields.io/badge/Protocol-1.3.0.0-0EA5E9?style=for-the-badge" alt="协议 1.3.0.0" />
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS(ARM%2BIntel)%20%7C%20iOS%2FiPad%20%7C%20Android%20%7C%20HarmonyOS%20NEXT-10B981?style=for-the-badge" alt="全平台支持 Windows、macOS、iPhone/iPad、Android 与鸿蒙" />
@@ -56,7 +56,7 @@
 | **Android 8+ / 鸿蒙 4.x** | `arm64-v8a`（**手机 / 安卓平板 / 双折·三折叠**） | `Osmium-next-*-Android.apk` | MediaCodec 硬解 + AAudio + **三形态独立优化（含折叠悬停/2+1 键鼠底座）** + Android 被控 + 跨设备通知镜像 |
 | **macOS（Apple Silicon）** | `arm64`（M1 / M2 / M3 / M4） | `Osmium-next-*-macOS-arm64.dmg` | 原生 **VideoToolbox** H.264/HEVC 零拷贝 Metal 渲染 + CoreAudio Opus + 桌面键鼠触控板（含 Cmd→Ctrl） |
 | **macOS（Intel）** | `x86_64` | `Osmium-next-*-macOS-x86_64.dmg` | 原生 **VideoToolbox** 硬解 + CoreAudio Opus + 桌面键鼠原生控制 |
-| **iPhone & iPad（iOS / iPadOS 15+）** | `arm64`（**iPhone + iPad 独立大屏形态**） | `Osmium-next-*-iOS-iPadOS.ipa` | 原生 **VideoToolbox** 硬解 + **iPad 专属侧边栏/顶部 PC 快捷键 Dock** + 妙控键盘双指滚轮/Apple Pencil/外接鼠标直通（支持 AltStore / SideStore / TrollStore / Sideloadly 自签安装） |
+| **iOS-iPhone&iPad（iOS / iPadOS 15+）** | `arm64`（**iPhone + iPad 独立大屏形态**） | `Osmium-next-*-iOS-iPhone-iPad.ipa` | 原生 **VideoToolbox** 硬解 + **iPad 人体工学双侧拇指分翼操控 + 手机/平板屏幕投影模式（仅超级屏/镜像/扩展/无线副屏）** + 妙控键盘双指滚轮/Apple Pencil/外接鼠标直通（支持 AltStore / SideStore / TrollStore / Sideloadly 自签安装） |
 | **鸿蒙 NEXT（HarmonyOS 5 / 6）** | `arm64-v8a` + `x86_64`（**手机 / 平板 / 双折 Mate X / 三折 Mate XT / `2in1` 电脑**） | `Osmium-next-*-HarmonyOS-NEXT-unsigned.hap` | 纯原生 ArkTS + C++20 NAPI + **OH_VideoDecoder** + **`@ohos.display` 多折态悬停与 2+1 侧翼底座** + **OHAudio**（使用 DevEco Studio 或个人调试证书签名即可安装；鸿蒙 4.x 安装上方 APK） |
 
 > **macOS 首次打开提示**：由于开源免费版 DMG 采用本地 Ad-hoc 签名（无付费苹果公证），首次打开若提示「已损坏或无法验证开发者」，在终端执行 `xattr -dr com.apple.quarantine /Applications/Osmium.app` 即可正常启动。
@@ -85,7 +85,7 @@
 
 ---
 
-## 七大核心特色功能（`next-2.21`）
+## 七大核心特色功能（`next-2.22`）
 
 ### 一、Tailscale 原生直连与零配置内网穿透（免公网 IP）
 - **Tailscale IPv4 + IPv6 双栈零级直连**：自动识别 **Tailscale（`100.64.0.0/10` `ts4` 与 `fd7a:115c:a1e0::/48` `ts6`）** 以及 **ZeroTier / EasyTier / WireGuard / Nebula / NetBird** 组网网卡，自动过滤 Clash/Mihomo 代理 TUN 与 `198.18.0.0/15` Fake-IP，无需路由器端口映射。
@@ -166,7 +166,7 @@
 - **原生 C++20 引擎**：`MSBuild.exe native\osmium-engine\OsmiumEngine.vcxproj /p:Configuration=Release /p:Platform=x64 /m`
 - **Windows 客户端（.NET 8 + WinUI 3）**：`dotnet build src\Osmium.App\Osmium.App.csproj -c Release -p:Platform=x64`
 - **Android 客户端（Flutter + NDK 28）**：`cd mobile && flutter analyze && flutter test -r expanded && flutter build apk --release --target-platform android-arm64`
-- **Apple 客户端（macOS ARM64/Intel & iOS/iPadOS IPA）**：通过 [`.github/workflows/build-apple.yml`](./.github/workflows/build-apple.yml) 自动编译（`VideoToolbox` 硬解 + `CoreAudio` + 共享 C++20 引擎）。
+- **Apple 客户端（macOS ARM64/Intel & iOS-iPhone&iPad IPA）**：通过 [`.github/workflows/build-apple.yml`](./.github/workflows/build-apple.yml) 自动编译（`VideoToolbox` 硬解 + `CoreAudio` + 共享 C++20 引擎）。
 - **鸿蒙 NEXT 客户端（手机 / 平板 / `2in1` 鸿蒙电脑 HAP）**：通过 [`.github/workflows/build-harmonyos.yml`](./.github/workflows/build-harmonyos.yml) 从 [`harmonyos/`](./harmonyos) 自动构建（`OH_VideoDecoder` + `OHAudio` + 共享 C++20 NAPI 引擎，双架构 `arm64-v8a` + `x86_64`）。
 - **全链路自动化验证**：
   ```powershell

@@ -319,6 +319,7 @@ namespace
         std::atomic<bool> allowPrivacyScreen{false};
         std::atomic<bool> autoShowPrivacyPending{false};
         std::atomic<bool> virtualDisplayIsPrimary{true};
+        std::atomic<int> virtualDisplayProjectionMode{0};
         std::atomic<bool> auxOnlyPauseVideo{false};
         bool auxOnlySession = false;
         std::atomic<bool> captureUsesDuplication{false};
@@ -527,6 +528,9 @@ namespace
         bool hasVdd = ctx->cachedHasVirtualDisplay;
         bool vddActive = ctx->virtualDisplay.IsActive();
         bool vddPrimary = ctx->virtualDisplay.IsPrimary();
+        int32_t vddProj = vddActive
+            ? ctx->virtualDisplayProjectionMode.load(std::memory_order_acquire)
+            : 0;
         int32_t vddDpi = ctx->virtualDisplay.GetDpiScalePercent();
         int32_t vddOrient = ctx->virtualDisplay.GetOrientation();
         std::string vddDev = ctx->virtualDisplay.GetVirtualGdiDeviceNameUtf8();
@@ -582,6 +586,7 @@ namespace
             << ",\"hasVirtualDisplayDriver\":" << (hasVdd ? "true" : "false")
             << ",\"virtualDisplayActive\":" << (vddActive ? "true" : "false")
             << ",\"virtualDisplayPrimary\":" << (vddPrimary ? "true" : "false")
+            << ",\"virtualDisplayProjectionMode\":" << vddProj
             << ",\"virtualDisplayDpiPercent\":" << vddDpi
             << ",\"virtualDisplayOrientation\":" << vddOrient
             << ",\"virtualDisplayDevice\":\"" << EscapeJson(vddDev.c_str()) << "\""
@@ -822,6 +827,7 @@ namespace
             if (ctx->virtualDisplay.ApplyConfiguration(req, errCode))
             {
                 ctx->virtualDisplayIsPrimary.store(req.makePrimary, std::memory_order_release);
+                ctx->virtualDisplayProjectionMode.store(req.makePrimary ? req.projectionMode : 3, std::memory_order_release);
                 const uint64_t tApplyMs = NowMillis();
                 const int vIdx = ResolveActiveVirtualDisplayIndex(ctx, 2500);
                 const uint64_t tDxgiMs = NowMillis();
@@ -869,6 +875,7 @@ namespace
             ctx->virtualDisplay.DeactivateAndRestore();
             VirtualDisplayManager::DetachIdleVirtualDisplays();
             ctx->virtualDisplayIsPrimary.store(true, std::memory_order_release);
+            ctx->virtualDisplayProjectionMode.store(0, std::memory_order_release);
             ctx->injector.SetConfineRelativeToTargetRect(false);
             {
                 std::lock_guard<std::mutex> lock(ctx->cfgMutex);

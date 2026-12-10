@@ -88,6 +88,97 @@ extension PreferredKeyboardTypeLabels on PreferredKeyboardType {
   };
 }
 
+/// Ergonomic placement for the iPad / Tablet / Large-Screen session controls.
+enum TabletDockPlacement {
+  /// Default for handheld tablets: left thumb PC shortcut wing + right thumb core capsule.
+  dualThumbSides,
+
+  /// All tablet controls cleanly grouped along the right thumb edge.
+  rightSide,
+
+  /// All tablet controls cleanly grouped along the left thumb edge.
+  leftSide,
+
+  /// Classic horizontal shortcut strip along the top edge (best for desktop/keyboard stands).
+  topBar,
+}
+
+extension TabletDockPlacementLabels on TabletDockPlacement {
+  String get label => switch (this) {
+    TabletDockPlacement.dualThumbSides => '双侧拇指分翼（握持推荐）',
+    TabletDockPlacement.rightSide => '仅右侧拇指栏',
+    TabletDockPlacement.leftSide => '仅左侧拇指栏',
+    TabletDockPlacement.topBar => '经典顶部栏（支架/键鼠）',
+  };
+
+  String get shortLabel => switch (this) {
+    TabletDockPlacement.dualThumbSides => '双侧分翼',
+    TabletDockPlacement.rightSide => '右侧栏',
+    TabletDockPlacement.leftSide => '左侧栏',
+    TabletDockPlacement.topBar => '顶部栏',
+  };
+
+  String get description => switch (this) {
+    TabletDockPlacement.dualThumbSides =>
+      '双手握持平板时左右拇指自然落点分翼排布：右侧常用主控胶囊、左侧可展开 PC 快捷键翼，画面顶部零遮挡',
+    TabletDockPlacement.rightSide =>
+      '将主控与 PC 快捷键收纳到右侧边缘拇指区，适合右手单手操作',
+    TabletDockPlacement.leftSide =>
+      '将主控与 PC 快捷键收纳到左侧边缘拇指区，适合左手习惯操作',
+    TabletDockPlacement.topBar =>
+      '经典顶部横向快捷条，适合平板配外接键盘放桌面使用时点击',
+  };
+}
+
+/// Virtual display topology / projection modes matching Windows Client & Host CCD.
+///
+/// Bit-packing sent via `ControlVirtualDisplayPayload.makePrimary`:
+/// - `0` (仅超级屏): makePrimary=1, projection=0 -> `1`
+/// - `1` (同步镜像): makePrimary=1, projection=1 -> `3`
+/// - `2` (扩展主屏): makePrimary=1, projection=2 -> `5`
+/// - `3` (无线副屏): makePrimary=0, projection=2 -> `4`
+class VirtualDisplayProjectionModes {
+  VirtualDisplayProjectionModes._();
+
+  static const int virtualOnly = 0;
+  static const int mirror = 1;
+  static const int extendPrimary = 2;
+  static const int extendSecondary = 3;
+
+  static const List<String> shortLabels = [
+    '仅超级屏',
+    '同步镜像',
+    '扩展主屏',
+    '无线副屏',
+  ];
+
+  static const List<String> fullLabels = [
+    '仅超级屏（独立主屏 · 推荐）',
+    '同步镜像（与电脑主屏镜像显示）',
+    '扩展显示（虚拟屏作为主屏）',
+    '无线副屏（扩展第二屏幕）',
+  ];
+
+  static String shortLabel(int mode) => shortLabels[mode.clamp(0, 3)];
+  static String fullLabel(int mode) => fullLabels[mode.clamp(0, 3)];
+
+  static String description(int mode, {String deviceNoun = '设备'}) =>
+      switch (mode.clamp(0, 3)) {
+        0 => '仅保留与本机比例一致的超级虚拟主屏，全部窗口自动集中，最省带宽且不跑出画面',
+        1 => '与电脑物理主屏保持同步镜像（复制）显示，两边画面实时一致',
+        2 => '扩展（延伸）多屏并将超级虚拟屏设为主屏，物理显示器作为副屏协同工作',
+        _ => '保留电脑物理主屏，将当前$deviceNoun作为无线扩展第二屏幕，鼠标可直接滑入操作',
+      };
+
+  static int packMakePrimaryFlags(int mode) {
+    final clamped = mode.clamp(0, 3);
+    if (clamped == extendSecondary) {
+      return 0 | (2 << 1); // 4: secondary extended display
+    }
+    return 1 | (clamped << 1); // 1: virtualOnly, 3: mirror, 5: extendPrimary
+  }
+}
+
 class ConnectionHistoryEntry {
   const ConnectionHistoryEntry({
     required this.deviceId,
@@ -182,6 +273,7 @@ class OsmiumSettings {
     this.virtualDisplayAutoOrientation = true,
     this.virtualDisplayDpiPercent = 125,
     this.virtualDisplayOrientation = 0,
+    this.virtualDisplayProjectionMode = 0,
     this.muteHostSpeakers = true,
     this.bypassLocalProxy = true,
     this.screenOrientationMode = 2,
@@ -208,6 +300,9 @@ class OsmiumSettings {
     this.foldableAutoTabletopDock = true,
     this.foldableSquareBottomDock = true,
     this.tabletShortcutBarEnabled = true,
+    this.tabletDockPlacement = TabletDockPlacement.dualThumbSides,
+    this.tabletLeftWingAlignY = 0.26,
+    this.tabletRightWingAlignY = 0.26,
     this.mapCmdToCtrlOnRemote = true,
     this.backgroundSessionPolicy = BackgroundSessionPolicy.grace15s,
     this.settingsSchemaVersion = 4,
@@ -346,6 +441,7 @@ class OsmiumSettings {
   final bool virtualDisplayAutoOrientation;
   final int virtualDisplayDpiPercent;
   final int virtualDisplayOrientation;
+  final int virtualDisplayProjectionMode;
   final bool muteHostSpeakers;
   final bool bypassLocalProxy;
   final int screenOrientationMode;
@@ -372,6 +468,9 @@ class OsmiumSettings {
   final bool foldableAutoTabletopDock;
   final bool foldableSquareBottomDock;
   final bool tabletShortcutBarEnabled;
+  final TabletDockPlacement tabletDockPlacement;
+  final double tabletLeftWingAlignY;
+  final double tabletRightWingAlignY;
   final bool mapCmdToCtrlOnRemote;
   final BackgroundSessionPolicy backgroundSessionPolicy;
   final int settingsSchemaVersion;
@@ -569,6 +668,7 @@ class OsmiumSettings {
     bool? virtualDisplayAutoOrientation,
     int? virtualDisplayDpiPercent,
     int? virtualDisplayOrientation,
+    int? virtualDisplayProjectionMode,
     bool? muteHostSpeakers,
     bool? bypassLocalProxy,
     int? screenOrientationMode,
@@ -597,6 +697,9 @@ class OsmiumSettings {
     bool? foldableAutoTabletopDock,
     bool? foldableSquareBottomDock,
     bool? tabletShortcutBarEnabled,
+    TabletDockPlacement? tabletDockPlacement,
+    double? tabletLeftWingAlignY,
+    double? tabletRightWingAlignY,
     bool? mapCmdToCtrlOnRemote,
     BackgroundSessionPolicy? backgroundSessionPolicy,
     int? settingsSchemaVersion,
@@ -679,6 +782,8 @@ class OsmiumSettings {
           virtualDisplayDpiPercent ?? this.virtualDisplayDpiPercent,
       virtualDisplayOrientation:
           virtualDisplayOrientation ?? this.virtualDisplayOrientation,
+      virtualDisplayProjectionMode:
+          virtualDisplayProjectionMode ?? this.virtualDisplayProjectionMode,
       muteHostSpeakers: muteHostSpeakers ?? this.muteHostSpeakers,
       bypassLocalProxy: bypassLocalProxy ?? this.bypassLocalProxy,
       screenOrientationMode:
@@ -719,6 +824,10 @@ class OsmiumSettings {
           foldableSquareBottomDock ?? this.foldableSquareBottomDock,
       tabletShortcutBarEnabled:
           tabletShortcutBarEnabled ?? this.tabletShortcutBarEnabled,
+      tabletDockPlacement: tabletDockPlacement ?? this.tabletDockPlacement,
+      tabletLeftWingAlignY: tabletLeftWingAlignY ?? this.tabletLeftWingAlignY,
+      tabletRightWingAlignY:
+          tabletRightWingAlignY ?? this.tabletRightWingAlignY,
       mapCmdToCtrlOnRemote: mapCmdToCtrlOnRemote ?? this.mapCmdToCtrlOnRemote,
       backgroundSessionPolicy:
           backgroundSessionPolicy ?? this.backgroundSessionPolicy,
@@ -785,6 +894,7 @@ class OsmiumSettings {
     'virtualDisplayAutoOrientation': virtualDisplayAutoOrientation,
     'virtualDisplayDpiPercent': virtualDisplayDpiPercent,
     'virtualDisplayOrientation': virtualDisplayOrientation,
+    'virtualDisplayProjectionMode': virtualDisplayProjectionMode,
     'muteHostSpeakers': muteHostSpeakers,
     'bypassLocalProxy': bypassLocalProxy,
     'screenOrientationMode': screenOrientationMode,
@@ -813,6 +923,9 @@ class OsmiumSettings {
     'foldableAutoTabletopDock': foldableAutoTabletopDock,
     'foldableSquareBottomDock': foldableSquareBottomDock,
     'tabletShortcutBarEnabled': tabletShortcutBarEnabled,
+    'tabletDockPlacement': tabletDockPlacement.index,
+    'tabletLeftWingAlignY': tabletLeftWingAlignY,
+    'tabletRightWingAlignY': tabletRightWingAlignY,
     'mapCmdToCtrlOnRemote': mapCmdToCtrlOnRemote,
     'backgroundSessionPolicy': backgroundSessionPolicy.index,
     'settingsSchemaVersion': settingsSchemaVersion,
@@ -983,6 +1096,9 @@ class OsmiumSettings {
       virtualDisplayOrientation:
           ((json['virtualDisplayOrientation'] as num?)?.toInt() ?? 0)
               .clamp(0, 3),
+      virtualDisplayProjectionMode:
+          ((json['virtualDisplayProjectionMode'] as num?)?.toInt() ?? 0)
+              .clamp(0, 3),
       muteHostSpeakers: json['muteHostSpeakers'] != false,
       bypassLocalProxy: json['bypassLocalProxy'] != false,
       screenOrientationMode:
@@ -1039,6 +1155,17 @@ class OsmiumSettings {
       foldableAutoTabletopDock: json['foldableAutoTabletopDock'] != false,
       foldableSquareBottomDock: json['foldableSquareBottomDock'] != false,
       tabletShortcutBarEnabled: json['tabletShortcutBarEnabled'] != false,
+      tabletDockPlacement: enumAt(
+        TabletDockPlacement.values,
+        json['tabletDockPlacement'],
+        TabletDockPlacement.dualThumbSides,
+      ),
+      tabletLeftWingAlignY:
+          ((json['tabletLeftWingAlignY'] as num?)?.toDouble() ?? 0.26)
+              .clamp(-0.85, 0.85),
+      tabletRightWingAlignY:
+          ((json['tabletRightWingAlignY'] as num?)?.toDouble() ?? 0.26)
+              .clamp(-0.85, 0.85),
       mapCmdToCtrlOnRemote: json['mapCmdToCtrlOnRemote'] != false,
       backgroundSessionPolicy: enumAt(
         BackgroundSessionPolicy.values,

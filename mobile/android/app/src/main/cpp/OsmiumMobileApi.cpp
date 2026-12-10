@@ -1810,9 +1810,14 @@ extern "C"
         if (!session) return;
         auto* ctx = static_cast<MobileSessionContext*>(session);
         osmium::proto::ControlVirtualDisplayPayload pkt{};
+        // Preserve packed topology bits matching Windows client & Host OsmiumEngine:
+        // bit 0 = makePrimary (1=primary, 0=secondary extended display)
+        // bits 1..2 = projectionMode (0=VirtualOnly, 1=Clone/Mirror, 2=Extend)
+        // => 1: VirtualOnly, 3: Mirror, 5: ExtendPrimary, 4: ExtendedSecondScreen
+        const uint8_t packedFlags = static_cast<uint8_t>(makePrimary & 0x07);
         pkt.enabled = enabled ? 1 : 0;
-        pkt.makePrimary = makePrimary ? 1 : 0;
-        pkt.isolateInput = enabled ? 1 : 0;
+        pkt.makePrimary = packedFlags;
+        pkt.isolateInput = (enabled && ((packedFlags & 0x01) != 0)) ? 1 : 0;
         pkt.orientation = static_cast<uint8_t>(std::clamp<int32_t>(orientation, 0, 3));
         pkt.width = width > 0 ? width : 1920;
         pkt.height = height > 0 ? height : 1080;

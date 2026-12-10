@@ -779,12 +779,32 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
           ),
         _ToggleRow(
           label:
-              '${DeviceLayoutResolver.of(context, override: s.formFactorOverride).deviceNoun}顶部 PC 快捷按键栏',
+              '${DeviceLayoutResolver.of(context, override: s.formFactorOverride).deviceNoun}人体工学操控翼 / 快捷栏',
           value: s.tabletShortcutBarEnabled,
           onChanged: (v) => widget.onSettingsChanged(
             s.copyWith(tabletShortcutBarEnabled: v),
           ),
         ),
+        if (s.tabletShortcutBarEnabled)
+          _LabeledRow(
+            label: '布局',
+            child: _Segmented(
+              labels: [
+                for (final p in TabletDockPlacement.values) p.shortLabel,
+              ],
+              selected: s.tabletDockPlacement.index.clamp(
+                0,
+                TabletDockPlacement.values.length - 1,
+              ),
+              onSelect: (i) {
+                widget.onSettingsChanged(
+                  s.copyWith(
+                    tabletDockPlacement: TabletDockPlacement.values[i],
+                  ),
+                );
+              },
+            ),
+          ),
       ],
     );
   }
@@ -812,6 +832,13 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
     final activeOrient = virtualOn
         ? hostStatus.virtualDisplayOrientation
         : s.virtualDisplayOrientation;
+    final activeProj = virtualOn
+        ? hostStatus.virtualDisplayProjectionMode.clamp(0, 3)
+        : s.virtualDisplayProjectionMode.clamp(0, 3);
+    final deviceNoun = DeviceLayoutResolver.of(
+      context,
+      override: s.formFactorOverride,
+    ).deviceNoun;
 
     void applyVideo(OsmiumSettings next) {
       widget.onSettingsChanged(next);
@@ -822,12 +849,50 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
       children: [
         if (!ctrl.viewOnly) ...[
           _ToggleRow(
-            label: '超级虚拟主屏',
+            label: '超级虚拟屏',
             value: virtualOn,
             onChanged: (v) {
               widget.onSettingsChanged(s.copyWith(enableVirtualDisplay: v));
-              ctrl.configureVirtualDisplay(enabled: v);
+              ctrl.configureVirtualDisplay(
+                enabled: v,
+                projectionMode: s.virtualDisplayProjectionMode,
+              );
             },
+          ),
+          _LabeledRow(
+            label: '投影模式',
+            child: _Segmented(
+              key: const ValueKey<String>('vddProjectionModeSegmented'),
+              labels: VirtualDisplayProjectionModes.shortLabels,
+              selected: activeProj,
+              onSelect: (mode) {
+                final next = s.copyWith(
+                  enableVirtualDisplay: true,
+                  virtualDisplayProjectionMode: mode,
+                );
+                widget.onSettingsChanged(next);
+                ctrl.applySettings(next);
+                ctrl.configureVirtualDisplay(
+                  enabled: true,
+                  projectionMode: mode,
+                );
+              },
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 4, right: 4, bottom: 8),
+            child: Text(
+              VirtualDisplayProjectionModes.description(
+                activeProj,
+                deviceNoun: deviceNoun,
+              ),
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: 11.5,
+                height: 1.35,
+                color: Colors.white.withValues(alpha: 0.54),
+              ),
+            ),
           ),
           _ToggleRow(
             label: '匹配本机比例 (${matched.$1}×${matched.$2})',

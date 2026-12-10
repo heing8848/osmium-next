@@ -783,7 +783,14 @@ class _SessionViewState extends State<SessionView>
         controlsVisible &&
         !splitDockVisible &&
         !_editingGameOverlay;
-    final topDockClearance = tabletDockVisible
+    final effectiveTabletPlacement =
+        TabletSessionDock.resolveEffectivePlacement(layout, settings);
+    final tabletSideThumbActive =
+        tabletDockVisible &&
+        effectiveTabletPlacement != TabletDockPlacement.topBar;
+    final topDockClearance =
+        tabletDockVisible &&
+            effectiveTabletPlacement == TabletDockPlacement.topBar
         ? (_tabletDockOccupiedHeight > 0
             ? _tabletDockOccupiedHeight + 8
             : layout.ui.tabletDockHeight + 16)
@@ -968,7 +975,7 @@ class _SessionViewState extends State<SessionView>
               ),
             ),
 
-          // Dedicated iPad / Tablet / Tri-Fold Expanded Top Shortcut Dock
+          // Ergonomic iPad / Tablet Side Thumb Wings (or Top Bar on macOS / desktop stand)
           if (tabletDockVisible)
             TabletSessionDock(
               controller: widget.controller,
@@ -977,6 +984,7 @@ class _SessionViewState extends State<SessionView>
               layout: layout,
               keyboardMode: widget.keyboardMode,
               splitDockExpanded: splitDockVisible,
+              activeTransferCount: _activeTransferCount,
               onToggleControlMode: widget.onToggleControlMode,
               onToggleKeyboard: _togglePreferredKeyboard,
               onSwitchPreferredKeyboard: () => _setPreferredKeyboardType(
@@ -1002,6 +1010,19 @@ class _SessionViewState extends State<SessionView>
                 widget.controller.sendSystemAction(next ? 6 : 7);
               },
               onOpenControlPanel: widget.onOpenPanel,
+              onSelectProjectionMode: (mode) {
+                final next = settings.copyWith(
+                  enableVirtualDisplay: true,
+                  virtualDisplayProjectionMode: mode,
+                );
+                widget.onSettingsChanged(next);
+                widget.controller.applySettings(next);
+                widget.controller.configureVirtualDisplay(
+                  enabled: true,
+                  projectionMode: mode,
+                );
+              },
+              onSettingsChanged: widget.onSettingsChanged,
               onOccupiedHeightChanged: (h) {
                 if (mounted && (h - _tabletDockOccupiedHeight).abs() > 0.5) {
                   setState(() => _tabletDockOccupiedHeight = h);
@@ -1093,8 +1114,8 @@ class _SessionViewState extends State<SessionView>
             ),
           ),
 
-          // Draggable scenario-aware floating bubble / pill (default)
-          if (!useEdgeRail)
+          // Draggable scenario-aware floating bubble / pill (phones, foldables, or classic top-bar tablets)
+          if (!useEdgeRail && !tabletSideThumbActive)
             FloatingSessionBubble(
               visible: controlsVisible && !_editingGameOverlay,
               controller: widget.controller,

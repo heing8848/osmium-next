@@ -288,6 +288,11 @@ void main() {
         ),
       );
       await tester.pump();
+      // iPad defaults to ergonomic dual-thumb side wings; unfold left-thumb card to inspect badge & kb label
+      await tester.tap(
+        find.byKey(const ValueKey<String>('tabletLeftShortcutToggleBtn')),
+      );
+      await tester.pump(const Duration(milliseconds: 120));
       expect(find.text('默认:iPad'), findsOneWidget);
       expect(find.text('iPad · --'), findsOneWidget);
       expect(find.text('默认:手机'), findsNothing);

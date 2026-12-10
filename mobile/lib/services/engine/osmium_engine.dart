@@ -676,13 +676,26 @@ class OsmiumEngine {
     required int fps,
     required int dpiPercent,
     required int orientation,
-    bool makePrimary = true,
+    int projectionMode = 0,
+    bool? makePrimary,
   }) {
     if (session == null || session == nullptr) return;
+    final int packedFlags;
+    if (!enabled) {
+      packedFlags = 0;
+    } else if (makePrimary == false) {
+      packedFlags = VirtualDisplayProjectionModes.packMakePrimaryFlags(
+        VirtualDisplayProjectionModes.extendSecondary,
+      );
+    } else {
+      packedFlags = VirtualDisplayProjectionModes.packMakePrimaryFlags(
+        projectionMode,
+      );
+    }
     _bindings?.configureVirtualDisplay?.call(
       session,
       enabled ? 1 : 0,
-      (enabled && makePrimary) ? 1 : 0,
+      packedFlags,
       width,
       height,
       fps,

@@ -268,12 +268,22 @@ void main() {
         // Wait for ConnectTransitionOverlay 160ms fade-out to complete.
         await tester.pump(const Duration(milliseconds: 300));
 
-        // Switch default keyboard from Tablet -> PC directly from Tablet Dock
+        // Open left-thumb ergonomic shortcut card -> switch default keyboard from Tablet -> PC
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tabletLeftShortcutToggleBtn')),
+        );
+        await tester.pump(const Duration(milliseconds: 120));
         expect(find.text('默认:平板'), findsOneWidget);
         await tester.tap(find.byKey(const ValueKey<String>('tabletDockKbPrefBtn')));
         await tester.pump(const Duration(milliseconds: 60));
         expect(settings.preferredKeyboardType, PreferredKeyboardType.pcVirtual);
         expect(find.text('默认:电脑'), findsOneWidget);
+
+        // Close shortcut card so right-thumb keyboard button is directly tappable
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tabletShortcutCardCloseBtn')),
+        );
+        await tester.pump(const Duration(milliseconds: 60));
 
         // Tap keyboard button -> opens Virtual PC Keyboard (pcFull)
         await tester.tap(find.byKey(const ValueKey<String>('tabletDockKeyboardBtn')));
@@ -460,21 +470,28 @@ void main() {
             size: viewport,
           ),
         );
-        await tester.pump(const Duration(milliseconds: 120));
+        await tester.pump(const Duration(milliseconds: 300));
 
-        // Verify Tablet Dock & Esc button are tablet-sized
+        // Verify Tablet Ergonomic Right Thumb Dock sits in handheld side thumb zone (NOT top!)
         final dockRect = tester.getRect(
           find.byKey(const ValueKey<String>('tabletSessionDockBar')),
         );
+        expect(dockRect.top, greaterThan(viewport.height * 0.25));
+        expect(dockRect.right, greaterThan(viewport.width - 40));
+
+        // Open left thumb shortcut card -> Esc key is tablet-sized (>= 38dp)
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tabletLeftShortcutToggleBtn')),
+        );
+        await tester.pump(const Duration(milliseconds: 120));
         final escRect = tester.getRect(
           find.byKey(const ValueKey<String>('tabletShortcut_Esc')),
         );
-        expect(dockRect.height, greaterThanOrEqualTo(50));
         expect(escRect.height, greaterThanOrEqualTo(38));
 
-        // Verify Auth Prompt Pill sits cleanly BELOW the Tablet Dock (no overlap!)
+        // Verify Auth Prompt Pill sits cleanly at top with ZERO overlap against side thumb wings!
         final authRect = tester.getRect(find.byKey(SessionView.authPromptPillKey));
-        expect(authRect.top, greaterThanOrEqualTo(dockRect.bottom));
+        expect(authRect.overlaps(dockRect), isFalse);
 
         // Verify Precision Mouse overlay buttons are tablet-sized (>= 60dp)
         final leftMouseSize = tester.getSize(

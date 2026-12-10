@@ -62,6 +62,7 @@ class HostSessionStatusDto {
     this.allowRemoteDriverMgmt = false,
     this.virtualDisplayActive = false,
     this.virtualDisplayPrimary = false,
+    this.virtualDisplayProjectionMode = 0,
     this.virtualDisplayDpiPercent = 100,
     this.virtualDisplayOrientation = 0,
     this.virtualDisplayDevice = '',
@@ -105,6 +106,7 @@ class HostSessionStatusDto {
   final bool allowRemoteDriverMgmt;
   final bool virtualDisplayActive;
   final bool virtualDisplayPrimary;
+  final int virtualDisplayProjectionMode;
   final int virtualDisplayDpiPercent;
   final int virtualDisplayOrientation;
   final String virtualDisplayDevice;
@@ -152,6 +154,14 @@ class HostSessionStatusDto {
       allowRemoteDriverMgmt: json['allowRemoteDriverMgmt'] == true,
       virtualDisplayActive: json['virtualDisplayActive'] == true,
       virtualDisplayPrimary: json['virtualDisplayPrimary'] == true,
+      virtualDisplayProjectionMode: json['virtualDisplayProjectionMode'] != null
+          ? ((json['virtualDisplayProjectionMode'] as num?)?.toInt() ?? 0)
+              .clamp(0, 3)
+          : (json['virtualDisplayActive'] == true &&
+                  json.containsKey('virtualDisplayPrimary') &&
+                  json['virtualDisplayPrimary'] == false
+              ? 3
+              : 0),
       virtualDisplayDpiPercent:
           (json['virtualDisplayDpiPercent'] as num?)?.toInt() ?? 100,
       virtualDisplayOrientation:

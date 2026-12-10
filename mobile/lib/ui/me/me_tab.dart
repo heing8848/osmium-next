@@ -1699,13 +1699,37 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               ],
               const OsmiumCardDivider(),
               MiuixSwitchPreference(
-                title: '${layout.deviceNoun}顶部 PC 快捷按键栏',
-                summary: '大屏远控顶部提供可收起的 Esc/Tab/Ctrl/Alt/Win/F1-F12 与常用开关栏',
+                title: '${layout.deviceNoun}人体工学操控翼 / 快捷栏',
+                summary: '默认双侧拇指分翼排布（握持零够顶），支持一键切右侧、左侧或经典顶部栏',
                 startAction: const OsmiumPrefIcon(Icons.tablet_mac_rounded),
                 value: s.tabletShortcutBarEnabled,
                 onChanged: (v) =>
                     _update(s.copyWith(tabletShortcutBarEnabled: v)),
               ),
+              if (s.tabletShortcutBarEnabled) ...[
+                const OsmiumCardDivider(),
+                MiuixOverlayDropdownPreference(
+                  title: '${layout.deviceNoun}操控栏位置布局',
+                  summary: s.tabletDockPlacement.description,
+                  startAction: const OsmiumPrefIcon(
+                    Icons.pan_tool_alt_rounded,
+                  ),
+                  items: [
+                    for (final p in TabletDockPlacement.values) p.label,
+                  ],
+                  selectedIndex: s.tabletDockPlacement.index.clamp(
+                    0,
+                    TabletDockPlacement.values.length - 1,
+                  ),
+                  onSelectedIndexChange: (i) {
+                    _update(
+                      s.copyWith(
+                        tabletDockPlacement: TabletDockPlacement.values[i],
+                      ),
+                    );
+                  },
+                ),
+              ],
               if (PlatformInfo.isApple) ...[
                 const OsmiumCardDivider(),
                 MiuixSwitchPreference(
@@ -2171,12 +2195,28 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               ),
               const OsmiumCardDivider(),
               MiuixSwitchPreference(
-                title: '连接时自动开启超级虚拟主屏',
+                title: '连接时自动开启超级虚拟屏',
                 startAction: const OsmiumPrefIcon(
                   Icons.screenshot_monitor_rounded,
                 ),
                 value: s.enableVirtualDisplay,
                 onChanged: (v) => _update(s.copyWith(enableVirtualDisplay: v)),
+              ),
+              const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: '虚拟屏默认投影模式',
+                summary: VirtualDisplayProjectionModes.description(
+                  s.virtualDisplayProjectionMode,
+                  deviceNoun: layout.deviceNoun,
+                ),
+                startAction: const OsmiumPrefIcon(
+                  Icons.connected_tv_rounded,
+                ),
+                items: VirtualDisplayProjectionModes.fullLabels,
+                selectedIndex: s.virtualDisplayProjectionMode.clamp(0, 3),
+                onSelectedIndexChange: (i) {
+                  _update(s.copyWith(virtualDisplayProjectionMode: i));
+                },
               ),
               const OsmiumCardDivider(),
               MiuixSwitchPreference(

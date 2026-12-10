@@ -531,13 +531,21 @@ void main() {
 
         expect(find.byKey(const ValueKey('tabletSessionDockBar')), findsOneWidget);
 
-        // Tap Esc shortcut on Tablet Dock
+        // Unfold left-thumb PC shortcut card -> Tap Esc shortcut -> close card
+        await tester.tap(
+          find.byKey(const ValueKey('tabletLeftShortcutToggleBtn')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('tabletShortcut_Esc')));
         await tester.pump();
         expect(
           ctrl.events.any((e) => e['kind'] == 'tapKey' && e['vk'] == WinKeys.esc.vk),
           isTrue,
         );
+        await tester.tap(
+          find.byKey(const ValueKey('tabletShortcutCardCloseBtn')),
+        );
+        await tester.pumpAndSettle();
 
         // Verify iPadOS / macOS mouse button protocol IDs:
         // Secondary (Right) => 3, Middle => 2 (fixes former swap bug!)

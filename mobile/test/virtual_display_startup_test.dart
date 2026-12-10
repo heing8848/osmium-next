@@ -37,7 +37,8 @@ class _FakeEngine extends OsmiumEngine {
     required int fps,
     required int dpiPercent,
     required int orientation,
-    bool makePrimary = true,
+    int projectionMode = 0,
+    bool? makePrimary,
   }) {
     vddCalls.add({
       'enabled': enabled,
@@ -46,7 +47,8 @@ class _FakeEngine extends OsmiumEngine {
       'fps': fps,
       'dpiPercent': dpiPercent,
       'orientation': orientation,
-      'makePrimary': makePrimary,
+      'projectionMode': projectionMode,
+      'makePrimary': makePrimary ?? (projectionMode != 3),
     });
   }
 

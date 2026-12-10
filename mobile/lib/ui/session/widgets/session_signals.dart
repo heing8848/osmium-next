@@ -147,6 +147,8 @@ class SessionSignals {
       nextHost.displays.length,
       nextHost.hasVirtualDisplayDriver,
       nextHost.virtualDisplayActive,
+      nextHost.virtualDisplayPrimary,
+      nextHost.virtualDisplayProjectionMode,
       nextHost.virtualDisplayDpiPercent,
       nextHost.virtualDisplayOrientation,
       nextHost.smartFullscreenEngaged,
@@ -171,6 +173,8 @@ class SessionSignals {
     int,
     bool,
     bool,
+    bool,
+    int,
     int,
     int,
     bool,
@@ -252,6 +256,8 @@ class SessionSignals {
           a.smartFullscreenEngaged == b.smartFullscreenEngaged &&
           a.hasVirtualDisplayDriver == b.hasVirtualDisplayDriver &&
           a.virtualDisplayActive == b.virtualDisplayActive &&
+          a.virtualDisplayPrimary == b.virtualDisplayPrimary &&
+          a.virtualDisplayProjectionMode == b.virtualDisplayProjectionMode &&
           a.virtualDisplayDpiPercent == b.virtualDisplayDpiPercent &&
           a.virtualDisplayOrientation == b.virtualDisplayOrientation &&
           a.blockedOverlayProcess == b.blockedOverlayProcess &&

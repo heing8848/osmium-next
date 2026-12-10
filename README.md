@@ -17,7 +17,7 @@
   </p>
 
   <p>
-    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.21-2563EB?style=for-the-badge" alt="Latest Version next-2.21" /></a>
+    <a href="https://github.com/heing8848/osmium-next/releases/latest"><img src="https://img.shields.io/badge/Version-next--2.22-2563EB?style=for-the-badge" alt="Latest Version next-2.22" /></a>
     <a href="https://github.com/heing8848/osmium-next/releases"><img src="https://img.shields.io/github/downloads/heing8848/osmium-next/total?style=for-the-badge&color=0891B2&label=Downloads" alt="GitHub Downloads" /></a>
     <img src="https://img.shields.io/badge/Protocol-1.3.0.0-0EA5E9?style=for-the-badge" alt="Protocol 1.3.0.0" />
     <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20(ARM%2BIntel)%20%7C%20iOS%2FiPad%20%7C%20Android%20%7C%20HarmonyOS%20NEXT-10B981?style=for-the-badge" alt="Windows, macOS ARM64 & Intel, iOS/iPadOS, Android, HarmonyOS NEXT" />
@@ -57,7 +57,7 @@
 | **Android 8+ / HarmonyOS 4.x** | `arm64-v8a` (**Phone / Tablet / Dual & Tri-Fold**) | `Osmium-next-*-Android.apk` | MediaCodec + AAudio + **Dedicated 3-Form-Factor UX (incl. Foldable Tabletop & 2+1 Dock)** + Android Host + Notification Mirror |
 | **macOS (Apple Silicon)** | `arm64` (M1 / M2 / M3 / M4) | `Osmium-next-*-macOS-arm64.dmg` | Hardware **VideoToolbox** H.264/HEVC Metal Zero-Copy + CoreAudio Opus + Native Mouse/Trackpad/Keyboard (`Cmd→Ctrl`) |
 | **macOS (Intel)** | `x86_64` | `Osmium-next-*-macOS-x86_64.dmg` | Hardware **VideoToolbox** + CoreAudio Opus + Native Desktop Input |
-| **iPhone & iPad (iOS / iPadOS 15+)** | `arm64` (**iPhone + Dedicated iPadOS Layout**) | `Osmium-next-*-iOS-iPadOS.ipa` | Hardware **VideoToolbox** Metal Zero-Copy + **iPad Side Rail, Top PC Shortcut Dock, Magic Keyboard Trackpad Scroll, Apple Pencil & Native L/M/R Mouse** (AltStore / SideStore / TrollStore / Sideloadly) |
+| **iOS-iPhone&iPad (iOS / iPadOS 15+)** | `arm64` (**iPhone + Dedicated iPadOS Layout**) | `Osmium-next-*-iOS-iPhone-iPad.ipa` | Hardware **VideoToolbox** Metal Zero-Copy + **Ergonomic Handheld iPad Side Thumb Wings, Screen Projection Modes (Mirror / Extend / Wireless Second Display), Magic Keyboard Trackpad Scroll, Apple Pencil & Native L/M/R Mouse** (AltStore / SideStore / TrollStore / Sideloadly) |
 | **HarmonyOS NEXT (鸿蒙 5 / 6)** | `arm64-v8a` + `x86_64` (**Phone / Tablet / Mate X Dual-Fold / Mate XT Tri-Fold / `2in1` PC**) | `Osmium-next-*-HarmonyOS-NEXT-unsigned.hap` | Native ArkTS + C++20 NAPI + **OH_VideoDecoder** + **`@ohos.display` Multi-Fold Tabletop & 2+1 Side-Wing Dock** + **OHAudio** |
 
 > **macOS first-launch tip**: Because GitHub DMG builds are ad-hoc signed without a paid Apple notarization fee, if macOS Gatekeeper warns on first open, run `xattr -dr com.apple.quarantine /Applications/Osmium.app` or right-click → **Open**.
@@ -88,7 +88,7 @@ Unlike remote desktop apps that merely stretch a phone UI onto large screens, **
 
 ---
 
-## Key Highlights (`next-2.21`)
+## Key Highlights (`next-2.22`)
 
 ### 1. Native Tailscale & Mesh Direct Connect (Zero Port Forwarding)
 - **Tier-0 Tailscale Dual-Stack Engine**: Auto-discovers **Tailscale IPv4 (`100.64.0.0/10` `ts4`) & IPv6 (`fd7a:115c:a1e0::/48` `ts6`)**, plus **ZeroTier, EasyTier, WireGuard, Nebula, and NetBird** — automatically bypassing Clash/Mihomo/proxy TUNs and `198.18.0.0/15` Fake-IP traps.
@@ -175,7 +175,7 @@ Unlike remote desktop apps that merely stretch a phone UI onto large screens, **
   ```powershell
   cd mobile && flutter analyze && flutter test -r expanded && flutter build apk --release --target-platform android-arm64
   ```
-- **Apple Client (macOS ARM64/Intel & iOS/iPadOS IPA)**: Built automatically via [`.github/workflows/build-apple.yml`](./.github/workflows/build-apple.yml) using `mobile/apple/native` (VideoToolbox + CoreAudio + shared C++20 engine).
+- **Apple Client (macOS ARM64/Intel & iOS-iPhone&iPad IPA)**: Built automatically via [`.github/workflows/build-apple.yml`](./.github/workflows/build-apple.yml) using `mobile/apple/native` (VideoToolbox + CoreAudio + shared C++20 engine).
 - **HarmonyOS NEXT Client (Phone / Tablet / 2in1 PC HAP)**: Built automatically via [`.github/workflows/build-harmonyos.yml`](./.github/workflows/build-harmonyos.yml) from [`harmonyos/`](./harmonyos) (`OH_VideoDecoder` + `OHAudio` + shared C++20 NAPI engine).
 - **Full 3-Layer Verification Suite (Native + Managed + Cross-Platform Invariants + Self-Host E2E)**:
   ```powershell

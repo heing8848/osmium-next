@@ -2371,9 +2371,15 @@ class RemoteSessionController extends ChangeNotifier {
                     (next.nativeWidth - desired.width).abs() > 4 ||
                     (next.nativeHeight - desired.height).abs() > 4 ||
                     next.virtualDisplayDpiPercent != desired.dpi ||
-                    next.virtualDisplayOrientation != desired.orientation;
+                    next.virtualDisplayOrientation != desired.orientation ||
+                    next.virtualDisplayProjectionMode !=
+                        _settings.virtualDisplayProjectionMode;
                 if (needsMatch) {
-                  configureVirtualDisplay(enabled: true, silentToast: true);
+                  configureVirtualDisplay(
+                    enabled: true,
+                    projectionMode: _settings.virtualDisplayProjectionMode,
+                    silentToast: true,
+                  );
                 }
               }
               final actionChanged =
@@ -2404,7 +2410,12 @@ class RemoteSessionController extends ChangeNotifier {
                     break;
                   case 'VIRTUAL_DISPLAY_ACTIVE':
                   case 'VIRTUAL_DISPLAY_ENABLED':
-                    _emitToast('已开启独立超级虚拟主屏');
+                    _emitToast(
+                      '已开启超级虚拟屏 · ${VirtualDisplayProjectionModes.shortLabel(next.virtualDisplayProjectionMode)}',
+                    );
+                    break;
+                  case 'EXTENDED_SECOND_DISPLAY_ACTIVE':
+                    _emitToast('已开启无线副屏（扩展第二屏幕）· 电脑鼠标可直接滑入本机');
                     break;
                   case 'VIRTUAL_DISPLAY_RESTORED':
                   case 'VIRTUAL_DISPLAY_DISABLED':
@@ -3234,7 +3245,8 @@ class RemoteSessionController extends ChangeNotifier {
         (request.enabled
             ? next.virtualDisplayActive &&
                   (action == 'VIRTUAL_DISPLAY_ACTIVE' ||
-                      action == 'VIRTUAL_DISPLAY_ENABLED')
+                      action == 'VIRTUAL_DISPLAY_ENABLED' ||
+                      action == 'EXTENDED_SECOND_DISPLAY_ACTIVE')
             : !next.virtualDisplayActive &&
                   (action == 'VIRTUAL_DISPLAY_RESTORED' ||
                       action == 'VIRTUAL_DISPLAY_DISABLED'));
@@ -3314,6 +3326,7 @@ class RemoteSessionController extends ChangeNotifier {
     int? height,
     int? dpiPercent,
     int? orientation,
+    int? projectionMode,
     bool silentToast = false,
   }) {
     if (_request?.fileTransferOnly == true ||
@@ -3331,6 +3344,8 @@ class RemoteSessionController extends ChangeNotifier {
     final effH = desired.height;
     final effDpi = desired.dpi;
     final effOrient = desired.orientation;
+    final effProj =
+        (projectionMode ?? _settings.virtualDisplayProjectionMode).clamp(0, 3);
     if (enabled) {
       _virtualDisplayMatchedHost = true;
     }
@@ -3342,6 +3357,7 @@ class RemoteSessionController extends ChangeNotifier {
       fps: _settings.desiredFps,
       dpiPercent: effDpi,
       orientation: effOrient,
+      projectionMode: effProj,
     );
     // Cancel older pending virtual display request timers when superseding with a newer request.
     for (final pending in _pendingVirtualDisplayRequests.values) {
@@ -3354,7 +3370,7 @@ class RemoteSessionController extends ChangeNotifier {
       if (_pendingVirtualDisplayRequests.remove(requestId) == null) return;
       if (_disposed || _sessionHandle == null) return;
       _emitToast(
-        enabled ? '超级虚拟主屏配置超时（12 秒内未收到被控端结果），请重试' : '关闭虚拟主屏超时（12 秒内未收到被控端结果），请重试',
+        enabled ? '超级虚拟屏配置超时（12 秒内未收到被控端结果），请重试' : '关闭虚拟屏超时（12 秒内未收到被控端结果），请重试',
       );
     });
     _pendingVirtualDisplayRequests[requestId] = (
@@ -3365,8 +3381,11 @@ class RemoteSessionController extends ChangeNotifier {
       timer: timer,
     );
     if (!silentToast) {
+      final modeName = VirtualDisplayProjectionModes.shortLabel(effProj);
       _emitToast(
-        enabled ? '正在配置超级虚拟主屏 ($effW×$effH @ $effDpi%)…' : '正在关闭虚拟主屏并恢复多屏…',
+        enabled
+            ? '正在切换$modeName ($effW×$effH @ $effDpi%)…'
+            : '正在关闭虚拟屏并恢复电脑原始多屏布局…',
       );
     }
   }

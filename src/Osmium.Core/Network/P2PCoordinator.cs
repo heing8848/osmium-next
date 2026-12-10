@@ -245,6 +245,13 @@ public sealed class HostSessionStatusDto
         set;
     }
 
+    [JsonPropertyName("virtualDisplayProjectionMode")]
+    public int VirtualDisplayProjectionMode
+    {
+        get;
+        set;
+    }
+
     [JsonPropertyName("virtualDisplayDpiPercent")]
     public int VirtualDisplayDpiPercent
     {
