@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -897,76 +898,95 @@ class _NotificationCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: EdgeInsets.symmetric(
-                  horizontal: large ? 9 : 7,
-                  vertical: large ? 3.5 : 2,
-                ),
-                decoration: BoxDecoration(
-                  color: dirColor.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(7),
-                ),
-                child: Text(
-                  item.isOutgoing
-                      ? '发出 · ${item.targetSummary}'
-                      : '来自 ${item.sourceDeviceName}',
-                  style: TextStyle(
-                    fontFamily: OsmiumTheme.fontFamily,
-                    fontSize: large ? 12.5 : 11,
-                    fontWeight: FontWeight.w600,
-                    color: dirColor,
-                  ),
-                ),
+              _NotificationAppLogo(
+                appName: item.appName,
+                iconDataUri: item.appIconDataUri,
+                size: large ? 42 : 36,
               ),
-              const SizedBox(width: 8),
-              if (item.appName.isNotEmpty)
-                Flexible(
-                  child: Text(
-                    item.appName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: OsmiumTheme.fontFamily,
-                      fontSize: large ? 13 : 11.5,
-                      color: colors.onSurface.withValues(alpha: 0.56),
+              SizedBox(width: large ? 12 : 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: large ? 9 : 7,
+                            vertical: large ? 3.5 : 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: dirColor.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                          child: Text(
+                            item.isOutgoing
+                                ? '发出 · ${item.targetSummary}'
+                                : '来自 ${item.sourceDeviceName}',
+                            style: TextStyle(
+                              fontFamily: OsmiumTheme.fontFamily,
+                              fontSize: large ? 12.5 : 11,
+                              fontWeight: FontWeight.w600,
+                              color: dirColor,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (item.appName.isNotEmpty)
+                          Flexible(
+                            child: Text(
+                              item.appName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: OsmiumTheme.fontFamily,
+                                fontSize: large ? 13 : 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: colors.onSurface.withValues(alpha: 0.68),
+                              ),
+                            ),
+                          ),
+                        const Spacer(),
+                        Text(
+                          timeText,
+                          style: TextStyle(
+                            fontFamily: OsmiumTheme.fontFamily,
+                            fontSize: large ? 12.5 : 11,
+                            color: colors.onSurface.withValues(alpha: 0.45),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                ),
-              const Spacer(),
-              Text(
-                timeText,
-                style: TextStyle(
-                  fontFamily: OsmiumTheme.fontFamily,
-                  fontSize: large ? 12.5 : 11,
-                  color: colors.onSurface.withValues(alpha: 0.45),
+                    SizedBox(height: large ? 7 : 5),
+                    if (item.title.isNotEmpty)
+                      Text(
+                        item.title,
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: large ? 16 : 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                    if (item.body.isNotEmpty && item.body != item.title) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        item.body,
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: large ? 14.5 : 13.5,
+                          height: 1.45,
+                          color: colors.onSurface.withValues(alpha: 0.78),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ],
           ),
-          SizedBox(height: large ? 10 : 7),
-          if (item.title.isNotEmpty)
-            Text(
-              item.title,
-              style: TextStyle(
-                fontFamily: OsmiumTheme.fontFamily,
-                fontSize: large ? 16 : 14.5,
-                fontWeight: FontWeight.w600,
-                color: colors.onSurface,
-              ),
-            ),
-          if (item.body.isNotEmpty && item.body != item.title) ...[
-            const SizedBox(height: 4),
-            Text(
-              item.body,
-              style: TextStyle(
-                fontFamily: OsmiumTheme.fontFamily,
-                fontSize: large ? 14.5 : 13.5,
-                height: 1.45,
-                color: colors.onSurface.withValues(alpha: 0.78),
-              ),
-            ),
-          ],
           SizedBox(height: large ? 12 : 9),
           Row(
             children: [
@@ -1054,6 +1074,136 @@ class _NotificationCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _NotificationAppLogo extends StatelessWidget {
+  const _NotificationAppLogo({
+    required this.appName,
+    required this.iconDataUri,
+    this.size = 36,
+  });
+
+  final String appName;
+  final String iconDataUri;
+  final double size;
+
+  static final Map<String, Uint8List?> _decodedCache = {};
+
+  static Uint8List? _decodeIcon(String uri) {
+    final trimmed = uri.trim();
+    if (trimmed.isEmpty) return null;
+    if (_decodedCache.containsKey(trimmed)) return _decodedCache[trimmed];
+    try {
+      final comma = trimmed.indexOf(',');
+      final b64 = comma >= 0 ? trimmed.substring(comma + 1) : trimmed;
+      final bytes = base64Decode(b64);
+      if (_decodedCache.length > 96) _decodedCache.clear();
+      _decodedCache[trimmed] = bytes.isNotEmpty ? bytes : null;
+      return _decodedCache[trimmed];
+    } catch (_) {
+      _decodedCache[trimmed] = null;
+      return null;
+    }
+  }
+
+  static (Color bg, String label, IconData? icon) _brandStyle(String name) {
+    final lower = name.trim().toLowerCase();
+    if (lower.contains('codex') || lower.contains('openai')) {
+      return (const Color(0xFF10A37F), 'CX', null);
+    }
+    if (lower.contains('antigravity')) {
+      return (const Color(0xFF4285F4), 'AG', Icons.auto_awesome_rounded);
+    }
+    if (lower.contains('claude') || lower.contains('anthropic')) {
+      return (const Color(0xFFD97757), 'CL', null);
+    }
+    if (lower.contains('hermes')) {
+      return (const Color(0xFF7C3AED), 'HM', null);
+    }
+    if (lower.contains('微信') || lower.contains('wechat')) {
+      return (const Color(0xFF07C160), '微', null);
+    }
+    if (lower.contains('qq')) {
+      return (const Color(0xFF12B7F5), 'QQ', null);
+    }
+    if (lower.contains('telegram')) {
+      return (const Color(0xFF26A5E4), 'TG', null);
+    }
+    if (lower.contains('discord')) {
+      return (const Color(0xFF5865F2), 'DC', null);
+    }
+    if (lower.contains('飞书') || lower.contains('lark') || lower.contains('feishu')) {
+      return (const Color(0xFF3370FF), '飞', null);
+    }
+    if (lower.contains('钉钉') || lower.contains('dingtalk')) {
+      return (const Color(0xFF0089FF), '钉', null);
+    }
+    if (lower.contains('信息') || lower.contains('消息') || lower.contains('sms')) {
+      return (const Color(0xFF0EA5E9), '信', Icons.chat_bubble_rounded);
+    }
+    final clean = name.trim();
+    final glyph = clean.isNotEmpty ? clean.substring(0, 1).toUpperCase() : 'N';
+    final palette = [
+      const Color(0xFF3B82F6),
+      const Color(0xFF8B5CF6),
+      const Color(0xFF10B981),
+      const Color(0xFFF59E0B),
+      const Color(0xFFEC4899),
+      const Color(0xFF06B6D4),
+    ];
+    final color = palette[clean.hashCode.abs() % palette.length];
+    return (color, glyph, null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _decodeIcon(iconDataUri);
+    final radius = BorderRadius.circular(size * 0.28);
+    if (bytes != null) {
+      return ClipRRect(
+        borderRadius: radius,
+        child: Container(
+          width: size,
+          height: size,
+          color: Colors.white.withValues(alpha: 0.08),
+          child: Image.memory(
+            bytes,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => _fallback(radius),
+          ),
+        ),
+      );
+    }
+    return _fallback(radius);
+  }
+
+  Widget _fallback(BorderRadius radius) {
+    final (bg, glyph, icon) = _brandStyle(appName);
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: bg.withValues(alpha: 0.20),
+        borderRadius: radius,
+        border: Border.all(color: bg.withValues(alpha: 0.42), width: 0.9),
+      ),
+      alignment: Alignment.center,
+      child: icon != null
+          ? Icon(icon, size: size * 0.50, color: bg)
+          : Text(
+              glyph,
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: glyph.length > 1 ? size * 0.34 : size * 0.44,
+                fontWeight: FontWeight.w700,
+                color: bg,
+              ),
+            ),
     );
   }
 }

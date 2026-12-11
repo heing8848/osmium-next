@@ -537,6 +537,7 @@ exit 0
     {
         var harnesses = DetectInstalledHarnesses();
         var sessions = new List<AgentSessionSummary>();
+        try { sessions.AddRange(ReadAntigravitySessions()); } catch (Exception ex) { _log.Warn($"[AgentHarness] Antigravity scan: {ex.Message}"); }
         try { sessions.AddRange(ReadClaudeSessions()); } catch (Exception ex) { _log.Warn($"[AgentHarness] Claude scan: {ex.Message}"); }
         try { sessions.AddRange(ReadCodexSessions()); } catch (Exception ex) { _log.Warn($"[AgentHarness] Codex scan: {ex.Message}"); }
         try { sessions.AddRange(ReadOpenCodeSessions()); } catch (Exception ex) { _log.Warn($"[AgentHarness] OpenCode scan: {ex.Message}"); }
@@ -649,6 +650,9 @@ exit 0
 
         switch (harness)
         {
+            case "antigravity":
+                ReadAntigravityDetail(sessionId, events, ref title, ref cwd, ref model, ref status, ref currentActivity);
+                break;
             case "claude":
                 ReadClaudeDetail(sessionId, events, ref title, ref cwd, ref model, ref status, ref currentActivity);
                 break;
@@ -730,6 +734,221 @@ exit 0
             pendingApprovals = pending,
             events = trimmed
         };
+    }
+
+    // -------------------------------------------------------------------------
+    // Antigravity (~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl)
+    // -------------------------------------------------------------------------
+
+    private List<AgentSessionSummary> ReadAntigravitySessions()
+    {
+        var result = new List<AgentSessionSummary>();
+        string brainRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".gemini", "antigravity", "brain");
+        if (!Directory.Exists(brainRoot)) return result;
+
+        var candidates = new List<(string ConvId, FileInfo Transcript)>();
+        foreach (string dir in Directory.EnumerateDirectories(brainRoot))
+        {
+            string convId = Path.GetFileName(dir);
+            if (string.IsNullOrWhiteSpace(convId) || convId.StartsWith("temp", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string tp = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
+            if (File.Exists(tp))
+            {
+                candidates.Add((convId, new FileInfo(tp)));
+            }
+        }
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        foreach (var (convId, fi) in candidates.OrderByDescending(c => c.Transcript.LastWriteTimeUtc).Take(12))
+        {
+            string title = string.Empty;
+            string model = "Antigravity";
+            string status = "idle";
+            string activity = string.Empty;
+            int msgCount = 0;
+            bool lastStepRunning = false;
+            string lastKind = string.Empty;
+
+            // Read head lines for first user request title
+            foreach (string hline in ReadHeadLines(fi.FullName, 8))
+            {
+                if (string.IsNullOrWhiteSpace(hline) || hline[0] != '{') continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(hline);
+                    var r = doc.RootElement;
+                    if (GetStr(r, "source") == "USER_EXPLICIT" && GetStr(r, "type") == "USER_INPUT")
+                    {
+                        string c = GetStr(r, "content");
+                        if (!string.IsNullOrWhiteSpace(c))
+                        {
+                            title = c;
+                            break;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            long mtimeMs = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds();
+            foreach (string line in ReadTailLines(fi.FullName, 96 * 1024))
+            {
+                if (string.IsNullOrWhiteSpace(line) || line[0] != '{') continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var r = doc.RootElement;
+                    string src = GetStr(r, "source");
+                    string type = GetStr(r, "type");
+                    string st = GetStr(r, "status");
+                    string m = GetStr(r, "model");
+                    if (!string.IsNullOrWhiteSpace(m)) model = m;
+
+                    if (src == "USER_EXPLICIT" && type == "USER_INPUT")
+                    {
+                        msgCount++;
+                        string ut = GetStr(r, "content");
+                        if (string.IsNullOrWhiteSpace(title) && !string.IsNullOrWhiteSpace(ut)) title = ut;
+                        lastStepRunning = false;
+                    }
+                    else if (src == "MODEL")
+                    {
+                        msgCount++;
+                        lastStepRunning = string.Equals(st, "RUNNING", StringComparison.OrdinalIgnoreCase);
+                        string thinking = GetStr(r, "thinking");
+                        string content = GetStr(r, "content");
+                        string firstTool = string.Empty;
+                        if (r.TryGetProperty("tool_calls", out var tcs) && tcs.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var tc in tcs.EnumerateArray())
+                            {
+                                string tn = GetStr(tc, "name");
+                                if (!string.IsNullOrWhiteSpace(tn)) firstTool = tn;
+                            }
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(firstTool))
+                        {
+                            lastKind = "tool_call";
+                            activity = $"调用工具: {firstTool}";
+                        }
+                        else if (!string.IsNullOrWhiteSpace(content))
+                        {
+                            lastKind = "running";
+                            activity = Truncate(content, 100);
+                        }
+                        else if (!string.IsNullOrWhiteSpace(thinking))
+                        {
+                            lastKind = "reasoning";
+                            activity = "思考: " + Truncate(thinking, 90);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if ((lastStepRunning && nowMs - mtimeMs < 180_000) || nowMs - mtimeMs < 20_000)
+            {
+                status = string.IsNullOrEmpty(lastKind) ? "running" : lastKind;
+            }
+
+            result.Add(new AgentSessionSummary
+            {
+                Harness = "antigravity",
+                SessionId = convId,
+                Title = Truncate(FirstNonEmpty(title, convId), 64),
+                Cwd = string.Empty,
+                Model = model,
+                Status = status,
+                CurrentActivity = Truncate(activity, 110),
+                UpdatedAtMs = mtimeMs,
+                MessageCount = msgCount
+            });
+        }
+        return result;
+    }
+
+    private void ReadAntigravityDetail(
+        string sessionId, List<AgentTimelineEvent> events,
+        ref string title, ref string cwd, ref string model, ref string status, ref string activity)
+    {
+        string tp = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".gemini", "antigravity", "brain", sessionId, ".system_generated", "logs", "transcript.jsonl");
+        if (!File.Exists(tp)) return;
+
+        var fi = new FileInfo(tp);
+        long mtimeMs = new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds();
+        model = "Antigravity";
+        bool lastRunning = false;
+
+        foreach (string line in ReadTailLines(tp, 192 * 1024))
+        {
+            if (string.IsNullOrWhiteSpace(line) || line[0] != '{') continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line);
+                var r = doc.RootElement;
+                string src = GetStr(r, "source");
+                string type = GetStr(r, "type");
+                string st = GetStr(r, "status");
+                long ts = ParseTimestampMs(GetStr(r, "created_at"), mtimeMs);
+                string m = GetStr(r, "model");
+                if (!string.IsNullOrWhiteSpace(m)) model = m;
+
+                if (src == "USER_EXPLICIT" && type == "USER_INPUT")
+                {
+                    string ut = GetStr(r, "content");
+                    if (!string.IsNullOrWhiteSpace(ut))
+                    {
+                        if (title == sessionId) title = ut;
+                        events.Add(new AgentTimelineEvent("user", "你", ut, string.Empty, ts));
+                    }
+                    lastRunning = false;
+                }
+                else if (src == "MODEL")
+                {
+                    lastRunning = string.Equals(st, "RUNNING", StringComparison.OrdinalIgnoreCase);
+                    string thinking = GetStr(r, "thinking");
+                    if (!string.IsNullOrWhiteSpace(thinking))
+                    {
+                        events.Add(new AgentTimelineEvent("reasoning", "Antigravity 思考", thinking, string.Empty, ts));
+                        activity = "思考: " + Truncate(thinking, 90);
+                    }
+                    if (r.TryGetProperty("tool_calls", out var tcs) && tcs.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var tc in tcs.EnumerateArray())
+                        {
+                            string tn = FirstNonEmpty(GetStr(tc, "name"), "Tool");
+                            string args = tc.TryGetProperty("args", out var aEl) ? aEl.GetRawText() : string.Empty;
+                            events.Add(new AgentTimelineEvent("tool_call", $"调用 {tn}", args, tn, ts));
+                            activity = $"调用工具: {tn}";
+                        }
+                    }
+                    string content = GetStr(r, "content");
+                    if (!string.IsNullOrWhiteSpace(content))
+                    {
+                        events.Add(new AgentTimelineEvent("assistant", "Antigravity", content, string.Empty, ts));
+                        activity = Truncate(content, 100);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if ((lastRunning && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - mtimeMs < 180_000) ||
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - mtimeMs < 20_000)
+        {
+            status = events.LastOrDefault()?.Role switch
+            {
+                "tool_call" => "tool_call",
+                "reasoning" => "reasoning",
+                _ => "running"
+            };
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1684,12 +1903,18 @@ exit 0
         string escaped = EscapeArg(prompt);
         switch (harness)
         {
+            case "antigravity":
+            {
+                string? bin = ResolveAntigravityCli();
+                if (bin == null) return (string.Empty, string.Empty, "Antigravity");
+                string cliArgs = string.IsNullOrWhiteSpace(sessionId) || sessionId.StartsWith("run_")
+                    ? $"chat {escaped}"
+                    : $"chat --conversation {EscapeArg(sessionId)} {escaped}";
+                return WrapShellIfScript(bin, cliArgs, "Antigravity");
+            }
             case "claude":
             {
-                string? bin = FindCliBinary("claude",
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "claude.exe"),
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "claude.cmd"),
-                    @"C:\nvm4w\nodejs\claude.cmd");
+                string? bin = ResolveClaudeCli();
                 if (bin == null) return (string.Empty, string.Empty, "Claude Code");
                 string cliArgs = string.IsNullOrWhiteSpace(sessionId) || sessionId.StartsWith("run_")
                     ? $"-p {escaped} --output-format stream-json --verbose"
@@ -1698,10 +1923,7 @@ exit 0
             }
             case "codex":
             {
-                string? bin = FindCliBinary("codex",
-                    @"C:\nvm4w\nodejs\codex.cmd",
-                    @"C:\nvm4w\nodejs\codex.ps1",
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "codex.cmd"));
+                string? bin = ResolveCodexCli();
                 if (bin == null) return (string.Empty, string.Empty, "Codex");
                 string cliArgs = string.IsNullOrWhiteSpace(sessionId) || sessionId.StartsWith("run_")
                     ? $"exec {escaped}"
@@ -1710,11 +1932,7 @@ exit 0
             }
             case "opencode":
             {
-                string? bin = FindCliBinary("opencode",
-                    @"C:\nvm4w\nodejs\node_modules\opencode-ai\bin\opencode.exe",
-                    @"C:\nvm4w\nodejs\opencode.cmd",
-                    @"C:\nvm4w\nodejs\opencode.ps1",
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "opencode.cmd"));
+                string? bin = ResolveOpenCodeCli();
                 if (bin == null) return (string.Empty, string.Empty, "OpenCode");
                 string cliArgs = string.IsNullOrWhiteSpace(sessionId) || sessionId.StartsWith("run_")
                     ? $"run {escaped}"
@@ -1723,8 +1941,7 @@ exit 0
             }
             case "hermes":
             {
-                string? bin = FindCliBinary("hermes",
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "hermes", "bin", "hermes.exe"));
+                string? bin = ResolveHermesCli();
                 if (bin == null) return (string.Empty, string.Empty, "Hermes");
                 string cliArgs = string.IsNullOrWhiteSpace(sessionId) || sessionId.StartsWith("run_")
                     ? $"-z {escaped} --in {EscapeArg(cwd)}"
@@ -1750,42 +1967,181 @@ exit 0
         return (bin, args, displayName);
     }
 
+    private static string? ResolveNewestMatchingFile(string rootDir, string fileName)
+    {
+        try
+        {
+            if (!Directory.Exists(rootDir)) return null;
+            return Directory.EnumerateFiles(rootDir, fileName, SearchOption.AllDirectories)
+                .Select(p => new FileInfo(p))
+                .OrderByDescending(f => f.LastWriteTimeUtc)
+                .FirstOrDefault()?.FullName;
+        }
+        catch { return null; }
+    }
+
+    private static string? FindRunningProcessExe(params string[] processNames)
+    {
+        try
+        {
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    string pn = p.ProcessName;
+                    foreach (string target in processNames)
+                    {
+                        if (string.Equals(pn, target, StringComparison.OrdinalIgnoreCase))
+                        {
+                            string? path = p.MainModule?.FileName;
+                            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) return path;
+                        }
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static bool IsAnyProcessRunning(params string[] processNames)
+    {
+        try
+        {
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    foreach (string target in processNames)
+                    {
+                        if (string.Equals(p.ProcessName, target, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static string? ResolveCodexCli()
+    {
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        return FindRunningProcessExe("codex")
+            ?? ResolveNewestMatchingFile(Path.Combine(local, "OpenAI", "Codex", "bin"), "codex.exe")
+            ?? ResolveNewestMatchingFile(Path.Combine(home, ".local", "share", "codex-runtime", "packages"), "codex.exe")
+            ?? FindCliBinary("codex",
+                Path.Combine(home, ".local", "bin", "codex.exe"),
+                Path.Combine(appData, "npm", "codex.cmd"),
+                @"C:\nvm4w\nodejs\codex.cmd",
+                @"C:\nvm4w\nodejs\codex.ps1");
+    }
+
+    private static string? ResolveClaudeCli()
+    {
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        return FindRunningProcessExe("claude")
+            ?? FindCliBinary("claude",
+                Path.Combine(home, ".local", "bin", "claude.exe"),
+                Path.Combine(local, "Programs", "claude", "claude.exe"),
+                Path.Combine(appData, "npm", "claude.cmd"),
+                @"C:\nvm4w\nodejs\claude.cmd");
+    }
+
+    private static string? ResolveAntigravityCli()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return FindCliBinary("agy",
+            Path.Combine(local, "Programs", "antigravity", "bin", "agy.cmd"),
+            Path.Combine(local, "Programs", "antigravity", "bin", "agy.exe"),
+            Path.Combine(local, "Programs", "antigravity", "resources", "app", "bin", "agy.cmd"));
+    }
+
+    private static string? ResolveOpenCodeCli()
+    {
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        return FindCliBinary("opencode",
+            @"C:\nvm4w\nodejs\node_modules\opencode-ai\bin\opencode.exe",
+            @"C:\nvm4w\nodejs\opencode.cmd",
+            @"C:\nvm4w\nodejs\opencode.ps1",
+            Path.Combine(appData, "npm", "opencode.cmd"));
+    }
+
+    private static string? ResolveHermesCli()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return FindCliBinary("hermes",
+            Path.Combine(local, "hermes", "bin", "hermes.exe"));
+    }
+
     private List<object> DetectInstalledHarnesses()
     {
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+        bool agRunning = IsAnyProcessRunning("Antigravity");
+        bool codexRunning = IsAnyProcessRunning("codex", "codex-plus-plus", "codex-runtime-launcher");
+        bool claudeRunning = IsAnyProcessRunning("claude", "Claude");
+        bool hermesRunning = IsAnyProcessRunning("Hermes", "hermes");
+        bool opencodeRunning = IsAnyProcessRunning("opencode");
+
+        string? agCli = ResolveAntigravityCli();
+        string? claudeCli = ResolveClaudeCli();
+        string? codexCli = ResolveCodexCli();
+        string? opencodeCli = ResolveOpenCodeCli();
+        string? hermesCli = ResolveHermesCli();
+
         return
         [
             new
             {
-                id = "claude",
-                name = "Claude Code",
-                installed = Directory.Exists(Path.Combine(home, ".claude")),
-                canSend = FindCliBinary("claude",
-                    Path.Combine(home, ".local", "bin", "claude.exe"),
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "claude.cmd"),
-                    @"C:\nvm4w\nodejs\claude.cmd") != null
+                id = "antigravity",
+                name = "Antigravity",
+                installed = agRunning || Directory.Exists(Path.Combine(home, ".gemini", "antigravity", "brain")),
+                running = agRunning,
+                canSend = agCli != null
             },
             new
             {
                 id = "codex",
                 name = "Codex",
-                installed = Directory.Exists(Path.Combine(home, ".codex")),
-                canSend = FindCliBinary("codex", @"C:\nvm4w\nodejs\codex.cmd", @"C:\nvm4w\nodejs\codex.ps1") != null
+                installed = codexRunning || Directory.Exists(Path.Combine(home, ".codex")) || codexCli != null,
+                running = codexRunning,
+                canSend = codexCli != null
             },
             new
             {
-                id = "opencode",
-                name = "OpenCode",
-                installed = File.Exists(Path.Combine(home, ".local", "share", "opencode", "opencode.db")),
-                canSend = FindCliBinary("opencode", @"C:\nvm4w\nodejs\node_modules\opencode-ai\bin\opencode.exe", @"C:\nvm4w\nodejs\opencode.cmd", @"C:\nvm4w\nodejs\opencode.ps1") != null
+                id = "claude",
+                name = "Claude Code",
+                installed = claudeRunning || Directory.Exists(Path.Combine(home, ".claude")) || claudeCli != null,
+                running = claudeRunning,
+                canSend = claudeCli != null
             },
             new
             {
                 id = "hermes",
                 name = "Hermes",
-                installed = File.Exists(Path.Combine(local, "hermes", "state.db")),
-                canSend = FindCliBinary("hermes", Path.Combine(local, "hermes", "bin", "hermes.exe")) != null
+                installed = hermesRunning || File.Exists(Path.Combine(local, "hermes", "state.db")),
+                running = hermesRunning,
+                canSend = hermesCli != null
+            },
+            new
+            {
+                id = "opencode",
+                name = "OpenCode",
+                installed = opencodeRunning || File.Exists(Path.Combine(home, ".local", "share", "opencode", "opencode.db")),
+                running = opencodeRunning,
+                canSend = opencodeCli != null
             }
         ];
     }
@@ -2036,6 +2392,8 @@ exit 0
             bool baseline = !_completionBaselineReady;
             PollCodexSessionCompletions(baseline);
             PollClaudeSessionCompletions(baseline);
+            PollHermesSessionCompletions(baseline);
+            PollAntigravitySessionCompletions(baseline);
             _completionBaselineReady = true;
         }
         catch
@@ -2244,6 +2602,161 @@ exit 0
         }
     }
 
+    private void PollHermesSessionCompletions(bool baseline)
+    {
+        string dbPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "hermes", "state.db");
+        if (!File.Exists(dbPath)) return;
+
+        using var db = WinSqliteReader.TryOpenReadOnly(dbPath);
+        if (db == null) return;
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var rows = db.Query(
+            "SELECT s.id, COALESCE(s.title, ''), COALESCE(s.last_activity_at, s.started_at), " +
+            "(SELECT m.id FROM messages m WHERE m.session_id = s.id AND m.role = 'assistant' AND LENGTH(TRIM(COALESCE(m.content, ''))) > 0 ORDER BY m.id DESC LIMIT 1), " +
+            "(SELECT m.content FROM messages m WHERE m.session_id = s.id AND m.role = 'assistant' AND LENGTH(TRIM(COALESCE(m.content, ''))) > 0 ORDER BY m.id DESC LIMIT 1), " +
+            "(SELECT m.timestamp FROM messages m WHERE m.session_id = s.id AND m.role = 'assistant' AND LENGTH(TRIM(COALESCE(m.content, ''))) > 0 ORDER BY m.id DESC LIMIT 1) " +
+            "FROM sessions s WHERE COALESCE(s.archived, 0) = 0 ORDER BY COALESCE(s.last_activity_at, s.started_at) DESC LIMIT 8");
+
+        foreach (var row in rows)
+        {
+            string sid = row[0] ?? string.Empty;
+            string msgId = row[3] ?? string.Empty;
+            string content = row[4] ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(sid) || string.IsNullOrWhiteSpace(msgId) || string.IsNullOrWhiteSpace(content))
+                continue;
+
+            string key = "hermes:" + sid;
+            if (baseline)
+            {
+                _knownCompletedTurns[key] = msgId;
+                continue;
+            }
+
+            if (!_knownCompletedTurns.TryGetValue(key, out string? prev) || !string.Equals(prev, msgId, StringComparison.Ordinal))
+            {
+                _knownCompletedTurns[key] = msgId;
+                double tSec = double.TryParse(row[5], System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var tv) ? tv : 0;
+                long msgMs = tSec > 1e12 ? (long)tSec : (long)(tSec * 1000.0);
+                if (msgMs > 0 && nowMs - msgMs > 120_000) continue;
+
+                string title = string.IsNullOrWhiteSpace(row[1]) ? "Hermes 回复完成" : Truncate(row[1], 68);
+                ApprovalRequested?.Invoke(new AgentApprovalAlertEventArgs
+                {
+                    RequestId = "hrm_" + Guid.NewGuid().ToString("N")[..10],
+                    Harness = "Hermes",
+                    SessionId = sid,
+                    Kind = "info",
+                    ToolName = string.Empty,
+                    Title = title,
+                    Detail = Truncate(content, 220),
+                    Options = []
+                });
+            }
+        }
+    }
+
+    private void PollAntigravitySessionCompletions(bool baseline)
+    {
+        string brainRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".gemini", "antigravity", "brain");
+        if (!Directory.Exists(brainRoot)) return;
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var recent = new List<(string ConvId, FileInfo Fi)>();
+        foreach (string dir in Directory.EnumerateDirectories(brainRoot))
+        {
+            string convId = Path.GetFileName(dir);
+            if (string.IsNullOrWhiteSpace(convId) || convId.StartsWith("temp", StringComparison.OrdinalIgnoreCase)) continue;
+            string tp = Path.Combine(dir, ".system_generated", "logs", "transcript.jsonl");
+            if (!File.Exists(tp)) continue;
+            var fi = new FileInfo(tp);
+            if (nowMs - new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds() < 15 * 60 * 1000L)
+            {
+                recent.Add((convId, fi));
+            }
+        }
+
+        foreach (var (convId, fi) in recent.OrderByDescending(x => x.Fi.LastWriteTimeUtc).Take(6))
+        {
+            string key = "antigravity:" + convId;
+            string lastFinalId = string.Empty;
+            string lastFinalText = string.Empty;
+            string title = string.Empty;
+            bool endedWithFinalReply = false;
+
+            foreach (string line in ReadTailLines(fi.FullName, 64 * 1024))
+            {
+                if (string.IsNullOrWhiteSpace(line) || line[0] != '{') continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var r = doc.RootElement;
+                    string src = GetStr(r, "source");
+                    string type = GetStr(r, "type");
+                    string st = GetStr(r, "status");
+                    if (src == "USER_EXPLICIT" && type == "USER_INPUT")
+                    {
+                        endedWithFinalReply = false;
+                        if (string.IsNullOrWhiteSpace(title)) title = GetStr(r, "content");
+                    }
+                    else if (src == "MODEL" && type == "PLANNER_RESPONSE")
+                    {
+                        bool hasTools = r.TryGetProperty("tool_calls", out var tcs) &&
+                                        tcs.ValueKind == JsonValueKind.Array &&
+                                        tcs.GetArrayLength() > 0;
+                        string content = GetStr(r, "content");
+                        if (string.Equals(st, "DONE", StringComparison.OrdinalIgnoreCase) &&
+                            !hasTools && !string.IsNullOrWhiteSpace(content))
+                        {
+                            endedWithFinalReply = true;
+                            lastFinalText = content;
+                            lastFinalId = FirstNonEmpty(
+                                r.TryGetProperty("step_index", out var si) ? si.GetRawText() : string.Empty,
+                                GetStr(r, "created_at"),
+                                content.Length.ToString());
+                        }
+                        else
+                        {
+                            endedWithFinalReply = false;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (!endedWithFinalReply || string.IsNullOrEmpty(lastFinalId)) continue;
+            if (baseline)
+            {
+                _knownCompletedTurns[key] = lastFinalId;
+                continue;
+            }
+
+            if (!_knownCompletedTurns.TryGetValue(key, out string? prev) || !string.Equals(prev, lastFinalId, StringComparison.Ordinal))
+            {
+                _knownCompletedTurns[key] = lastFinalId;
+                if (nowMs - new DateTimeOffset(fi.LastWriteTimeUtc).ToUnixTimeMilliseconds() > 90_000) continue;
+
+                string alertTitle = string.IsNullOrWhiteSpace(title) ? "Antigravity 任务已完成" : Truncate(title, 68);
+                ApprovalRequested?.Invoke(new AgentApprovalAlertEventArgs
+                {
+                    RequestId = "agy_" + Guid.NewGuid().ToString("N")[..10],
+                    Harness = "Antigravity",
+                    SessionId = convId,
+                    Kind = "info",
+                    ToolName = string.Empty,
+                    Title = alertTitle,
+                    Detail = Truncate(lastFinalText, 220),
+                    Options = []
+                });
+            }
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -2336,14 +2849,14 @@ exit 0
         {
             try
             {
-                string uri = "file:" + filePath.Replace('\\', '/') + "?mode=ro";
+                string uri = new Uri(filePath).AbsoluteUri + "?mode=ro";
                 int rc = sqlite3_open_v2(uri, out IntPtr db, SqliteOpenReadOnly | SqliteOpenUri, IntPtr.Zero);
                 if (rc != SqliteOk || db == IntPtr.Zero)
                 {
                     if (db != IntPtr.Zero) sqlite3_close_v2(db);
                     return null;
                 }
-                sqlite3_busy_timeout(db, 300);
+                sqlite3_busy_timeout(db, 1000);
                 return new WinSqliteReader(db);
             }
             catch

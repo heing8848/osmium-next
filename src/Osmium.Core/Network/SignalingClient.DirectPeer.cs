@@ -154,7 +154,33 @@ public sealed partial class SignalingClient
     public int ActiveDirectPeerPort { get; private set; }
     public Func<DirectSameAccountIdentity?>? DirectSameAccountProvider { get; set; }
     public Func<DirectIncomingNotification, DirectNotifyAckResult>? DirectNotificationHandler { get; set; }
+    public Func<string, Task<string>>? DirectAgentRpcHandler { get; set; }
+    public Func<long, string>? DirectNotifySyncHandler { get; set; }
     public event Action<DirectDiscoveredPeer>? DirectSameAccountPeerDiscovered;
+
+    private List<object> BuildKnownDirectPeerGossipList(string excludeDeviceId)
+    {
+        var list = new List<object>();
+        lock (_directCacheLock)
+        {
+            foreach (var kv in _directEndpointCache)
+            {
+                if (string.IsNullOrWhiteSpace(kv.Key) ||
+                    string.Equals(kv.Key, excludeDeviceId, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(kv.Key, DeviceIdentity.NormalizeDeviceId(_deviceId), StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                var ips = kv.Value.Endpoints.Where(IsDirectCacheableAddress).Take(4).ToArray();
+                if (ips.Length > 0)
+                {
+                    list.Add(new { deviceId = kv.Key, ips });
+                }
+                if (list.Count >= 16) break;
+            }
+        }
+        return list;
+    }
 
     public IReadOnlyList<string> GetAllCachedDirectPeerIps()
     {
@@ -623,6 +649,7 @@ public sealed partial class SignalingClient
                             }
                         }
 
+                        var knownPeers = sameAccountVerified ? BuildKnownDirectPeerGossipList(probeSenderId) : [];
                         string ack = JsonSerializer.Serialize(new
                         {
                             type = "direct_probe_ack",
@@ -634,12 +661,128 @@ public sealed partial class SignalingClient
                             version = AppVersionInfo.Current,
                             tcpPort = ActiveDirectPeerPort > 0 ? ActiveDirectPeerPort : DirectPeerListenPort,
                             sameAccountVerified,
-                            replyProof
+                            replyProof,
+                            knownPeers
                         });
                         await writer.WriteLineAsync(ack);
                         await writer.FlushAsync();
                         if (!match) break;
                         continue;
+                    }
+
+                    if (type == "direct_agent_rpc")
+                    {
+                        string reqId = root.TryGetProperty("requestId", out var rEl) && rEl.ValueKind == JsonValueKind.String
+                            ? rEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        string senderId = DeviceIdentity.NormalizeDeviceId(
+                            root.TryGetProperty("senderDeviceId", out var sEl) ? sEl.GetString() : null);
+                        string claimedUid = root.TryGetProperty("userId", out var uEl) && uEl.ValueKind == JsonValueKind.String
+                            ? uEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        string proofNonce = root.TryGetProperty("proofNonce", out var pnEl) && pnEl.ValueKind == JsonValueKind.String
+                            ? pnEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        string accProof = root.TryGetProperty("accountProof", out var apEl) && apEl.ValueKind == JsonValueKind.String
+                            ? apEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        string rpcJson = root.TryGetProperty("payload", out var pEl) && pEl.ValueKind == JsonValueKind.Object
+                            ? pEl.GetRawText()
+                            : (root.TryGetProperty("payloadJson", out var pjEl) && pjEl.ValueKind == JsonValueKind.String
+                                ? pjEl.GetString() ?? string.Empty
+                                : string.Empty);
+
+                        var (authorized, _, authReason) = VerifyDirectNotifySender(
+                            reqId, senderId, claimedUid, proofNonce, accProof, remoteIp);
+
+                        bool ok = false;
+                        string respJson = string.Empty;
+                        string reason = authReason;
+                        if (authorized && !string.IsNullOrWhiteSpace(rpcJson))
+                        {
+                            if (!string.IsNullOrEmpty(senderId)) RecordDirectPeerEndpoint(senderId, remoteIp);
+                            var rpcHandler = DirectAgentRpcHandler;
+                            if (rpcHandler != null)
+                            {
+                                try
+                                {
+                                    respJson = await rpcHandler(rpcJson);
+                                    ok = !string.IsNullOrWhiteSpace(respJson);
+                                    reason = ok ? "OK" : "EMPTY_RESPONSE";
+                                }
+                                catch (Exception ex)
+                                {
+                                    reason = ex.Message;
+                                }
+                            }
+                            else
+                            {
+                                reason = "NO_AGENT_HANDLER";
+                            }
+                        }
+
+                        string resLine = JsonSerializer.Serialize(new
+                        {
+                            type = "direct_agent_rpc_res",
+                            requestId = reqId,
+                            ok,
+                            deviceId = DeviceIdentity.NormalizeDeviceId(_deviceId),
+                            deviceName = _deviceName,
+                            reason,
+                            payloadJson = respJson
+                        });
+                        await writer.WriteLineAsync(resLine);
+                        await writer.FlushAsync();
+                        break;
+                    }
+
+                    if (type == "direct_notify_sync")
+                    {
+                        string reqId = root.TryGetProperty("requestId", out var rEl) && rEl.ValueKind == JsonValueKind.String
+                            ? rEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        string senderId = DeviceIdentity.NormalizeDeviceId(
+                            root.TryGetProperty("senderDeviceId", out var sEl) ? sEl.GetString() : null);
+                        string claimedUid = root.TryGetProperty("userId", out var uEl) && uEl.ValueKind == JsonValueKind.String
+                            ? uEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        string proofNonce = root.TryGetProperty("proofNonce", out var pnEl) && pnEl.ValueKind == JsonValueKind.String
+                            ? pnEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        string accProof = root.TryGetProperty("accountProof", out var apEl) && apEl.ValueKind == JsonValueKind.String
+                            ? apEl.GetString() ?? string.Empty
+                            : string.Empty;
+                        long sinceMs = root.TryGetProperty("sinceMs", out var smEl) && smEl.ValueKind == JsonValueKind.Number
+                            ? smEl.GetInt64()
+                            : 0;
+
+                        var (authorized, _, authReason) = VerifyDirectNotifySender(
+                            reqId, senderId, claimedUid, proofNonce, accProof, remoteIp);
+
+                        string itemsJson = "[]";
+                        if (authorized)
+                        {
+                            if (!string.IsNullOrEmpty(senderId)) RecordDirectPeerEndpoint(senderId, remoteIp);
+                            var syncHandler = DirectNotifySyncHandler;
+                            if (syncHandler != null)
+                            {
+                                itemsJson = syncHandler(sinceMs);
+                            }
+                        }
+
+                        string resLine = JsonSerializer.Serialize(new
+                        {
+                            type = "direct_notify_sync_res",
+                            requestId = reqId,
+                            ok = authorized,
+                            deviceId = DeviceIdentity.NormalizeDeviceId(_deviceId),
+                            deviceName = _deviceName,
+                            reason = authReason,
+                            itemsJson
+                        });
+                        await writer.WriteLineAsync(resLine);
+                        await writer.FlushAsync();
+                        break;
                     }
 
                     if (type == "direct_notify")
@@ -1518,6 +1661,153 @@ public sealed partial class SignalingClient
         string secret = ComputeDirectSameAccountSecret(
             acc.UserId, acc.Email, sessionId, DeviceIdentity.NormalizeDeviceId(_deviceId), clientDeviceId, proofNonce);
         return (true, secret, acc.Username);
+    }
+
+    public async Task<(bool Ok, string PayloadJson, string Reason)> SendDirectAgentRpcAsync(
+        string targetDeviceId,
+        string requestJson,
+        string? peerNameHint = null,
+        CancellationToken ct = default)
+    {
+        string normTarget = DeviceIdentity.NormalizeDeviceId(targetDeviceId);
+        if (string.IsNullOrEmpty(normTarget) || string.IsNullOrWhiteSpace(requestJson))
+        {
+            return (false, string.Empty, "INVALID_ARG");
+        }
+
+        int defaultPort = DirectPeerListenPort is > 0 and <= 65535 ? DirectPeerListenPort : DefaultDirectPeerPort;
+        var targets = new List<(string Ip, int Port)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var localIps = CollectLocalInterfaceIps();
+
+        void AddTarget(string ip, int port)
+        {
+            if (string.IsNullOrWhiteSpace(ip) || port is <= 0 or > 65535) return;
+            if (localIps.Contains(ip)) return;
+            if (seen.Add($"{ip}:{port}")) targets.Add((ip, port));
+        }
+
+        foreach (string ip in GetCachedDirectPeerIps(normTarget)) AddTarget(ip, defaultPort);
+
+        var tsTask = Task.Run(() => QueryOnlineTailscalePeers(peerNameHint), ct);
+        var lanTask = ProbeLanUdpPeersAsync(normTarget, defaultPort, ct);
+        try { await Task.WhenAll(tsTask, lanTask); } catch { }
+        if (lanTask.IsCompletedSuccessfully)
+        {
+            foreach (var (ip, port) in lanTask.Result) AddTarget(ip, port);
+        }
+        if (tsTask.IsCompletedSuccessfully)
+        {
+            foreach (var peer in tsTask.Result) AddTarget(peer.Ip, defaultPort);
+        }
+
+        if (targets.Count == 0)
+        {
+            return (false, string.Empty, "NO_DIRECT_TARGET");
+        }
+
+        string reqId = "drpc_" + Guid.NewGuid().ToString("N")[..12];
+        string myId = DeviceIdentity.NormalizeDeviceId(_deviceId);
+        var acc = DirectSameAccountProvider?.Invoke();
+        string userId = acc?.UserId?.Trim() ?? string.Empty;
+        string email = acc?.Email?.Trim() ?? string.Empty;
+        string proofNonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
+        string accountProof = (!string.IsNullOrEmpty(userId) && !string.IsNullOrEmpty(email))
+            ? ComputeDirectNotifyProof(userId, email, reqId, myId, proofNonce)
+            : string.Empty;
+
+        string wireLine = JsonSerializer.Serialize(new
+        {
+            type = "direct_agent_rpc",
+            requestId = reqId,
+            senderDeviceId = myId,
+            senderDeviceName = _deviceName,
+            userId,
+            proofNonce,
+            accountProof,
+            payloadJson = requestJson
+        });
+
+        IPAddress? localTsIp = GetLocalTailscaleIpv4();
+        IPAddress? localTsIpv6 = GetLocalTailscaleIpv6();
+        using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        overallCts.CancelAfter(TimeSpan.FromMilliseconds(5500));
+
+        var winnerTcs = new TaskCompletionSource<(bool Ok, string PayloadJson, string Reason)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var tasks = targets.Take(16).Select(async t =>
+        {
+            TcpClient? tcp = null;
+            try
+            {
+                if (overallCts.IsCancellationRequested || winnerTcs.Task.IsCompleted) return;
+                tcp = CreateDirectTcpClient(t.Ip, localTsIp, localTsIpv6);
+                tcp.NoDelay = true;
+                using var connCts = CancellationTokenSource.CreateLinkedTokenSource(overallCts.Token);
+                connCts.CancelAfter(TimeSpan.FromMilliseconds(2200));
+                await tcp.ConnectAsync(t.Ip, t.Port, connCts.Token);
+
+                var stream = tcp.GetStream();
+                using var reader = new StreamReader(stream, Encoding.UTF8, false, 8192, leaveOpen: true);
+                using var writer = new StreamWriter(stream, new UTF8Encoding(false), 4096, leaveOpen: true)
+                {
+                    AutoFlush = false,
+                    NewLine = "\n"
+                };
+                await writer.WriteLineAsync(wireLine);
+                await writer.FlushAsync();
+
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(overallCts.Token);
+                readCts.CancelAfter(TimeSpan.FromMilliseconds(4500));
+                string? resLine = await reader.ReadLineAsync(readCts.Token);
+                if (string.IsNullOrWhiteSpace(resLine)) return;
+
+                using var doc = JsonDocument.Parse(resLine);
+                var ar = doc.RootElement;
+                if (!ar.TryGetProperty("type", out var tEl) ||
+                    !string.Equals(tEl.GetString(), "direct_agent_rpc_res", StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                string peerId = DeviceIdentity.NormalizeDeviceId(
+                    ar.TryGetProperty("deviceId", out var idEl) ? idEl.GetString() : null);
+                if (!string.IsNullOrEmpty(peerId) &&
+                    !string.Equals(peerId, normTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                RecordDirectPeerEndpoint(normTarget, t.Ip);
+                bool ok = ar.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+                string payload = ar.TryGetProperty("payloadJson", out var pjEl) && pjEl.ValueKind == JsonValueKind.String
+                    ? pjEl.GetString() ?? string.Empty
+                    : string.Empty;
+                string reason = ar.TryGetProperty("reason", out var reEl) && reEl.ValueKind == JsonValueKind.String
+                    ? reEl.GetString() ?? string.Empty
+                    : string.Empty;
+                if (ok && !string.IsNullOrWhiteSpace(payload))
+                {
+                    winnerTcs.TrySetResult((true, payload, "DIRECT_OK"));
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                try { tcp?.Dispose(); } catch { }
+            }
+        }).ToArray();
+
+        var allDone = Task.WhenAll(tasks);
+        var finished = await Task.WhenAny(winnerTcs.Task, allDone);
+        if (finished == winnerTcs.Task && winnerTcs.Task.IsCompletedSuccessfully)
+        {
+            return winnerTcs.Task.Result;
+        }
+        return (false, string.Empty, "DIRECT_RPC_UNREACHABLE");
     }
 
     public async Task<DirectNotifyBroadcastResult> SendDirectNotificationAsync(

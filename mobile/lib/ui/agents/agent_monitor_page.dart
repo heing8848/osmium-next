@@ -253,6 +253,8 @@ class _AgentMonitorPageState extends ConsumerState<AgentMonitorPage> {
 
   static String _harnessDisplayName(String id) {
     switch (id.toLowerCase()) {
+      case 'antigravity':
+        return 'Antigravity';
       case 'claude':
         return 'Claude';
       case 'codex':
@@ -333,7 +335,7 @@ class _AgentMonitorPageState extends ConsumerState<AgentMonitorPage> {
                   ? '${_harnessDisplayName((_selectedSession!['harness'] ?? '').toString())} · ${(_selectedSession!['cwd'] ?? '').toString()}'
                   : (_bridgePort > 0
                         ? '审批桥接 :$_bridgePort · 每 3 秒自动同步'
-                        : '实时监控 Claude / Codex / OpenCode / Hermes'),
+                        : '实时监控 Antigravity / Claude / Codex / OpenCode / Hermes'),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -458,10 +460,11 @@ class _AgentMonitorPageState extends ConsumerState<AgentMonitorPage> {
                 for (final h in _harnesses) ...[
                   _buildFilterChip(
                     (h['id'] ?? '').toString(),
-                    '${h['name'] ?? h['id']}${h['installed'] == true ? '' : ' (未装)'}',
-                    h['installed'] == true,
+                    '${h['name'] ?? h['id']}${h['running'] == true ? ' · 运行中' : (h['installed'] == true ? '' : ' (未装)')}',
+                    h['installed'] == true || h['running'] == true,
                     colors,
                     isDark,
+                    running: h['running'] == true,
                   ),
                   const SizedBox(width: 8),
                 ],
@@ -589,8 +592,9 @@ class _AgentMonitorPageState extends ConsumerState<AgentMonitorPage> {
     String label,
     bool installed,
     MiuixColors colors,
-    bool isDark,
-  ) {
+    bool isDark, {
+    bool running = false,
+  }) {
     final active = _filterHarness == id;
     return GestureDetector(
       onTap: () {
@@ -610,18 +614,34 @@ class _AgentMonitorPageState extends ConsumerState<AgentMonitorPage> {
                     : Colors.black.withValues(alpha: 0.06)),
           borderRadius: BorderRadius.circular(999),
         ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontFamily: OsmiumTheme.fontFamily,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
-            color: active
-                ? Colors.white
-                : (installed
-                      ? colors.onSurface
-                      : colors.onSurfaceVariantSummary),
-          ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (running) ...[
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: active ? Colors.white : const Color(0xFF10B981),
+                ),
+              ),
+              const SizedBox(width: 5),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: active
+                    ? Colors.white
+                    : (installed
+                          ? colors.onSurface
+                          : colors.onSurfaceVariantSummary),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1114,7 +1134,13 @@ class _AgentMonitorPageState extends ConsumerState<AgentMonitorPage> {
                 ? null
                 : () {
                     OsmiumHaptics.selection();
-                    const order = ['claude', 'codex', 'opencode', 'hermes'];
+                    const order = [
+                      'antigravity',
+                      'claude',
+                      'codex',
+                      'opencode',
+                      'hermes',
+                    ];
                     final idx = order.indexOf(_composeHarness);
                     setState(() {
                       _composeHarness = order[(idx + 1) % order.length];

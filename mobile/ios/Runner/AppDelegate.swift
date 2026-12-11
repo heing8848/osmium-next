@@ -3,9 +3,11 @@ import CoreGraphics
 import CoreVideo
 import Flutter
 import Photos
+import PhotosUI
 import QuickLook
 import Speech
 import UIKit
+import UniformTypeIdentifiers
 import UserNotifications
 
 typealias OsmiumAppleFrameCallback = @convention(c) (UnsafeMutableRawPointer?, Unmanaged<CVPixelBuffer>?) -> Void
@@ -90,6 +92,96 @@ private final class OsmiumQuickLookSource: NSObject, QLPreviewControllerDataSour
   }
 }
 
+private final class OsmiumPhotoPickerCoordinator: NSObject,
+  PHPickerViewControllerDelegate,
+  UIAdaptivePresentationControllerDelegate
+{
+  private let stagingDir: URL
+  private var onComplete: (([String]) -> Void)?
+
+  init(stagingDir: URL, onComplete: @escaping ([String]) -> Void) {
+    self.stagingDir = stagingDir
+    self.onComplete = onComplete
+    super.init()
+  }
+
+  private func finish(_ paths: [String]) {
+    let cb = onComplete
+    onComplete = nil
+    DispatchQueue.main.async {
+      cb?(paths)
+    }
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    finish([])
+  }
+
+  func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+    picker.dismiss(animated: true)
+    guard !results.isEmpty else {
+      finish([])
+      return
+    }
+    try? FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+    let group = DispatchGroup()
+    let lock = NSLock()
+    var indexedPaths: [(Int, String)] = []
+
+    for (idx, item) in results.enumerated() {
+      let provider = item.itemProvider
+      let typeIds = [
+        UTType.movie.identifier,
+        UTType.video.identifier,
+        UTType.image.identifier,
+        UTType.item.identifier,
+      ]
+      guard let matchedType = typeIds.first(where: { provider.hasItemConformingToTypeIdentifier($0) }) else {
+        continue
+      }
+      group.enter()
+      provider.loadFileRepresentation(forTypeIdentifier: matchedType) { [weak self] url, _ in
+        defer { group.leave() }
+        guard let self = self, let srcUrl = url else { return }
+        let ext = srcUrl.pathExtension.isEmpty
+          ? (matchedType == UTType.movie.identifier || matchedType == UTType.video.identifier ? "mov" : "jpg")
+          : srcUrl.pathExtension
+        let rawBase = provider.suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let safeBase = (rawBase.isEmpty ? "photo_\(idx + 1)" : rawBase)
+          .replacingOccurrences(of: "/", with: "_")
+          .replacingOccurrences(of: ":", with: "_")
+        let finalName = safeBase.lowercased().hasSuffix(".\(ext.lowercased())")
+          ? safeBase : "\(safeBase).\(ext)"
+        var dest = self.stagingDir.appendingPathComponent(finalName)
+        if FileManager.default.fileExists(atPath: dest.path) {
+          let stem = dest.deletingPathExtension().lastPathComponent
+          dest = self.stagingDir.appendingPathComponent("\(stem)_\(idx + 1).\(ext)")
+        }
+        do {
+          try FileManager.default.copyItem(at: srcUrl, to: dest)
+          lock.lock()
+          indexedPaths.append((idx, dest.path))
+          lock.unlock()
+        } catch {
+          if let data = try? Data(contentsOf: srcUrl) {
+            try? data.write(to: dest, options: .atomic)
+            if FileManager.default.fileExists(atPath: dest.path) {
+              lock.lock()
+              indexedPaths.append((idx, dest.path))
+              lock.unlock()
+            }
+          }
+        }
+      }
+    }
+
+    group.notify(queue: .main) { [weak self] in
+      let ordered = indexedPaths.sorted { $0.0 < $1.0 }.map { $0.1 }
+      self?.finish(ordered)
+    }
+  }
+}
+
 private final class OsmiumIosPlatformBridge: NSObject {
   private let registrar: FlutterPluginRegistrar
   private let inputHandler = OsmiumSimpleStreamHandler()
@@ -107,13 +199,19 @@ private final class OsmiumIosPlatformBridge: NSObject {
   private var voiceFinalEmitted: Bool = false
   private var voiceSessionGen: Int = 0
 
+  private static let appGroupId = "group.com.osmium.osmiumMobile"
+  private static let pasteboardPayloadKey = "com.osmium.shared.batch.v1"
+
   private var activeTexture: OsmiumIosVideoTexture?
   private var lastSelfClipboardWriteMs: Int64 = 0
   private var initialDeepLink: String?
+  private var pendingSharedFiles: [String] = []
+  private let sharedFilesLock = NSLock()
   private var clipboardObserver: NSObjectProtocol?
   private var lifecycleObservers: [NSObjectProtocol] = []
   private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
   private var activeQuickLookSource: OsmiumQuickLookSource?
+  private var activePhotoPicker: OsmiumPhotoPickerCoordinator?
 
   init(registrar: FlutterPluginRegistrar) {
     self.registrar = registrar
@@ -153,8 +251,137 @@ private final class OsmiumIosPlatformBridge: NSObject {
     }
   }
 
+  private func ensureSharedIncomingDir() -> URL {
+    let dirs = ensureVisibleDownloadDirectory()
+    let incoming = dirs.docs.appendingPathComponent("OsmiumSharedIncoming", isDirectory: true)
+    if !FileManager.default.fileExists(atPath: incoming.path) {
+      try? FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: true)
+    }
+    return incoming
+  }
+
+  private func uniqueDestUrl(named rawName: String, in dir: URL) -> URL {
+    let clean = rawName
+      .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: ":", with: "_")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let fileName = clean.isEmpty ? "shared_item" : clean
+    var candidate = dir.appendingPathComponent(fileName)
+    if !FileManager.default.fileExists(atPath: candidate.path) {
+      return candidate
+    }
+    let stem = candidate.deletingPathExtension().lastPathComponent
+    let ext = candidate.pathExtension
+    for idx in 1...999 {
+      let next = ext.isEmpty ? "\(stem)_\(idx)" : "\(stem)_\(idx).\(ext)"
+      candidate = dir.appendingPathComponent(next)
+      if !FileManager.default.fileExists(atPath: candidate.path) {
+        return candidate
+      }
+    }
+    return dir.appendingPathComponent("\(UUID().uuidString)_\(fileName)")
+  }
+
+  private func deliverSharedFiles(_ paths: [String]) {
+    let valid = paths.filter { !$0.isEmpty && FileManager.default.fileExists(atPath: $0) }
+    guard !valid.isEmpty else { return }
+    if sharedFilesHandler.sink != nil {
+      sharedFilesHandler.emit(valid)
+    } else {
+      sharedFilesLock.lock()
+      pendingSharedFiles.append(contentsOf: valid)
+      sharedFilesLock.unlock()
+    }
+  }
+
+  private func drainPendingSharedFiles() -> [String] {
+    sharedFilesLock.lock()
+    let copy = pendingSharedFiles
+    pendingSharedFiles.removeAll()
+    sharedFilesLock.unlock()
+    return copy
+  }
+
+  private func importSharedIntakeUrl(_ url: URL) {
+    let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    let source = components?.queryItems?.first(where: { $0.name == "source" })?.value ?? ""
+    let batch = components?.queryItems?.first(where: { $0.name == "batch" })?.value ?? ""
+    let destRoot = ensureSharedIncomingDir().appendingPathComponent(
+      batch.isEmpty ? UUID().uuidString : batch,
+      isDirectory: true
+    )
+    try? FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+
+    var imported: [String] = []
+    if source == "appgroup" || !batch.isEmpty,
+       let groupBase = FileManager.default.containerURL(
+         forSecurityApplicationGroupIdentifier: Self.appGroupId
+       ) {
+      let batchDir = groupBase
+        .appendingPathComponent("SharedIncoming", isDirectory: true)
+        .appendingPathComponent(batch, isDirectory: true)
+      if let children = try? FileManager.default.contentsOfDirectory(
+        at: batchDir,
+        includingPropertiesForKeys: nil
+      ) {
+        for child in children {
+          let dest = uniqueDestUrl(named: child.lastPathComponent, in: destRoot)
+          if (try? FileManager.default.copyItem(at: child, to: dest)) != nil {
+            imported.append(dest.path)
+          }
+        }
+        try? FileManager.default.removeItem(at: batchDir)
+      }
+    }
+
+    if imported.isEmpty,
+       let rawData = UIPasteboard.general.data(forPasteboardType: Self.pasteboardPayloadKey),
+       let plist = try? PropertyListSerialization.propertyList(
+         from: rawData,
+         options: [],
+         format: nil
+       ) as? [String: Any],
+       let files = plist["files"] as? [[String: Any]] {
+      for entry in files {
+        guard let name = entry["name"] as? String,
+              let data = entry["data"] as? Data else { continue }
+        let dest = uniqueDestUrl(named: name, in: destRoot)
+        if (try? data.write(to: dest, options: .atomic)) != nil {
+          imported.append(dest.path)
+        }
+      }
+      // Clear transient share payload from pasteboard once consumed.
+      UIPasteboard.general.items = UIPasteboard.general.items.filter {
+        $0[Self.pasteboardPayloadKey] == nil
+      }
+    }
+
+    if !imported.isEmpty {
+      deliverSharedFiles(imported)
+    }
+  }
+
   func handleIncomingUrl(_ url: URL) {
+    if url.isFileURL {
+      let accessed = url.startAccessingSecurityScopedResource()
+      defer {
+        if accessed { url.stopAccessingSecurityScopedResource() }
+      }
+      let destDir = ensureSharedIncomingDir()
+      let dest = uniqueDestUrl(named: url.lastPathComponent, in: destDir)
+      if (try? FileManager.default.copyItem(at: url, to: dest)) != nil {
+        deliverSharedFiles([dest.path])
+      } else if let data = try? Data(contentsOf: url),
+                (try? data.write(to: dest, options: .atomic)) != nil {
+        deliverSharedFiles([dest.path])
+      }
+      return
+    }
     guard url.scheme?.lowercased() == "osmium" else { return }
+    if url.host?.lowercased() == "shared-intake" {
+      importSharedIntakeUrl(url)
+      return
+    }
     let str = url.absoluteString
     if deepLinkHandler.sink != nil {
       deepLinkHandler.emit(str)
@@ -236,7 +463,9 @@ private final class OsmiumIosPlatformBridge: NSObject {
       initialDeepLink = nil
       result(link)
     case "getInitialSharedFiles":
-      result([String]())
+      result(drainPendingSharedFiles())
+    case "pickPhotosMedia":
+      pickPhotosMediaOnMain(result: result)
     case "markSelfClipboardWrite":
       lastSelfClipboardWriteMs = Int64(Date().timeIntervalSince1970 * 1000)
       result(true)
@@ -669,6 +898,33 @@ private final class OsmiumIosPlatformBridge: NSObject {
     }
   }
 
+  private func pickPhotosMediaOnMain(result: @escaping FlutterResult) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, let host = self.topMostViewController() else {
+        result([String]())
+        return
+      }
+      var config = PHPickerConfiguration(photoLibrary: .shared())
+      config.selectionLimit = 0
+      config.filter = .any(of: [.images, .videos])
+      config.preferredAssetRepresentationMode = .current
+
+      let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+      let stagingDir = self.ensureSharedIncomingDir()
+        .appendingPathComponent("photos_\(stamp)", isDirectory: true)
+      let coordinator = OsmiumPhotoPickerCoordinator(stagingDir: stagingDir) { [weak self] paths in
+        self?.activePhotoPicker = nil
+        result(paths)
+      }
+      self.activePhotoPicker = coordinator
+
+      let picker = PHPickerViewController(configuration: config)
+      picker.delegate = coordinator
+      picker.presentationController?.delegate = coordinator
+      host.present(picker, animated: true)
+    }
+  }
+
   private func saveToPhotosAsync(_ path: String, result: @escaping FlutterResult) {
     guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
       result(false)
@@ -772,13 +1028,13 @@ private final class OsmiumNotificationDelegate: NSObject, UNUserNotificationCent
   static var orientationMask: UIInterfaceOrientationMask = .allButUpsideDown
   private let notificationDelegate = OsmiumNotificationDelegate()
   private var osmiumBridge: OsmiumIosPlatformBridge?
-  private var pendingSceneUrl: URL?
+  private var pendingSceneUrls: [URL] = []
 
   func handleSceneIncomingUrl(_ url: URL) {
     if let bridge = osmiumBridge {
       bridge.handleIncomingUrl(url)
     } else {
-      pendingSceneUrl = url
+      pendingSceneUrls.append(url)
     }
   }
 
@@ -814,9 +1070,12 @@ private final class OsmiumNotificationDelegate: NSObject, UNUserNotificationCent
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "OsmiumIosPlatformBridge") {
       let bridge = OsmiumIosPlatformBridge(registrar: registrar)
       osmiumBridge = bridge
-      if let url = pendingSceneUrl {
-        pendingSceneUrl = nil
-        bridge.handleIncomingUrl(url)
+      if !pendingSceneUrls.isEmpty {
+        let urls = pendingSceneUrls
+        pendingSceneUrls.removeAll()
+        for url in urls {
+          bridge.handleIncomingUrl(url)
+        }
       }
     }
   }

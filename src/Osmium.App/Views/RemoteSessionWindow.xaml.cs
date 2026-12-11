@@ -801,6 +801,9 @@ public sealed partial class RemoteSessionWindow : Window
                     NotifyClientReadyForMutualConfirm();
                     WaitingProgressRing.IsActive = false;
                     WaitingProgressRing.Visibility = Visibility.Collapsed;
+                    WaitingOverlayActionsPanel.Visibility = Visibility.Collapsed;
+                    WaitingOverlaySubText.Visibility = Visibility.Collapsed;
+                    WaitingVideoOverlay.IsHitTestVisible = false;
                     WaitingVideoOverlay.Visibility = Visibility.Collapsed;
                 }
 
@@ -856,6 +859,9 @@ public sealed partial class RemoteSessionWindow : Window
             WaitingProgressRing.IsActive = false;
             WaitingProgressRing.Visibility = Visibility.Collapsed;
             WaitingVideoText.Text = LocalizationService.GetString("Session_PipelineInitFailed");
+            WaitingVideoOverlay.IsHitTestVisible = true;
+            WaitingOverlayActionsPanel.Visibility = Visibility.Visible;
+            ReconnectSessionBtn.IsEnabled = true;
             return;
         }
 

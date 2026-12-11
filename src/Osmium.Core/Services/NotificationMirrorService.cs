@@ -12,11 +12,14 @@ namespace Osmium.Core.Services;
 public sealed class MirroredNotificationDto
 {
     public string Id { get; init; } = string.Empty;
+    public string EventId { get; init; } = string.Empty;
+    public string OriginDeviceId { get; init; } = string.Empty;
     public string Direction { get; init; } = "incoming"; // "incoming" | "outgoing"
     public string SourceDeviceId { get; init; } = string.Empty;
     public string SourceDeviceName { get; init; } = string.Empty;
     public string TargetSummary { get; init; } = string.Empty;
     public string AppName { get; init; } = string.Empty;
+    public string AppIconDataUri { get; init; } = string.Empty;
     public string Title { get; init; } = string.Empty;
     public string Body { get; init; } = string.Empty;
     public string Kind { get; init; } = "notification"; // "notification" | "test" | "message" | "agent_approval" | "agent_question"
@@ -146,6 +149,7 @@ public sealed partial class NotificationMirrorService : IDisposable
     private readonly Timer _wpnPollTimer;
     private readonly Timer _retryFlushTimer;
     private long _lastWpnId = -1;
+    private long _lastWpnArrivalTime = -1;
     private int _wpnPolling;
     private int _retryFlushing;
     private long _lastWpnWarnTickMs;
@@ -174,7 +178,7 @@ public sealed partial class NotificationMirrorService : IDisposable
         _signaling.QuickLaunchValidateResponseReceived += OnSignalingValidateResponseReceived;
 
         _wpnPollTimer = new Timer(_ => PollWindowsNotifications(), null,
-            TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+            TimeSpan.FromMilliseconds(1200), TimeSpan.FromMilliseconds(900));
         _retryFlushTimer = new Timer(_ => _ = FlushPendingRetryQueueAsync(), null,
             TimeSpan.FromSeconds(18), TimeSpan.FromSeconds(20));
     }
@@ -293,12 +297,45 @@ public sealed partial class NotificationMirrorService : IDisposable
         string normBody = NormalizeEchoText(body);
 
         bool Hit(string key) =>
-            _recentLocalDisplayEchoes.TryGetValue(key, out long ts) && now - ts <= 15_000;
+            _recentLocalDisplayEchoes.TryGetValue(key, out long ts) && now - ts <= 45_000;
 
         if (!string.IsNullOrEmpty(normTitle) && Hit($"t:{normTitle}")) return true;
         if (!string.IsNullOrEmpty(normBody) && Hit($"b:{normBody}")) return true;
         if (Hit($"tb:{normTitle}|{normBody}")) return true;
         return false;
+    }
+
+    /// <summary>
+    /// Returns recent originated notifications (up to 15 from the last 10 minutes) as JSON
+    /// so iOS/Android peers waking from background can catch up missed notifications with zero duplicates.
+    /// </summary>
+    public string BuildRecentSyncPayloadJson(long sinceMs)
+    {
+        long cutoff = Math.Max(sinceMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 10 * 60 * 1000L);
+        List<MirroredNotificationDto> snap;
+        lock (_historyLock)
+        {
+            snap = _recentReceived
+                .Where(n => n.Direction == "outgoing" && n.TimestampMs > cutoff)
+                .Take(15)
+                .ToList();
+        }
+
+        string localId = DeviceIdentity.NormalizeDeviceId(_settings.Identity.DeviceId);
+        return JsonSerializer.Serialize(snap.Select(n => new
+        {
+            eventId = string.IsNullOrWhiteSpace(n.EventId) ? n.Id : n.EventId,
+            originId = string.IsNullOrWhiteSpace(n.OriginDeviceId) ? localId : n.OriginDeviceId,
+            hop = 1,
+            app = n.AppName,
+            icon = n.AppIconDataUri,
+            title = n.Title,
+            body = n.Body,
+            srcName = n.SourceDeviceName,
+            kind = n.Kind,
+            extra = n.ExtraJson,
+            ts = n.TimestampMs
+        }));
     }
 
     private static string NormalizeEchoText(string? s)
@@ -566,6 +603,8 @@ public sealed partial class NotificationMirrorService : IDisposable
             using var doc = JsonDocument.Parse(json);
             var r = doc.RootElement;
             string appName = GetStr(r, "app");
+            string appIcon = GetStr(r, "icon");
+            if (appIcon.Length > 18_000) appIcon = string.Empty;
             string title = GetStr(r, "title");
             string body = GetStr(r, "body");
             string srcName = GetStr(r, "srcName");
@@ -573,6 +612,11 @@ public sealed partial class NotificationMirrorService : IDisposable
             string kind = GetStr(r, "kind");
             if (string.IsNullOrWhiteSpace(kind)) kind = "notification";
             string extra = GetStr(r, "extra");
+            string eventId = GetStr(r, "eventId");
+            string originId = DeviceIdentity.NormalizeDeviceId(GetStr(r, "originId"));
+            int hop = r.TryGetProperty("hop", out var hopEl) && hopEl.ValueKind == JsonValueKind.Number
+                ? hopEl.GetInt32()
+                : 1;
             long ts = r.TryGetProperty("ts", out var tsEl) && tsEl.ValueKind == JsonValueKind.Number
                 ? tsEl.GetInt64()
                 : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -588,24 +632,42 @@ public sealed partial class NotificationMirrorService : IDisposable
                 return (false, "EMPTY_TEXT");
             }
 
+            if (hop > 1)
+            {
+                return (true, "RELAY_HOP_BLOCKED");
+            }
+
             string normSender = DeviceIdentity.NormalizeDeviceId(requesterDeviceId);
             string localId = DeviceIdentity.NormalizeDeviceId(_settings.Identity.DeviceId);
-            if (!string.IsNullOrEmpty(normSender) && string.Equals(normSender, localId, StringComparison.Ordinal))
+            if ((!string.IsNullOrEmpty(normSender) && string.Equals(normSender, localId, StringComparison.Ordinal)) ||
+                (!string.IsNullOrEmpty(originId) && string.Equals(originId, localId, StringComparison.Ordinal)))
             {
                 return (false, "SELF_ECHO");
             }
 
+            // Multi-layer cross-device anti-echo deduplication:
+            // 1. Exact global eventId (60s)
+            // 2. Origin-based content hash (30s)
+            // 3. Cross-sender content hash (20s) — defeats echoes even if an older PC-B re-emits PC-A's toast!
+            if (!string.IsNullOrEmpty(eventId) && !TryMarkHash($"in_ev:{eventId}", 60_000))
+                return (true, "DEDUP_OK");
+            string normContent = $"{NormalizeEchoText(title)}|{NormalizeEchoText(body)}";
+            if (!TryMarkHash($"in_content:{normContent}", 20_000))
+                return (true, "DEDUP_OK");
             string dedupKey = $"in:{normSender}:{appName}:{title}:{body}";
-            if (!TryMarkHash(dedupKey, 10_000)) return (true, "DEDUP_OK");
+            if (!TryMarkHash(dedupKey, 15_000)) return (true, "DEDUP_OK");
 
             string otp = ExtractOtpCode(title, body);
             var dto = new MirroredNotificationDto
             {
                 Id = Guid.NewGuid().ToString("N")[..10],
+                EventId = eventId,
+                OriginDeviceId = string.IsNullOrEmpty(originId) ? normSender : originId,
                 Direction = "incoming",
                 SourceDeviceId = normSender,
                 SourceDeviceName = string.IsNullOrWhiteSpace(srcName) ? (string.IsNullOrEmpty(normSender) ? "远端设备" : normSender) : srcName,
                 AppName = string.IsNullOrWhiteSpace(appName) ? "远端设备" : appName,
+                AppIconDataUri = appIcon,
                 Title = title,
                 Body = body,
                 Kind = kind,
@@ -616,8 +678,14 @@ public sealed partial class NotificationMirrorService : IDisposable
                 IsRead = false
             };
 
-            // Register echo guard BEFORE raising UI toast/balloon so wpndatabase.db never reflects this back out
+            // Register echo guard for EVERY exact format WindowsToastHelper & TrayBalloon render
+            // so wpndatabase.db can NEVER reflect a received mirrored notification back out!
+            string toastHeader = string.IsNullOrWhiteSpace(dto.AppName)
+                ? dto.SourceDeviceName
+                : $"{dto.SourceDeviceName} · {dto.AppName}";
             RegisterLocalDisplayEcho(dto.Title, dto.Body);
+            RegisterLocalDisplayEcho(toastHeader, dto.Body);
+            RegisterLocalDisplayEcho(toastHeader, $"{dto.Title} · {dto.Body}");
             RegisterLocalDisplayEcho($"[{dto.SourceDeviceName}] {dto.AppName}", dto.Body);
 
             RecordHistoryItem(dto);
@@ -640,9 +708,11 @@ public sealed partial class NotificationMirrorService : IDisposable
         string kind = "notification",
         string extraJson = "",
         bool forceEvenIfMirrorDisabled = false,
-        string? targetDeviceId = null)
+        string? targetDeviceId = null,
+        string? appIconDataUri = null)
         => BroadcastLocalNotificationCoreAsync(
-            appName, title, body, kind, extraJson, forceEvenIfMirrorDisabled, targetDeviceId, allowEnqueueOnFailure: true);
+            appName, title, body, kind, extraJson, forceEvenIfMirrorDisabled, targetDeviceId,
+            allowEnqueueOnFailure: true, appIconDataUri: appIconDataUri);
 
     private async Task<NotificationBroadcastResult> BroadcastLocalNotificationCoreAsync(
         string appName,
@@ -652,7 +722,8 @@ public sealed partial class NotificationMirrorService : IDisposable
         string extraJson,
         bool forceEvenIfMirrorDisabled,
         string? targetDeviceId,
-        bool allowEnqueueOnFailure)
+        bool allowEnqueueOnFailure,
+        string? appIconDataUri = null)
     {
         if (!forceEvenIfMirrorDisabled && !_settings.Settings.EnableNotificationMirroring)
         {
@@ -672,6 +743,17 @@ public sealed partial class NotificationMirrorService : IDisposable
             return new NotificationBroadcastResult(0, 0, 0, 0, "已去重跳过");
         }
 
+        string resolvedIcon = appIconDataUri ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(resolvedIcon) && kind is "notification" or "agent_approval" or "agent_question")
+        {
+            try
+            {
+                resolvedIcon = await InstalledAppScanner.TryResolveIconDataUriForNotificationAsync(null, appName) ?? string.Empty;
+            }
+            catch { }
+        }
+        if (resolvedIcon.Length > 18_000) resolvedIcon = string.Empty;
+
         string localId = DeviceIdentity.NormalizeDeviceId(_settings.Identity.DeviceId);
         string localName = string.IsNullOrWhiteSpace(_settings.Identity.DeviceName)
             ? Environment.MachineName
@@ -681,9 +763,14 @@ public sealed partial class NotificationMirrorService : IDisposable
             : DeviceIdentity.NormalizeDeviceId(targetDeviceId);
 
         long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string eventId = $"ev_{localId}_{Guid.NewGuid():N}"[..Math.Min(28, 16 + localId.Length)];
         string payloadJson = JsonSerializer.Serialize(new
         {
+            eventId,
+            originId = localId,
+            hop = 1,
             app = Truncate(appName, 48),
+            icon = resolvedIcon,
             title = cleanTitle,
             body = cleanBody,
             srcName = Truncate(localName, 48),
@@ -829,11 +916,14 @@ public sealed partial class NotificationMirrorService : IDisposable
             RecordHistoryItem(new MirroredNotificationDto
             {
                 Id = "out_" + Guid.NewGuid().ToString("N")[..12],
+                EventId = eventId,
+                OriginDeviceId = localId,
                 Direction = "outgoing",
                 SourceDeviceId = localId,
                 SourceDeviceName = localName,
                 TargetSummary = targetSummary,
                 AppName = string.IsNullOrWhiteSpace(appName) ? "信息助手" : Truncate(appName, 48),
+                AppIconDataUri = resolvedIcon,
                 Title = cleanTitle,
                 Body = cleanBody,
                 Kind = kind,
@@ -962,6 +1052,7 @@ public sealed partial class NotificationMirrorService : IDisposable
         if (!_settings.Settings.EnableNotificationMirroring)
         {
             _lastWpnId = -1; // Re-baseline when toggled on so old toasts never replay
+            _lastWpnArrivalTime = -1;
             return;
         }
         if (Interlocked.CompareExchange(ref _wpnPolling, 1, 0) != 0) return;
@@ -974,8 +1065,10 @@ public sealed partial class NotificationMirrorService : IDisposable
             if (!File.Exists(dbPath)) return;
 
             long cursor = _lastWpnId;
-            var newToasts = ReadWindowsNotificationsFromDb(dbPath, ref cursor, out string? error);
+            long arrivalCursor = _lastWpnArrivalTime;
+            var newToasts = ReadWindowsNotificationsFromDb(dbPath, ref cursor, ref arrivalCursor, out string? error);
             _lastWpnId = cursor;
+            _lastWpnArrivalTime = arrivalCursor;
 
             if (!string.IsNullOrEmpty(error))
             {
@@ -987,14 +1080,19 @@ public sealed partial class NotificationMirrorService : IDisposable
                 }
             }
 
-            foreach (var (_, appId, xml) in newToasts)
+            foreach (var (_, appId, xml, group) in newToasts)
             {
+                // Strict multi-layer self-echo guard: NEVER re-broadcast Osmium's own mirrored toasts!
+                if (string.Equals(group, "osmium_mirror", StringComparison.OrdinalIgnoreCase)) continue;
                 if (IsBlockedSelfSource(appId)) continue;
+                if (IsOsmiumMirroredToastXml(xml)) continue;
+
                 var (title, body) = ParseWindowsToastXml(xml);
                 if (string.IsNullOrWhiteSpace(title) && string.IsNullOrWhiteSpace(body)) continue;
                 if (IsRecentLocalDisplayEcho(title, body)) continue;
 
                 string friendlyApp = FormatWindowsAppId(appId);
+                string rawAppId = appId;
                 string t = title;
                 string b = body;
                 // Dispatch asynchronously so a slow/unreachable peer never blocks wpndatabase polling
@@ -1002,7 +1100,8 @@ public sealed partial class NotificationMirrorService : IDisposable
                 {
                     try
                     {
-                        await BroadcastLocalNotificationAsync(friendlyApp, t, b);
+                        string? iconUri = await InstalledAppScanner.TryResolveIconDataUriForNotificationAsync(rawAppId, friendlyApp);
+                        await BroadcastLocalNotificationAsync(friendlyApp, t, b, appIconDataUri: iconUri);
                     }
                     catch
                     {
@@ -1026,16 +1125,31 @@ public sealed partial class NotificationMirrorService : IDisposable
     }
 
     /// <summary>
-    /// Reads new Windows toast rows from `wpndatabase.db` (including active WAL frames).
-    /// Falls back to a short-lived temp copy of `.db` + `-wal` + `-shm` if the live file is locked/busy.
+    /// Backwards-compatible overload used by unit tests.
     /// </summary>
     public static List<(long Id, string AppId, string Xml)> ReadWindowsNotificationsFromDb(
         string dbPath,
         ref long lastId,
         out string? error)
     {
+        long arrival = -1;
+        var rows = ReadWindowsNotificationsFromDb(dbPath, ref lastId, ref arrival, out error);
+        return rows.Select(r => (r.Id, r.AppId, r.Xml)).ToList();
+    }
+
+    /// <summary>
+    /// Reads new Windows toast rows from `wpndatabase.db` (including active WAL frames and
+    /// in-place toast replacements where ArrivalTime advances).
+    /// Falls back to a short-lived temp copy of `.db` + `-wal` + `-shm` if the live file is locked/busy.
+    /// </summary>
+    public static List<(long Id, string AppId, string Xml, string Group)> ReadWindowsNotificationsFromDb(
+        string dbPath,
+        ref long lastId,
+        ref long lastArrivalTime,
+        out string? error)
+    {
         error = null;
-        if (TryQueryWpnSqlite(dbPath, ref lastId, out var rows, out error))
+        if (TryQueryWpnSqlite(dbPath, ref lastId, ref lastArrivalTime, out var rows, out error))
         {
             return rows;
         }
@@ -1052,7 +1166,7 @@ public sealed partial class NotificationMirrorService : IDisposable
             if (File.Exists(walSrc)) CopyFileShared(walSrc, tempDb + "-wal");
             if (File.Exists(shmSrc)) CopyFileShared(shmSrc, tempDb + "-shm");
 
-            if (TryQueryWpnSqlite(tempDb, ref lastId, out var fallbackRows, out string? fallbackErr))
+            if (TryQueryWpnSqlite(tempDb, ref lastId, ref lastArrivalTime, out var fallbackRows, out string? fallbackErr))
             {
                 error = null;
                 return fallbackRows;
@@ -1081,10 +1195,11 @@ public sealed partial class NotificationMirrorService : IDisposable
     private static bool TryQueryWpnSqlite(
         string dbPath,
         ref long lastId,
-        out List<(long Id, string AppId, string Xml)> newToasts,
+        ref long lastArrivalTime,
+        out List<(long Id, string AppId, string Xml, string Group)> newToasts,
         out string? error)
     {
-        newToasts = new List<(long Id, string AppId, string Xml)>();
+        newToasts = new List<(long Id, string AppId, string Xml, string Group)>();
         error = null;
 
         // RFC 8089 file:/// URI with percent-encoding so user profiles containing spaces never fail sqlite3_open_v2
@@ -1102,11 +1217,22 @@ public sealed partial class NotificationMirrorService : IDisposable
             sqlite3_busy_timeout(db, 1000);
 
             long maxId = -1;
-            int maxPrepRc = sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(Id), 0) FROM Notification", -1, out IntPtr s0, IntPtr.Zero);
+            long maxArrival = 0;
+            int maxPrepRc = sqlite3_prepare_v2(
+                db,
+                "SELECT COALESCE(MAX(Id), 0), COALESCE(MAX(ArrivalTime), 0) FROM Notification",
+                -1, out IntPtr s0, IntPtr.Zero);
+            bool hasArrivalCol = true;
             if (maxPrepRc != 0 || s0 == IntPtr.Zero)
             {
-                error = $"prepare MAX(Id) rc={maxPrepRc}";
-                return false;
+                // Fallback for minimal synthetic unit-test tables without ArrivalTime / Group columns
+                hasArrivalCol = false;
+                maxPrepRc = sqlite3_prepare_v2(db, "SELECT COALESCE(MAX(Id), 0) FROM Notification", -1, out s0, IntPtr.Zero);
+                if (maxPrepRc != 0 || s0 == IntPtr.Zero)
+                {
+                    error = $"prepare MAX(Id) rc={maxPrepRc}";
+                    return false;
+                }
             }
             try
             {
@@ -1114,6 +1240,7 @@ public sealed partial class NotificationMirrorService : IDisposable
                 if (stepRc == 100)
                 {
                     maxId = sqlite3_column_int64(s0, 0);
+                    if (hasArrivalCol) maxArrival = sqlite3_column_int64(s0, 1);
                 }
                 else
                 {
@@ -1129,6 +1256,7 @@ public sealed partial class NotificationMirrorService : IDisposable
             if (lastId < 0)
             {
                 lastId = maxId;
+                lastArrivalTime = maxArrival;
                 return true;
             }
 
@@ -1136,18 +1264,24 @@ public sealed partial class NotificationMirrorService : IDisposable
             if (maxId < lastId)
             {
                 lastId = maxId;
+                lastArrivalTime = maxArrival;
                 return true;
             }
 
-            if (maxId == lastId)
+            if (maxId == lastId && (!hasArrivalCol || lastArrivalTime < 0 || maxArrival <= lastArrivalTime))
             {
                 return true;
             }
 
-            string sql =
-                $"SELECT n.Id, COALESCE(h.PrimaryId, ''), COALESCE(CAST(n.Payload AS TEXT), '') " +
-                $"FROM Notification n LEFT JOIN NotificationHandler h ON n.HandlerId = h.RecordId " +
-                $"WHERE n.Type = 'toast' AND n.Id > {lastId} ORDER BY n.Id ASC LIMIT 12";
+            string sql = hasArrivalCol && lastArrivalTime >= 0
+                ? $"SELECT n.Id, COALESCE(h.PrimaryId, ''), COALESCE(CAST(n.Payload AS TEXT), ''), COALESCE(n.\"Group\", ''), COALESCE(n.ArrivalTime, 0) " +
+                  $"FROM Notification n LEFT JOIN NotificationHandler h ON n.HandlerId = h.RecordId " +
+                  $"WHERE n.Type IN ('toast', 'toastCondensed') AND LENGTH(COALESCE(n.Payload, '')) > 0 " +
+                  $"AND (n.Id > {lastId} OR n.ArrivalTime > {lastArrivalTime}) ORDER BY n.Id ASC LIMIT 24"
+                : $"SELECT n.Id, COALESCE(h.PrimaryId, ''), COALESCE(CAST(n.Payload AS TEXT), ''), '', 0 " +
+                  $"FROM Notification n LEFT JOIN NotificationHandler h ON n.HandlerId = h.RecordId " +
+                  $"WHERE n.Type IN ('toast', 'toastCondensed') AND n.Id > {lastId} ORDER BY n.Id ASC LIMIT 24";
+
             int prepRc = sqlite3_prepare_v2(db, sql, -1, out IntPtr stmt, IntPtr.Zero);
             if (prepRc != 0 || stmt == IntPtr.Zero)
             {
@@ -1163,8 +1297,11 @@ public sealed partial class NotificationMirrorService : IDisposable
                     long id = sqlite3_column_int64(stmt, 0);
                     string appId = ReadColText(stmt, 1);
                     string xml = ReadColText(stmt, 2);
+                    string grp = ReadColText(stmt, 3);
+                    long arr = sqlite3_column_int64(stmt, 4);
                     if (id > lastId) lastId = id;
-                    newToasts.Add((id, appId, xml));
+                    if (arr > lastArrivalTime) lastArrivalTime = arr;
+                    newToasts.Add((id, appId, xml, grp));
                 }
                 if (rc != 101) // SQLITE_DONE
                 {
@@ -1185,10 +1322,19 @@ public sealed partial class NotificationMirrorService : IDisposable
         }
     }
 
-    private static bool IsBlockedSelfSource(string appId)
+    public static bool IsBlockedSelfSource(string appId)
     {
         if (string.IsNullOrWhiteSpace(appId)) return false;
-        return appId.Contains("Osmium", StringComparison.OrdinalIgnoreCase);
+        return appId.Contains("Osmium", StringComparison.OrdinalIgnoreCase) ||
+               appId.Contains("Nectarlink", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsOsmiumMirroredToastXml(string xml)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return false;
+        return xml.Contains("osmium_mirror", StringComparison.OrdinalIgnoreCase) ||
+               xml.Contains("action=open_notifications", StringComparison.OrdinalIgnoreCase) ||
+               xml.Contains("Osmium Next ·", StringComparison.OrdinalIgnoreCase);
     }
 
     public static (string Title, string Body) ParseWindowsToastXml(string xml)
@@ -1220,6 +1366,7 @@ public sealed partial class NotificationMirrorService : IDisposable
         if (lower.Contains("openai.codex") || lower.Contains("codex")) return "Codex";
         if (lower.Contains("antigravity")) return "Antigravity";
         if (lower.Contains("claude")) return "Claude";
+        if (lower.Contains("hermes")) return "Hermes";
         if (lower.Contains("traycer")) return "Traycer";
         if (lower.Contains("wechat") || lower.Contains("weixin")) return "微信";
         if (lower.Contains("tencent.qq") || lower.EndsWith("qq.exe", StringComparison.Ordinal)) return "QQ";

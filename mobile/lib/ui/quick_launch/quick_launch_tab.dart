@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
@@ -1226,6 +1228,15 @@ class _AddRemoteQuickAppSheet extends StatefulWidget {
 
 class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
   late String _hostDeviceId;
+  bool _customPathMode = false;
+
+  // Auto-scan mode state
+  bool _scanning = false;
+  List<Map<String, dynamic>> _scannedApps = const [];
+  final TextEditingController _scanSearchCtrl = TextEditingController();
+  String _scanQuery = '';
+
+  // Custom path browser mode state
   String _currentPath = '';
   String _parentPath = '';
   List<QuickLaunchBrowseEntry> _dirs = const [];
@@ -1250,14 +1261,64 @@ class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
     _hostDeviceId = matched
         ? DeviceIdentity.normalizeDeviceId(widget.initialDeviceId)
         : DeviceIdentity.normalizeDeviceId(widget.hosts.first.deviceId);
-    unawaited(_browse(''));
+    unawaited(_scanApps());
   }
 
   @override
   void dispose() {
+    _scanSearchCtrl.dispose();
     _pathCtrl.dispose();
     _nameCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _scanApps({bool forceRefresh = false}) async {
+    setState(() {
+      _scanning = true;
+      _error = '';
+    });
+    final res = await widget.app.scanRemoteInstalledApps(
+      _hostDeviceId,
+      forceRefresh: forceRefresh,
+    );
+    if (!mounted) return;
+    setState(() {
+      _scanning = false;
+      if (res.ok) {
+        _scannedApps = res.apps;
+      } else {
+        _scannedApps = const [];
+        _error = res.error;
+      }
+    });
+  }
+
+  void _selectScannedApp(Map<String, dynamic> app) {
+    final name = (app['name'] ?? '').toString().trim();
+    final exePath = (app['exePath'] ?? '').toString().trim();
+    final icon = (app['iconData'] ?? '').toString().trim();
+    if (exePath.isEmpty) return;
+    OsmiumHaptics.selection();
+    setState(() {
+      _validatedPath = exePath;
+      _pathCtrl.text = exePath;
+      _nameCtrl.text = name.isNotEmpty ? name : exePath;
+      _iconData = icon;
+      _error = '';
+    });
+  }
+
+  Uint8List? _tryDecodeIcon(String uri) {
+    final trimmed = uri.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final comma = trimmed.indexOf(',');
+      final b64 = comma >= 0 ? trimmed.substring(comma + 1) : trimmed;
+      final bytes = base64Decode(b64);
+      return bytes.isNotEmpty ? bytes : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _browse(String path) async {
@@ -1399,8 +1460,16 @@ class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
                         _iconData = '';
                         _pathCtrl.clear();
                         _nameCtrl.clear();
+                        _scannedApps = const [];
+                        _dirs = const [];
+                        _exes = const [];
+                        _currentPath = '';
                       });
-                      unawaited(_browse(''));
+                      if (_customPathMode) {
+                        unawaited(_browse(''));
+                      } else {
+                        unawaited(_scanApps());
+                      }
                     },
                   ),
                   const SizedBox(width: 8),
@@ -1409,82 +1478,322 @@ class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
             ),
           ),
           const SizedBox(height: 10),
-          // Remote browser breadcrumb + list
-          Row(
-            children: [
-              if (_currentPath.isNotEmpty)
-                IconButton(
-                  onPressed: _loading ? null : () => unawaited(_browse(_parentPath)),
-                  icon: const Icon(Icons.arrow_upward_rounded, size: 18),
-                  tooltip: '上级目录',
-                ),
-              Expanded(
-                child: Text(
-                  _currentPath.isEmpty ? '选择磁盘或文件夹' : _currentPath,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: OsmiumTheme.fontFamily,
-                    fontSize: 12,
-                    color: colors.onSurface.withValues(alpha: 0.65),
+          // Mode switch: Auto-Scan Installed Apps vs Custom Path Browser
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: colors.onSurface.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () {
+                      if (!_customPathMode) return;
+                      OsmiumHaptics.selection();
+                      setState(() {
+                        _customPathMode = false;
+                        _error = '';
+                      });
+                      if (_scannedApps.isEmpty) {
+                        unawaited(_scanApps());
+                      }
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      decoration: BoxDecoration(
+                        color: !_customPathMode
+                            ? colors.primary
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.radar_rounded,
+                            size: 15,
+                            color: !_customPathMode
+                                ? Colors.white
+                                : colors.onSurface.withValues(alpha: 0.72),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            '自动扫描程序',
+                            style: TextStyle(
+                              fontFamily: OsmiumTheme.fontFamily,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: !_customPathMode
+                                  ? Colors.white
+                                  : colors.onSurface.withValues(alpha: 0.72),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          SizedBox(
-            height: 190,
-            child: _loading
-                ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                : ListView(
-                    children: [
-                      for (final d in _dirs)
-                        ListTile(
-                          dense: true,
-                          leading: Icon(
-                            d.isDrive
-                                ? Icons.storage_rounded
-                                : Icons.folder_rounded,
-                            size: 18,
-                            color: colors.primary,
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () {
+                      if (_customPathMode) return;
+                      OsmiumHaptics.selection();
+                      setState(() {
+                        _customPathMode = true;
+                        _error = '';
+                      });
+                      if (_dirs.isEmpty && _exes.isEmpty) {
+                        unawaited(_browse(''));
+                      }
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      decoration: BoxDecoration(
+                        color: _customPathMode
+                            ? colors.primary
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.folder_open_rounded,
+                            size: 15,
+                            color: _customPathMode
+                                ? Colors.white
+                                : colors.onSurface.withValues(alpha: 0.72),
                           ),
-                          title: Text(d.name, maxLines: 1),
-                          onTap: () => unawaited(_browse(d.path)),
-                        ),
-                      for (final exe in _exes)
-                        ListTile(
-                          dense: true,
-                          leading: const Icon(
-                            Icons.apps_rounded,
-                            size: 18,
-                            color: Color(0xFF22C55E),
+                          const SizedBox(width: 5),
+                          Text(
+                            '自定义路径',
+                            style: TextStyle(
+                              fontFamily: OsmiumTheme.fontFamily,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: _customPathMode
+                                  ? Colors.white
+                                  : colors.onSurface.withValues(alpha: 0.72),
+                            ),
                           ),
-                          title: Text(exe.name, maxLines: 1),
-                          subtitle: Text(
-                            exe.path,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 11),
-                          ),
-                          onTap: () => unawaited(_validatePath(exe.path)),
-                        ),
-                    ],
+                        ],
+                      ),
+                    ),
                   ),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _pathCtrl,
-            decoration: InputDecoration(
-              labelText: '程序路径 (.exe)',
-              isDense: true,
-              suffixIcon: TextButton(
-                onPressed: _loading
-                    ? null
-                    : () => unawaited(_validatePath(_pathCtrl.text)),
-                child: const Text('校验'),
-              ),
+                ),
+              ],
             ),
           ),
+          const SizedBox(height: 10),
+          if (!_customPathMode) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _scanSearchCtrl,
+                    onChanged: (v) => setState(() => _scanQuery = v.trim()),
+                    decoration: const InputDecoration(
+                      hintText: '搜索电脑已安装程序…',
+                      prefixIcon: Icon(Icons.search_rounded, size: 18),
+                      isDense: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  tooltip: '重新扫描',
+                  onPressed: _scanning
+                      ? null
+                      : () => unawaited(_scanApps(forceRefresh: true)),
+                  icon: const Icon(Icons.refresh_rounded, size: 20),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              height: 210,
+              child: _scanning
+                  ? const Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(strokeWidth: 2),
+                          SizedBox(height: 8),
+                          Text('正在扫描目标电脑已安装程序…', style: TextStyle(fontSize: 12)),
+                        ],
+                      ),
+                    )
+                  : () {
+                      final q = _scanQuery.toLowerCase();
+                      final filtered = q.isEmpty
+                          ? _scannedApps
+                          : _scannedApps
+                              .where((a) {
+                                final n = (a['name'] ?? '').toString().toLowerCase();
+                                final p = (a['exePath'] ?? '').toString().toLowerCase();
+                                return n.contains(q) || p.contains(q);
+                              })
+                              .toList(growable: false);
+                      if (filtered.isEmpty) {
+                        return Center(
+                          child: Text(
+                            _scannedApps.isEmpty
+                                ? '未能扫描到程序，可切换「自定义路径」手动选择'
+                                : '未找到匹配的程序',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: colors.onSurface.withValues(alpha: 0.6),
+                            ),
+                          ),
+                        );
+                      }
+                      return ListView.builder(
+                        itemCount: filtered.length,
+                        itemBuilder: (_, idx) {
+                          final app = filtered[idx];
+                          final name = (app['name'] ?? '').toString();
+                          final exePath = (app['exePath'] ?? '').toString();
+                          final iconBytes = _tryDecodeIcon(
+                            (app['iconData'] ?? '').toString(),
+                          );
+                          final isSelected = _validatedPath.isNotEmpty &&
+                              _validatedPath.toLowerCase() ==
+                                  exePath.toLowerCase();
+                          return ListTile(
+                            dense: true,
+                            selected: isSelected,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            leading: iconBytes != null
+                                ? ClipRRect(
+                                    borderRadius: BorderRadius.circular(7),
+                                    child: Image.memory(
+                                      iconBytes,
+                                      width: 28,
+                                      height: 28,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  )
+                                : Icon(
+                                    Icons.apps_rounded,
+                                    size: 22,
+                                    color: colors.primary,
+                                  ),
+                            title: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                            subtitle: Text(
+                              exePath,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            trailing: isSelected
+                                ? const Icon(
+                                    Icons.check_circle_rounded,
+                                    color: Color(0xFF22C55E),
+                                    size: 20,
+                                  )
+                                : null,
+                            onTap: () => _selectScannedApp(app),
+                          );
+                        },
+                      );
+                    }(),
+            ),
+          ] else ...[
+            // Remote browser breadcrumb + list
+            Row(
+              children: [
+                if (_currentPath.isNotEmpty)
+                  IconButton(
+                    onPressed: _loading
+                        ? null
+                        : () => unawaited(_browse(_parentPath)),
+                    icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+                    tooltip: '上级目录',
+                  ),
+                Expanded(
+                  child: Text(
+                    _currentPath.isEmpty ? '选择磁盘或文件夹' : _currentPath,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: 12,
+                      color: colors.onSurface.withValues(alpha: 0.65),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(
+              height: 190,
+              child: _loading
+                  ? const Center(
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : ListView(
+                      children: [
+                        for (final d in _dirs)
+                          ListTile(
+                            dense: true,
+                            leading: Icon(
+                              d.isDrive
+                                  ? Icons.storage_rounded
+                                  : Icons.folder_rounded,
+                              size: 18,
+                              color: colors.primary,
+                            ),
+                            title: Text(d.name, maxLines: 1),
+                            onTap: () => unawaited(_browse(d.path)),
+                          ),
+                        for (final exe in _exes)
+                          ListTile(
+                            dense: true,
+                            leading: const Icon(
+                              Icons.apps_rounded,
+                              size: 18,
+                              color: Color(0xFF22C55E),
+                            ),
+                            title: Text(exe.name, maxLines: 1),
+                            subtitle: Text(
+                              exe.path,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            onTap: () => unawaited(_validatePath(exe.path)),
+                          ),
+                      ],
+                    ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _pathCtrl,
+              decoration: InputDecoration(
+                labelText: '程序路径 (.exe)',
+                isDense: true,
+                suffixIcon: TextButton(
+                  onPressed: _loading
+                      ? null
+                      : () => unawaited(_validatePath(_pathCtrl.text)),
+                  child: const Text('校验'),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           TextField(
             controller: _nameCtrl,

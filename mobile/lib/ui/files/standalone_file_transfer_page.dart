@@ -12,6 +12,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../../core/layout/device_form_factor.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
+import '../../core/models/file_browser_sorter.dart';
 import '../../core/models/osmium_settings.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
@@ -64,6 +65,7 @@ class _StandaloneFileTransferPageState
   String _remoteParent = '';
   String _remoteHostName = '';
   List<RemoteFsEntry> _remoteEntries = const [];
+  FileSortState _remoteSort = const FileSortState();
   final Set<String> _selectedRemotePaths = <String>{};
   String? _focusedRemotePath;
   bool _remoteLoading = false;
@@ -73,7 +75,8 @@ class _StandaloneFileTransferPageState
   // Local device browser state
   String _localPath = PlatformInfo.isAndroid ? '/storage/emulated/0/Download' : '';
   String _localMinRoot = PlatformInfo.isAndroid ? '/storage/emulated/0' : '';
-  List<FileSystemEntity> _localEntries = const [];
+  List<LocalFsItem> _localEntries = const [];
+  FileSortState _localSort = const FileSortState();
   final Set<String> _selectedLocalPaths = <String>{};
   String? _focusedLocalPath;
   bool _localLoading = false;
@@ -701,7 +704,10 @@ class _StandaloneFileTransferPageState
       _remotePath = res.currentPath;
       _remoteParent = res.parentPath;
       if (res.hostName.isNotEmpty) _remoteHostName = res.hostName;
-      _remoteEntries = res.entries;
+      _remoteEntries = FileBrowserSorter.sortRemoteEntries(
+        res.entries,
+        _remoteSort,
+      );
     });
     if (persistPath) {
       unawaited(
@@ -740,17 +746,15 @@ class _StandaloneFileTransferPageState
         return;
       }
       final raw = dir.listSync(followLinks: false);
-      raw.sort((a, b) {
-        final aDir = a is Directory;
-        final bDir = b is Directory;
-        if (aDir != bDir) return aDir ? -1 : 1;
-        return a.path.toLowerCase().compareTo(b.path.toLowerCase());
-      });
+      final items = FileBrowserSorter.sortLocalEntries(
+        raw.map(LocalFsItem.fromEntity).toList(growable: false),
+        _localSort,
+      );
       if (!mounted) return;
       setState(() {
         _localLoading = false;
         _localPath = dir.path;
-        _localEntries = raw;
+        _localEntries = items;
       });
       if (persistPath) {
         unawaited(
@@ -802,6 +806,48 @@ class _StandaloneFileTransferPageState
       setState(() => _tabIndex = 2);
     } else {
       _showBannerToast('发起上传失败，请检查文件读取权限');
+    }
+  }
+
+  void _toggleRemoteSort(FileSortColumn col) {
+    OsmiumHaptics.selection();
+    setState(() {
+      _remoteSort = _remoteSort.toggle(col);
+      _remoteEntries = FileBrowserSorter.sortRemoteEntries(
+        _remoteEntries,
+        _remoteSort,
+      );
+    });
+  }
+
+  void _toggleLocalSort(FileSortColumn col) {
+    OsmiumHaptics.selection();
+    setState(() {
+      _localSort = _localSort.toggle(col);
+      _localEntries = FileBrowserSorter.sortLocalEntries(
+        _localEntries,
+        _localSort,
+      );
+    });
+  }
+
+  Future<void> _pickAndUploadPhotos() async {
+    final ctrl = _controller;
+    if (ctrl == null || ctrl.phase != SessionPhase.streaming) return;
+    OsmiumHaptics.selection();
+    final paths = await ref.read(platformBridgeProvider).pickPhotosMedia();
+    if (paths.isEmpty || !mounted) return;
+    final targetDir = _remotePath.isNotEmpty ? _remotePath : null;
+    final gid = await ctrl.sendDirectPaths(
+      paths,
+      targetDirectory: targetDir,
+    );
+    if (!mounted) return;
+    if (gid != null) {
+      _showBannerToast('已加入 ${paths.length} 张相册媒体上传');
+      setState(() => _tabIndex = 2);
+    } else {
+      _showBannerToast('发起相册上传失败，请检查相册权限');
     }
   }
 
@@ -1505,7 +1551,7 @@ class _StandaloneFileTransferPageState
                 if (isFailed) ...[
                   const SizedBox(width: 12),
                   MiuixTextButton(
-                    '重试连接',
+                    '重新连接',
                     onPressed: _startConnection,
                     colors: MiuixButtonDefaults.buttonColorsPrimary(context),
                   ),
@@ -1518,11 +1564,79 @@ class _StandaloneFileTransferPageState
     );
   }
 
+  Widget _buildSortHeaderBar({
+    required FileSortState state,
+    required ValueChanged<FileSortColumn> onToggle,
+    required MiuixColors colors,
+    required String keyPrefix,
+  }) {
+    final cols = const [
+      (FileSortColumn.name, '名称'),
+      (FileSortColumn.modified, '修改日期'),
+      (FileSortColumn.type, '类型'),
+      (FileSortColumn.size, '大小'),
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainer.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          children: [
+            for (final (col, label) in cols)
+              Expanded(
+                flex: col == FileSortColumn.name ? 3 : 2,
+                child: GestureDetector(
+                  key: ValueKey<String>('${keyPrefix}_sort_${col.name}'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => onToggle(col),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: state.column == col
+                          ? colors.primary.withValues(alpha: 0.16)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    alignment: col == FileSortColumn.size
+                        ? Alignment.centerRight
+                        : Alignment.centerLeft,
+                    child: Text(
+                      '$label${state.indicatorFor(col)}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: 11.5,
+                        fontWeight: state.column == col
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: state.column == col
+                            ? colors.primary
+                            : colors.onSurfaceVariantSummary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildRemoteBrowserTab(MiuixColors colors, bool isDark) {
     final selectedCount = _selectedRemotePaths.length;
     return Column(
       children: [
-        Padding(
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
           child: Row(
             children: [
@@ -1547,8 +1661,17 @@ class _StandaloneFileTransferPageState
                   colors: colors,
                   onTap: () => setState(() => _mkdirDialogVisible = true),
                 ),
+                const SizedBox(width: 6),
               ],
-              const Spacer(),
+              _SmallPillBtn(
+                key: const ValueKey<String>('standalone_upload_photos_btn'),
+                icon: Icons.photo_library_rounded,
+                label: '相册',
+                accent: true,
+                colors: colors,
+                onTap: _pickAndUploadPhotos,
+              ),
+              const SizedBox(width: 6),
               _SmallPillBtn(
                 icon: Icons.upload_file_rounded,
                 label: '传文件',
@@ -1581,6 +1704,12 @@ class _StandaloneFileTransferPageState
               ),
             ),
           ),
+        ),
+        _buildSortHeaderBar(
+          state: _remoteSort,
+          onToggle: _toggleRemoteSort,
+          colors: colors,
+          keyPrefix: 'remote',
         ),
         Expanded(
           child: _remoteLoading
@@ -1722,11 +1851,29 @@ class _StandaloneFileTransferPageState
                                           ),
                                           const SizedBox(height: 2),
                                           Text(
-                                            e.isDirectory || e.isDrive
-                                                ? (e.typeLabel.isNotEmpty
-                                                      ? '${e.typeLabel} · 双击进入'
-                                                      : '文件夹 · 双击进入')
-                                                : '${_formatBytes(e.sizeBytes)} · 双击打开',
+                                            () {
+                                              final date =
+                                                  FileBrowserSorter.formatShortDate(
+                                                    e.modifiedUtcMs,
+                                                  );
+                                              if (e.isDirectory || e.isDrive) {
+                                                final base = e.typeLabel.isNotEmpty
+                                                    ? e.typeLabel
+                                                    : '文件夹';
+                                                return date.isNotEmpty
+                                                    ? '$base · $date'
+                                                    : '$base · 双击进入';
+                                              }
+                                              final type = e.typeLabel.isNotEmpty
+                                                  ? e.typeLabel
+                                                  : FileBrowserSorter
+                                                        .extensionTypeLabel(
+                                                          e.name,
+                                                        );
+                                              return '${_formatBytes(e.sizeBytes)} · $type${date.isNotEmpty ? " · $date" : ""}';
+                                            }(),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: OsmiumTheme.monoStyle(
                                               fontSize: 11.5,
                                               color:
@@ -1836,6 +1983,15 @@ class _StandaloneFileTransferPageState
           child: Row(
             children: [
               _SmallPillBtn(
+                key: const ValueKey<String>('standalone_local_photos_btn'),
+                icon: Icons.photo_library_rounded,
+                label: '相册',
+                accent: true,
+                colors: colors,
+                onTap: _pickAndUploadPhotos,
+              ),
+              const SizedBox(width: 6),
+              _SmallPillBtn(
                 icon: Icons.upload_file_rounded,
                 label: PlatformInfo.isIOS ? '从「文件」选文件' : '系统选文件',
                 accent: true,
@@ -1909,6 +2065,12 @@ class _StandaloneFileTransferPageState
             ],
           ),
         ),
+        _buildSortHeaderBar(
+          state: _localSort,
+          onToggle: _toggleLocalSort,
+          colors: colors,
+          keyPrefix: 'local',
+        ),
         Expanded(
           child: _localLoading
               ? const Center(child: CircularProgressIndicator(strokeWidth: 2.4))
@@ -1955,17 +2117,15 @@ class _StandaloneFileTransferPageState
                   itemCount: _localEntries.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 6),
                   itemBuilder: (_, idx) {
-                    final entity = _localEntries[idx];
-                    final isDir = entity is Directory;
-                    final name = entity.path.split(Platform.pathSeparator).last;
-                    final selected = _selectedLocalPaths.contains(entity.path);
-                    final focused = _focusedLocalPath == entity.path;
-                    int size = -1;
-                    if (!isDir && entity is File) {
-                      try {
-                        size = entity.lengthSync();
-                      } catch (_) {}
-                    }
+                    final item = _localEntries[idx];
+                    final isDir = item.isDirectory;
+                    final name = item.name;
+                    final selected = _selectedLocalPaths.contains(item.path);
+                    final focused = _focusedLocalPath == item.path;
+                    final size = item.sizeBytes;
+                    final date = FileBrowserSorter.formatShortDate(
+                      item.modifiedUtcMs,
+                    );
                     return Material(
                       color: selected
                           ? colors.primary.withValues(
@@ -1985,9 +2145,9 @@ class _StandaloneFileTransferPageState
                               OsmiumHaptics.selection();
                               setState(() {
                                 if (selected) {
-                                  _selectedLocalPaths.remove(entity.path);
+                                  _selectedLocalPaths.remove(item.path);
                                 } else {
-                                  _selectedLocalPaths.add(entity.path);
+                                  _selectedLocalPaths.add(item.path);
                                 }
                               });
                             },
@@ -2019,15 +2179,15 @@ class _StandaloneFileTransferPageState
                               onTap: () {
                                 OsmiumHaptics.selection();
                                 setState(
-                                  () => _focusedLocalPath = entity.path,
+                                  () => _focusedLocalPath = item.path,
                                 );
                               },
                               onDoubleTap: () {
                                 OsmiumHaptics.confirm();
                                 if (isDir) {
-                                  unawaited(_loadLocalDirectory(entity.path));
+                                  unawaited(_loadLocalDirectory(item.path));
                                 } else {
-                                  unawaited(_openLocalFile(entity.path));
+                                  unawaited(_openLocalFile(item.path));
                                 }
                               },
                               child: Padding(
@@ -2069,8 +2229,12 @@ class _StandaloneFileTransferPageState
                                           const SizedBox(height: 2),
                                           Text(
                                             isDir
-                                                ? '文件夹 · 双击进入'
-                                                : '${_formatBytes(size)} · 双击打开',
+                                                ? (date.isNotEmpty
+                                                      ? '文件夹 · $date'
+                                                      : '文件夹 · 双击进入')
+                                                : '${_formatBytes(size)} · ${item.typeLabel}${date.isNotEmpty ? " · $date" : ""}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: OsmiumTheme.monoStyle(
                                               fontSize: 11.5,
                                               color:
@@ -2486,6 +2650,7 @@ class _StandaloneFileTransferPageState
 
 class _SmallPillBtn extends StatelessWidget {
   const _SmallPillBtn({
+    super.key,
     required this.icon,
     required this.label,
     required this.colors,

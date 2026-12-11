@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Osmium.App.Services;
 using Osmium.Core.Models;
+using Osmium.Core.Services;
 using Windows.System;
 using Windows.UI;
 
@@ -72,6 +73,10 @@ public sealed partial class QuickLaunchPage : Page
     private string _wizardParentPath = string.Empty;
     private string? _wizardValidatedExePath;
     private string? _wizardValidatedIconData;
+    private bool _wizardCustomPathMode;
+    private bool _wizardScanningApps;
+    private List<ScannedAppItem> _wizardScannedApps = [];
+    private bool _suppressWizardModeToggle;
 
     private static Geometry CreateGeometry(string pathData)
         => (Geometry)Microsoft.UI.Xaml.Markup.XamlBindingHelper.ConvertValue(typeof(Geometry), pathData);
@@ -118,6 +123,14 @@ public sealed partial class QuickLaunchPage : Page
         _wizardParentPath = string.Empty;
         _wizardValidatedExePath = null;
         _wizardValidatedIconData = null;
+        _wizardCustomPathMode = false;
+        _wizardScannedApps = [];
+        _suppressWizardModeToggle = true;
+        WizardCustomPathSwitch.IsOn = false;
+        _suppressWizardModeToggle = false;
+        ApplyWizardPathModeVisuals();
+        WizardScanSearchBox.Text = string.Empty;
+        WizardScannedAppsList.Items.Clear();
         WizardPathBox.Text = string.Empty;
         WizardAppNameBox.Text = string.Empty;
         WizardBrowserList.Items.Clear();
@@ -260,13 +273,247 @@ public sealed partial class QuickLaunchPage : Page
         _wizardParentPath = string.Empty;
         _wizardValidatedExePath = null;
         _wizardValidatedIconData = null;
+        _wizardCustomPathMode = false;
+        _wizardScannedApps = [];
+        _suppressWizardModeToggle = true;
+        WizardCustomPathSwitch.IsOn = false;
+        _suppressWizardModeToggle = false;
+        ApplyWizardPathModeVisuals();
+        WizardScanSearchBox.Text = string.Empty;
+        WizardScannedAppsList.Items.Clear();
         WizardPathBox.Text = string.Empty;
         WizardSelectedHostCaption.Text = host.DisplayName;
         WizardCandidateHintText.Visibility = Visibility.Collapsed;
         HideWizardError();
 
         TransitionWizardStep(1, forward: true);
-        _ = BrowseWizardPathAsync(string.Empty);
+        if (_wizardCustomPathMode)
+        {
+            _ = BrowseWizardPathAsync(string.Empty);
+        }
+        else
+        {
+            _ = ScanWizardHostAppsAsync(forceRefresh: false);
+        }
+    }
+
+    private void ApplyWizardPathModeVisuals()
+    {
+        WizardAutoScanPanel.Visibility = _wizardCustomPathMode ? Visibility.Collapsed : Visibility.Visible;
+        WizardCustomPathPanel.Visibility = _wizardCustomPathMode ? Visibility.Visible : Visibility.Collapsed;
+
+        var primaryFg = Application.Current.Resources["TextFillColorPrimaryBrush"] as Brush;
+        var secondaryFg = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush;
+        WizardModeScanLabel.FontWeight = !_wizardCustomPathMode
+            ? Microsoft.UI.Text.FontWeights.SemiBold
+            : Microsoft.UI.Text.FontWeights.Normal;
+        WizardModeCustomLabel.FontWeight = _wizardCustomPathMode
+            ? Microsoft.UI.Text.FontWeights.SemiBold
+            : Microsoft.UI.Text.FontWeights.Normal;
+        if (primaryFg != null && secondaryFg != null)
+        {
+            WizardModeScanLabel.Foreground = !_wizardCustomPathMode ? primaryFg : secondaryFg;
+            WizardModeCustomLabel.Foreground = _wizardCustomPathMode ? primaryFg : secondaryFg;
+        }
+        if (_wizardStep == 1)
+        {
+            BtnQlWizardPrimary.Visibility = _wizardCustomPathMode ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void WizardCustomPathSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressWizardModeToggle) return;
+        _wizardCustomPathMode = WizardCustomPathSwitch.IsOn;
+        ApplyWizardPathModeVisuals();
+        if (_wizardStep != 1 || string.IsNullOrEmpty(_wizardHostDeviceId)) return;
+
+        if (_wizardCustomPathMode)
+        {
+            if (WizardBrowserList.Items.Count == 0)
+            {
+                _ = BrowseWizardPathAsync(string.Empty);
+            }
+        }
+        else if (_wizardScannedApps.Count == 0)
+        {
+            _ = ScanWizardHostAppsAsync(forceRefresh: false);
+        }
+    }
+
+    private void WizardRescanBtn_Click(object sender, RoutedEventArgs e)
+        => _ = ScanWizardHostAppsAsync(forceRefresh: true);
+
+    private void WizardScanSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+        => RebuildScannedAppsList();
+
+    private async Task ScanWizardHostAppsAsync(bool forceRefresh)
+    {
+        if (_wizardScanningApps || string.IsNullOrEmpty(_wizardHostDeviceId)) return;
+        _wizardScanningApps = true;
+        HideWizardError();
+        WizardScanRing.IsActive = true;
+        WizardScanRing.Visibility = Visibility.Visible;
+        WizardRescanBtn.IsEnabled = false;
+        WizardScanStatusText.Text = $"正在自动扫描 {_wizardHostDisplayName} 已安装程序…";
+        try
+        {
+            var scanned = await App.Engine.QuickLaunch.ScanInstalledAppsAsync(_wizardHostDeviceId, forceRefresh);
+            _wizardScannedApps = scanned;
+            RebuildScannedAppsList();
+            WizardScanStatusText.Text = scanned.Count > 0
+                ? $"已扫描到 {scanned.Count} 个程序（点击任意程序即可一键添加，或切换右侧开关手动输入路径）"
+                : "未扫描到可添加程序，请点击右侧开关切换至「自定义路径」手动选择";
+        }
+        catch (Exception ex)
+        {
+            WizardScanStatusText.Text = $"自动扫描失败：{ex.Message}，可切换至「自定义路径」手动选择";
+        }
+        finally
+        {
+            _wizardScanningApps = false;
+            WizardScanRing.IsActive = false;
+            WizardScanRing.Visibility = Visibility.Collapsed;
+            WizardRescanBtn.IsEnabled = true;
+        }
+    }
+
+    private void RebuildScannedAppsList()
+    {
+        string q = (WizardScanSearchBox.Text ?? string.Empty).Trim();
+        var filtered = string.IsNullOrEmpty(q)
+            ? _wizardScannedApps
+            : _wizardScannedApps.Where(a =>
+                a.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                a.ExePath.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        WizardScannedAppsList.Items.Clear();
+        foreach (var app in filtered)
+        {
+            WizardScannedAppsList.Items.Add(BuildScannedAppRow(app));
+        }
+    }
+
+    private FrameworkElement BuildScannedAppRow(ScannedAppItem app)
+    {
+        var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(6, 5, 6, 5), Tag = app };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var iconHost = new Border
+        {
+            Width = 30,
+            Height = 30,
+            CornerRadius = new CornerRadius(7),
+            Background = Application.Current.Resources["SubtleFillColorSecondaryBrush"] as Brush,
+            Child = new TextBlock
+            {
+                Text = string.IsNullOrEmpty(app.Name) ? "A" : app.Name[..1].ToUpperInvariant(),
+                FontSize = 13,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        if (!string.IsNullOrWhiteSpace(app.IconDataUri))
+        {
+            _ = LoadScannedIconAsync(iconHost, app.IconDataUri);
+        }
+        Grid.SetColumn(iconHost, 0);
+        row.Children.Add(iconHost);
+
+        var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
+        textStack.Children.Add(new TextBlock
+        {
+            Text = app.Name,
+            FontSize = 13,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        textStack.Children.Add(new TextBlock
+        {
+            Text = app.ExePath,
+            FontSize = 11,
+            Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        Grid.SetColumn(textStack, 1);
+        row.Children.Add(textStack);
+
+        var badge = new Border
+        {
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(7, 2, 7, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = Application.Current.Resources["SubtleFillColorSecondaryBrush"] as Brush,
+            Child = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(app.Source) ? "已扫描" : app.Source,
+                FontSize = 10.5,
+                Foreground = Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush
+            }
+        };
+        Grid.SetColumn(badge, 2);
+        row.Children.Add(badge);
+
+        return row;
+    }
+
+    private async Task LoadScannedIconAsync(Border host, string iconDataUri)
+    {
+        try
+        {
+            if (!_iconCache.TryGetValue(iconDataUri, out var bmp))
+            {
+                bmp = await DecodeDataUriToBitmapAsync(iconDataUri);
+                if (bmp != null) _iconCache[iconDataUri] = bmp;
+            }
+            if (bmp != null)
+            {
+                host.Child = new Image
+                {
+                    Source = bmp,
+                    Width = 24,
+                    Height = 24,
+                    Stretch = Stretch.Uniform
+                };
+            }
+        }
+        catch { }
+    }
+
+    private async void WizardScannedAppsList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (_wizardBusy) return;
+        if (e.ClickedItem is FrameworkElement fe && fe.Tag is ScannedAppItem app)
+        {
+            WizardPathBox.Text = app.ExePath;
+            if (!string.IsNullOrWhiteSpace(app.IconDataUri))
+            {
+                _wizardValidatedExePath = app.ExePath;
+                _wizardValidatedIconData = app.IconDataUri;
+                WizardConfirmHostText.Text = _wizardHostDisplayName;
+                WizardConfirmPathText.Text = app.ExePath;
+                WizardAppNameBox.Text = app.Name;
+
+                WizardPreviewIcon.Source = null;
+                WizardPreviewFallback.Visibility = Visibility.Visible;
+                var bmp = await DecodeDataUriToBitmapAsync(app.IconDataUri);
+                if (bmp != null)
+                {
+                    _iconCache[app.IconDataUri] = bmp;
+                    WizardPreviewIcon.Source = bmp;
+                    WizardPreviewFallback.Visibility = Visibility.Collapsed;
+                }
+                TransitionWizardStep(2, forward: true);
+                DispatcherQueue.TryEnqueue(() => WizardAppNameBox.Focus(FocusState.Programmatic));
+            }
+            else
+            {
+                await ValidateAndAdvanceAsync(app.ExePath);
+            }
+        }
     }
 
     private void TransitionWizardStep(int targetStep, bool forward)
@@ -353,7 +600,7 @@ public sealed partial class QuickLaunchPage : Page
         }
         else if (_wizardStep == 1)
         {
-            BtnQlWizardPrimary.Visibility = Visibility.Visible;
+            BtnQlWizardPrimary.Visibility = _wizardCustomPathMode ? Visibility.Visible : Visibility.Collapsed;
             BtnQlWizardPrimaryText.Text = LocalizationService.GetString("QL_StepNextBtn");
             BtnQlWizardPrimaryIcon.Visibility = Visibility.Visible;
         }

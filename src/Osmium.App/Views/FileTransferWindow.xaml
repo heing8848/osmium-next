@@ -10,8 +10,8 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="36" />
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="215" />
+            <RowDefinition Height="0.72*" MinHeight="240" />
+            <RowDefinition Height="0.28*" MinHeight="120" MaxHeight="220" />
         </Grid.RowDefinitions>
 
         <!-- Custom Title Bar -->
@@ -231,10 +231,54 @@
                                   MinWidth="0" Padding="0"
                                   VerticalAlignment="Center"
                                   Click="LocalSelectAllCheck_Click" />
-                        <TextBlock Grid.Column="1" Text="名称" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="2" Text="修改日期" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="3" Text="类型" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="4" Text="大小" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                        <Button x:Name="LocalSortNameBtn"
+                                Grid.Column="1"
+                                Click="LocalSortHeader_Click"
+                                Tag="Name"
+                                Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                Padding="2,4" CornerRadius="4">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock x:Name="LocalSortNameText" Text="名称" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <TextBlock x:Name="LocalSortNameArrow" Text="▲" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="LocalSortModifiedBtn"
+                                Grid.Column="2"
+                                Click="LocalSortHeader_Click"
+                                Tag="Modified"
+                                Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                Padding="2,4" CornerRadius="4">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock x:Name="LocalSortModifiedText" Text="修改日期" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock x:Name="LocalSortModifiedArrow" Text="" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="LocalSortTypeBtn"
+                                Grid.Column="3"
+                                Click="LocalSortHeader_Click"
+                                Tag="Type"
+                                Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                Padding="2,4" CornerRadius="4">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock x:Name="LocalSortTypeText" Text="类型" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock x:Name="LocalSortTypeArrow" Text="" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="LocalSortSizeBtn"
+                                Grid.Column="4"
+                                Click="LocalSortHeader_Click"
+                                Tag="Size"
+                                Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Right"
+                                Padding="2,4" CornerRadius="4">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock x:Name="LocalSortSizeArrow" Text="" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="LocalSortSizeText" Text="大小" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Button>
                     </Grid>
 
                     <!-- Local File List -->
@@ -380,10 +424,54 @@
                                   MinWidth="0" Padding="0"
                                   VerticalAlignment="Center"
                                   Click="RemoteSelectAllCheck_Click" />
-                        <TextBlock Grid.Column="1" Text="名称" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="2" Text="修改日期" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="3" Text="类型" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="4" Text="大小" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                        <Button x:Name="RemoteSortNameBtn"
+                                Grid.Column="1"
+                                Click="RemoteSortHeader_Click"
+                                Tag="Name"
+                                Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                Padding="2,4" CornerRadius="4">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock x:Name="RemoteSortNameText" Text="名称" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <TextBlock x:Name="RemoteSortNameArrow" Text="▲" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RemoteSortModifiedBtn"
+                                Grid.Column="2"
+                                Click="RemoteSortHeader_Click"
+                                Tag="Modified"
+                                Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                Padding="2,4" CornerRadius="4">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock x:Name="RemoteSortModifiedText" Text="修改日期" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock x:Name="RemoteSortModifiedArrow" Text="" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RemoteSortTypeBtn"
+                                Grid.Column="3"
+                                Click="RemoteSortHeader_Click"
+                                Tag="Type"
+                                Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                Padding="2,4" CornerRadius="4">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock x:Name="RemoteSortTypeText" Text="类型" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock x:Name="RemoteSortTypeArrow" Text="" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RemoteSortSizeBtn"
+                                Grid.Column="4"
+                                Click="RemoteSortHeader_Click"
+                                Tag="Size"
+                                Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Right"
+                                Padding="2,4" CornerRadius="4">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <TextBlock x:Name="RemoteSortSizeArrow" Text="" FontSize="9" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center" />
+                                <TextBlock x:Name="RemoteSortSizeText" Text="大小" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                        </Button>
                     </Grid>
 
                     <!-- Remote File List + Loading/Error Overlay -->
@@ -463,14 +551,31 @@
                                     Visibility="Collapsed"
                                     HorizontalAlignment="Center"
                                     VerticalAlignment="Center"
-                                    Spacing="8"
+                                    Spacing="10"
                                     Padding="20">
                             <TextBlock x:Name="RemoteErrorText"
                                        FontSize="12.5"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        TextWrapping="Wrap"
                                        TextAlignment="Center" />
-                            <Button Content="重试" Click="RemoteRefreshBtn_Click" HorizontalAlignment="Center" Padding="14,5" />
+                            <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center">
+                                <Button x:Name="RemoteReconnectBtn"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Click="RemoteReconnectBtn_Click"
+                                        Padding="16,6"
+                                        CornerRadius="6"
+                                        Visibility="Collapsed">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE72C;" FontSize="12" />
+                                        <TextBlock Text="重新连接" FontSize="12.5" FontWeight="SemiBold" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="RemoteRetryListBtn"
+                                        Content="刷新重试"
+                                        Click="RemoteRefreshBtn_Click"
+                                        Padding="14,6"
+                                        CornerRadius="6" />
+                            </StackPanel>
                         </StackPanel>
                     </Grid>
                 </Grid>

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/utils/platform_info.dart';
@@ -253,6 +254,36 @@ class PlatformBridge {
           false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Opens the native Photo Library picker:
+  /// - iOS / iPadOS: native `PHPickerViewController` (multi-select photos & videos)
+  /// - Android / macOS: `FilePicker(type: FileType.media, allowMultiple: true)`
+  Future<List<String>> pickPhotosMedia() async {
+    if (PlatformInfo.isIOS) {
+      try {
+        final res = await _methodChannel.invokeListMethod<String>(
+          'pickPhotosMedia',
+        );
+        if (res == null || res.isEmpty) return const [];
+        return res.where((p) => p.isNotEmpty).toList(growable: false);
+      } catch (_) {
+        return const [];
+      }
+    }
+    try {
+      final res = await FilePicker.platform.pickFiles(
+        type: FileType.media,
+        allowMultiple: true,
+      );
+      if (res == null || res.files.isEmpty) return const [];
+      return res.files
+          .map((f) => f.path ?? '')
+          .where((p) => p.isNotEmpty)
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
     }
   }
 

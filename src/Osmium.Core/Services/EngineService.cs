@@ -181,6 +181,14 @@ public sealed class EngineService : IDisposable
         NetworkAutoConfig = new NetworkAutoConfigService(SettingsService, Logging);
         QuickLaunch.AgentHarness = AgentHarness;
         QuickLaunch.NotificationMirror = NotificationMirror;
+        Signaling.DirectAgentRpcHandler = async reqJson =>
+        {
+            var (ok, respJson, reason) = await QuickLaunch.ExecuteLocalAgentOrQuickRpcAsync(reqJson);
+            return ok && !string.IsNullOrWhiteSpace(respJson)
+                ? respJson
+                : System.Text.Json.JsonSerializer.Serialize(new { ok = false, error = reason ?? "RPC_FAILED" });
+        };
+        Signaling.DirectNotifySyncHandler = sinceMs => NotificationMirror.BuildRecentSyncPayloadJson(sinceMs);
 
         AgentHarness.ApprovalRequested += alert =>
         {

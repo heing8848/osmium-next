@@ -209,6 +209,45 @@ jobs:
           flutter pub get
           flutter build ios --release --no-codesign
 
+      - name: Build & embed OsmiumShareExtension.appex (iOS Photos/Files Share Sheet)
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="mobile/build/ios/iphoneos/Runner.app"
+          EXT_SRC="mobile/ios/OsmiumShareExtension"
+          EXT_APPEX="${APP_PATH}/PlugIns/OsmiumShareExtension.appex"
+          rm -rf "${EXT_APPEX}"
+          mkdir -p "${EXT_APPEX}"
+
+          # Sync version & build number with Runner.app so iOS / TrollStore / AltStore accept the extension.
+          SHORT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${APP_PATH}/Info.plist")
+          BUILD_NUM=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "${APP_PATH}/Info.plist")
+          cp "${EXT_SRC}/Info.plist" "${EXT_APPEX}/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${SHORT_VER}" "${EXT_APPEX}/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUM}" "${EXT_APPEX}/Info.plist"
+          printf 'XPC!????' > "${EXT_APPEX}/PkgInfo"
+
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos swiftc \
+            -O \
+            -parse-as-library \
+            -application-extension \
+            -target arm64-apple-ios15.0 \
+            -sdk "${SDK_PATH}" \
+            -module-name OsmiumShareExtension \
+            -Xlinker -e -Xlinker _NSExtensionMain \
+            -framework Foundation \
+            -framework UIKit \
+            -framework UniformTypeIdentifiers \
+            "${EXT_SRC}/ShareViewController.swift" \
+            -o "${EXT_APPEX}/OsmiumShareExtension"
+
+          chmod +x "${EXT_APPEX}/OsmiumShareExtension"
+          plutil -lint "${EXT_APPEX}/Info.plist"
+          file "${EXT_APPEX}/OsmiumShareExtension"
+          lipo -info "${EXT_APPEX}/OsmiumShareExtension"
+          echo "Successfully embedded OsmiumShareExtension.appex (${SHORT_VER}+${BUILD_NUM})"
+
       - name: Verify FFI symbols, iPhone+iPad support, and package IPA
         shell: bash
         run: |

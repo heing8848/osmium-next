@@ -50,11 +50,26 @@ public sealed class AgentMonitorWindow : Window
 
         try
         {
-            AppWindow.Resize(new SizeInt32(980, 660));
+            IntPtr hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            var winId = Win32Interop.GetWindowIdFromWindow(hwnd);
+            uint dpi = GetDpiForWindow(hwnd);
+            double scale = dpi >= 96 ? dpi / 96.0 : 1.0;
+            var work = DisplayArea.GetFromWindowId(winId, DisplayAreaFallback.Primary)?.WorkArea
+                       ?? new RectInt32(0, 0, 1920, 1040);
+            int w = Math.Min((int)Math.Round(1080 * scale), (int)Math.Round(work.Width * 0.88));
+            int h = Math.Min((int)Math.Round(720 * scale), (int)Math.Round(work.Height * 0.85));
+            AppWindow.MoveAndResize(new RectInt32(work.X + (work.Width - w) / 2, work.Y + (work.Height - h) / 2, w, h));
         }
         catch { }
 
-        foreach (var (id, label) in new[] { ("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("hermes", "Hermes") })
+        foreach (var (id, label) in new[]
+                 {
+                     ("antigravity", "Antigravity"),
+                     ("codex", "Codex"),
+                     ("claude", "Claude Code"),
+                     ("hermes", "Hermes"),
+                     ("opencode", "OpenCode")
+                 })
         {
             _harnessSelect.Items.Add(new ComboBoxItem { Tag = id, Content = label });
         }
@@ -245,19 +260,22 @@ public sealed class AgentMonitorWindow : Window
                 foreach (var h in hArr.EnumerateArray())
                 {
                     bool inst = h.TryGetProperty("installed", out var ie) && ie.ValueKind == JsonValueKind.True;
+                    bool running = h.TryGetProperty("running", out var re) && re.ValueKind == JsonValueKind.True;
                     string name = GetStr(h, "name");
                     _harnessBadgesPanel.Children.Add(new Border
                     {
                         CornerRadius = new CornerRadius(999),
                         Padding = new Thickness(8, 2, 8, 2),
-                        Background = new SolidColorBrush(inst
-                            ? Color.FromArgb(40, 34, 197, 94)
-                            : Color.FromArgb(24, 148, 163, 184)),
+                        Background = new SolidColorBrush(running
+                            ? Color.FromArgb(60, 16, 185, 129)
+                            : (inst
+                                ? Color.FromArgb(36, 59, 130, 246)
+                                : Color.FromArgb(24, 148, 163, 184))),
                         Child = new TextBlock
                         {
-                            Text = inst ? $"● {name}" : name,
+                            Text = running ? $"● {name} 运行中" : (inst ? $"● {name}" : name),
                             FontSize = 11,
-                            Opacity = inst ? 1.0 : 0.55
+                            Opacity = (running || inst) ? 1.0 : 0.5
                         }
                     });
                 }
@@ -602,6 +620,9 @@ public sealed class AgentMonitorWindow : Window
 
     private static string GetStr(JsonElement el, string prop)
         => el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? string.Empty) : string.Empty;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
 
     private sealed record SessionEntry(
         string Harness,

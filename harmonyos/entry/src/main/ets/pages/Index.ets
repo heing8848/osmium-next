@@ -203,6 +203,8 @@ struct Index {
 
   @State connected: boolean = false;
   @State connecting: boolean = false;
+  @State wasDisconnected: boolean = false;
+  @State lastConnectedDeviceId: string = '';
   @State statusMessage: string = '就绪 · 手机 / 平板 / 双折·三折叠专属优化';
   @State routeLabel: string = '';
   @State fps: number = 0;
@@ -328,6 +330,8 @@ struct Index {
         onConnected: (_sessionHandle: number, route: string) => {
           this.connecting = false;
           this.connected = true;
+          this.wasDisconnected = false;
+          this.lastConnectedDeviceId = this.targetDeviceId;
           this.routeLabel = route;
           this.statusMessage = `已连接 (${route})`;
         },
@@ -344,6 +348,7 @@ struct Index {
           this.releaseStickyModifiers();
           this.connecting = false;
           this.connected = false;
+          this.wasDisconnected = true;
           this.statusMessage = reason;
         }
       }
@@ -615,6 +620,7 @@ struct Index {
                 this.systemImeVisible = false;
                 this.client.disconnect();
                 this.connected = false;
+                this.wasDisconnected = true;
                 this.statusMessage = '已主动断开连接';
               })
           }
@@ -1016,7 +1022,33 @@ struct Index {
       }
       .width('100%')
 
-      Button(this.connecting ? '连接中...' : '立即连接')
+      if (this.wasDisconnected && this.lastConnectedDeviceId.length > 0 && !this.connecting) {
+        Column({ space: 8 }) {
+          Text(`连接已断开：${this.statusMessage}`)
+            .fontSize(12.5)
+            .fontColor('#FCA5A5')
+            .textAlign(TextAlign.Center)
+          Button('重新连接')
+            .width('100%')
+            .height(44)
+            .borderRadius(12)
+            .backgroundColor('#059669')
+            .fontColor('#FFFFFF')
+            .onClick(() => {
+              if (this.targetDeviceId.trim().length === 0) {
+                this.targetDeviceId = this.lastConnectedDeviceId;
+              }
+              this.wasDisconnected = false;
+              this.startConnect();
+            })
+        }
+        .width('100%')
+        .padding(12)
+        .backgroundColor('#291820')
+        .borderRadius(14)
+      }
+
+      Button(this.connecting ? '连接中...' : (this.wasDisconnected ? '重新连接' : '立即连接'))
         .width('100%')
         .height(46)
         .borderRadius(12)
@@ -1024,6 +1056,7 @@ struct Index {
         .fontColor('#FFFFFF')
         .enabled(!this.connecting)
         .onClick(() => {
+          this.wasDisconnected = false;
           this.startConnect();
         })
 

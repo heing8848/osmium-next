@@ -613,7 +613,10 @@ class RemoteSessionController extends ChangeNotifier {
     var curLtoken = ltoken;
     var curCaptchaRetried = captchaRetried;
     var curAuthRetried = authRetried;
-    var preferDirectFallback = false;
+    // Standalone File Transfer prefers DirectPeerSignaling (LAN/Tailscale TCP 47991) FIRST so
+    // `fileTransferOnly: true` is preserved verbatim and never collides with an active cloud
+    // remote desktop session on the same host (falls back immediately to Cloud Signaling over WAN).
+    var preferDirectFallback = req.fileTransferOnly;
 
     for (var round = 1; !aborted(); round++) {
       Uint8List? directToken;
@@ -633,11 +636,15 @@ class RemoteSessionController extends ChangeNotifier {
           signaling.state != SignalingConnectionState.connected) {
         _setPhase(
           SessionPhase.requesting,
-          preferDirectFallback
-              ? '云端提示目标离线或超时，正在探测局域网/Tailscale无中心直连…'
-              : (signaling.isUpstreamGatewayError
-                  ? '官方信令服务器暂时异常（429/502），正在探测局域网/Tailscale无中心直连…'
-                  : '信令暂未就绪，正在探测局域网/Tailscale无中心直连…'),
+          req.fileTransferOnly &&
+                  round == 1 &&
+                  signaling.state == SignalingConnectionState.connected
+              ? '正在优先建立独立文件传输直连通道…'
+              : (preferDirectFallback
+                    ? '云端提示目标离线或超时，正在探测局域网/Tailscale无中心直连…'
+                    : (signaling.isUpstreamGatewayError
+                          ? '官方信令服务器暂时异常（429/502），正在探测局域网/Tailscale无中心直连…'
+                          : '信令暂未就绪，正在探测局域网/Tailscale无中心直连…')),
         );
         final rng = Random.secure();
         final probeToken = Uint8List.fromList(
@@ -647,10 +654,26 @@ class RemoteSessionController extends ChangeNotifier {
             .map((b) => b.toRadixString(16).padLeft(2, '0'))
             .join()
             .toUpperCase();
-        final directRes = await signaling.tryOpenDirectPeerSession(
-          sessionId: probeSid,
-          targetDeviceId: req.targetDeviceId,
-        );
+        final directRes =
+            req.fileTransferOnly &&
+                round == 1 &&
+                signaling.state == SignalingConnectionState.connected
+            ? await signaling
+                  .tryOpenDirectPeerSession(
+                    sessionId: probeSid,
+                    targetDeviceId: req.targetDeviceId,
+                  )
+                  .timeout(
+                    const Duration(milliseconds: 1800),
+                    onTimeout: () {
+                      signaling.closeDirectSession(probeSid);
+                      return (success: false, peerIp: '', matchedDeviceId: '');
+                    },
+                  )
+            : await signaling.tryOpenDirectPeerSession(
+                sessionId: probeSid,
+                targetDeviceId: req.targetDeviceId,
+              );
         if (aborted()) {
           signaling.closeDirectSession(probeSid);
           return;

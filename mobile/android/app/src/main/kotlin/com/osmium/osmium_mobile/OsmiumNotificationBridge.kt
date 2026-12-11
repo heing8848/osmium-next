@@ -372,7 +372,26 @@ object OsmiumNotificationBridge {
         }
     }
 
+    private const val PREFS_NAME = "osmium_notify_bridge_prefs"
+    private const val KEY_KEEP_ALIVE_ENABLED = "keep_alive_enabled"
+
+    fun isNotificationSyncKeepAlivePreferred(context: Context): Boolean {
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.getBoolean(KEY_KEEP_ALIVE_ENABLED, true)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     fun setNotificationSyncKeepAlive(context: Context, enabled: Boolean): Boolean {
+        try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_KEEP_ALIVE_ENABLED, enabled)
+                .apply()
+        } catch (_: Exception) {
+        }
         return try {
             val intent = Intent(context, NotificationSyncService::class.java).apply {
                 action = if (enabled) NotificationSyncService.ACTION_START else NotificationSyncService.ACTION_STOP

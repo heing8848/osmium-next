@@ -309,6 +309,8 @@ class AppController extends ChangeNotifier {
   final List<_PendingMobileNotifyRetry> _pendingNotifyRetries =
       <_PendingMobileNotifyRetry>[];
   bool _flushingNotifyRetries = false;
+  bool _syncingMissedNotifications = false;
+  int _lastNotificationSyncMs = 0;
   int get pendingNotificationRetryCount => _pendingNotifyRetries.length;
 
   // Startup-only alert: once signaling has registered, later drops just show
@@ -367,6 +369,7 @@ class AppController extends ChangeNotifier {
       return (userId: acc.userId, email: acc.email);
     };
     signaling.directNotificationHandler = _handleDirectNotification;
+    signaling.directNotifySyncHandler = _buildRecentSyncPayloadJson;
     await signaling.loadDirectPeerCache();
     for (final dev in _accountDevices) {
       if (dev.lastIp.trim().isNotEmpty) {
@@ -448,12 +451,14 @@ class AppController extends ChangeNotifier {
       final appName = (payload['appName'] ?? '').toString().trim();
       final title = (payload['title'] ?? '').toString().trim();
       final body = (payload['body'] ?? '').toString().trim();
+      final iconData = (payload['iconData'] ?? '').toString().trim();
       if (title.isEmpty && body.isEmpty) return;
       unawaited(
         broadcastLocalNotification(
           appName: appName.isNotEmpty ? appName : PlatformInfo.osDisplayName,
           title: title,
           body: body,
+          appIconDataUri: iconData,
         ),
       );
     });
@@ -615,6 +620,14 @@ class AppController extends ChangeNotifier {
 
   void setAppLifecycleState(bool inForeground) {
     _appInForeground = inForeground;
+    // Moving to background disconnects heavy remote desktop control (handled by
+    // RemoteSessionPage), while cross-device notification sync must stay alive!
+    if (!inForeground && _initialized && _settings.enableNotificationMirroring) {
+      unawaited(platformBridge.setNotificationSyncKeepAlive(true));
+      if (signaling.activeDirectPeerPort == 0) {
+        unawaited(signaling.startDirectPeerListener());
+      }
+    }
   }
 
   void setActiveTab(int index) {
@@ -633,6 +646,7 @@ class AppController extends ChangeNotifier {
       unawaited(discoverDirectSameAccountPeers());
     }
     unawaited(flushPendingNotificationRetries());
+    unawaited(syncMissedNotificationsFromPeers());
   }
 
   Future<void> onAppResumed() async {
@@ -643,8 +657,14 @@ class AppController extends ChangeNotifier {
     }
     signaling.ensureAlive(forceProbe: true);
     unawaited(flushPendingNotificationRetries());
-    if (!accountService.isLoggedIn) return;
-    unawaited(discoverDirectSameAccountPeers());
+    if (!accountService.isLoggedIn) {
+      unawaited(syncMissedNotificationsFromPeers());
+      return;
+    }
+    unawaited(() async {
+      await discoverDirectSameAccountPeers();
+      await syncMissedNotificationsFromPeers();
+    }());
     final sess = accountService.session;
     if (sess == null || sess.isLtokenExpiringSoon || !signaling.isAccountAuthenticated) {
       await _ensureFreshLtokenForSignaling();
@@ -1357,9 +1377,33 @@ class AppController extends ChangeNotifier {
     Map<String, dynamic> requestPayload,
   ) async {
     final normTarget = DeviceIdentity.normalizeDeviceId(targetDeviceId);
-    if (normTarget.isEmpty ||
-        signaling.state != SignalingConnectionState.connected) {
-      return const {'ok': false, 'error': '信令未连接，无法获取远程 AI Agent 状态'};
+    if (normTarget.isEmpty) {
+      return const {'ok': false, 'error': '目标设备 ID 无效'};
+    }
+
+    // 1. Primary path: DirectPeer TCP 47991 (LAN / Tailscale) — bypasses upstream
+    //    cloud signaling path filtering and works even with zero cloud dependency!
+    final peer = findAccountDevice(normTarget);
+    final extraIps = <String>[
+      if (peer != null && peer.lastIp.trim().isNotEmpty) peer.lastIp.trim(),
+    ];
+    final directRes = await signaling.sendDirectAgentRpc(
+      targetDeviceId: normTarget,
+      payload: requestPayload,
+      extraTargetIps: extraIps,
+    );
+    if (directRes.ok && directRes.response != null) {
+      return directRes.response!;
+    }
+
+    // 2. Fallback path: Cloud signaling quick_launch_validate_req (Base64Url-safe)
+    if (signaling.state != SignalingConnectionState.connected) {
+      return {
+        'ok': false,
+        'error': directRes.reason == 'NO_DIRECT_TARGET'
+            ? '信令未连接且局域网/Tailscale 不可达，无法连接远程 AI Agent'
+            : '直连失败（${directRes.reason}）且云端信令未连接',
+      };
     }
 
     final reqId =
@@ -1373,7 +1417,7 @@ class AppController extends ChangeNotifier {
     });
 
     try {
-      final encodedReq = base64Encode(utf8.encode(jsonEncode(requestPayload)));
+      final encodedReq = encodeBase64Url(jsonEncode(requestPayload));
       final sent = signaling.sendQuickLaunchValidateRequest(
         requestId: reqId,
         targetDeviceId: normTarget,
@@ -1388,7 +1432,10 @@ class AppController extends ChangeNotifier {
         onTimeout: () => null,
       );
       if (res == null) {
-        return const {'ok': false, 'error': '远程主机响应超时（请确认对方已升级到 Osmium next-1.11）'};
+        return const {
+          'ok': false,
+          'error': '远程主机响应超时（请确认目标电脑已升级到 Osmium next-2.25 且处于同一局域网/Tailscale）',
+        };
       }
 
       final rawIcon = res.iconData.trim();
@@ -1397,7 +1444,7 @@ class AppController extends ChangeNotifier {
           'ok': false,
           'error': res.reason.isNotEmpty
               ? res.reason
-              : '目标设备暂不支持 AI Agent 控制台（请升级电脑端至 next-1.11）',
+              : '目标设备暂不支持 AI Agent 控制台（请升级电脑端至 next-2.25）',
         };
       }
 
@@ -1414,6 +1461,31 @@ class AppController extends ChangeNotifier {
     } finally {
       await sub.cancel();
     }
+  }
+
+  /// Auto-scans installed desktop programs on a remote PC via DirectPeer RPC
+  /// (with cloud fallback) for QuickLaunch's "自动扫描电脑" mode.
+  Future<({bool ok, List<Map<String, dynamic>> apps, String error})>
+  scanRemoteInstalledApps(
+    String targetDeviceId, {
+    bool forceRefresh = false,
+  }) async {
+    final res = await queryRemoteAgent(targetDeviceId, {
+      'op': 'scan_apps',
+      'refresh': forceRefresh,
+    });
+    if (res['ok'] == true && res['apps'] is List) {
+      final apps = (res['apps'] as List)
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList(growable: false);
+      return (ok: true, apps: apps, error: '');
+    }
+    return (
+      ok: false,
+      apps: const <Map<String, dynamic>>[],
+      error: (res['error'] ?? '扫描目标电脑已安装程序失败，请确认对方已升级至 next-2.25').toString(),
+    );
   }
 
   Future<void> _loadNotificationHistory() async {
@@ -1711,11 +1783,22 @@ class AppController extends ChangeNotifier {
     return null;
   }
 
+  static bool _isBlockedSelfMirrorApp(String appName) {
+    final lower = appName.trim().toLowerCase();
+    if (lower.isEmpty) return false;
+    return lower == 'osmium' ||
+        lower == 'osmium next' ||
+        lower.contains('osmium.app') ||
+        lower.contains('osmium_mobile') ||
+        lower == 'nectarlink';
+  }
+
   Future<({bool delivered, String reason})> _processIncomingNotificationMap({
     required String senderDeviceId,
     required String fallbackSrcName,
     required Map<String, dynamic> payload,
     String transportLabel = '跨设备同步',
+    bool suppressSystemToast = false,
   }) async {
     final appName = (payload['app'] ?? '').toString().trim();
     final title = (payload['title'] ?? '').toString().trim();
@@ -1723,6 +1806,15 @@ class AppController extends ChangeNotifier {
     final srcName = (payload['srcName'] ?? '').toString().trim();
     final kind = (payload['kind'] ?? 'notification').toString().trim();
     final extraJson = (payload['extra'] ?? '').toString().trim();
+    final eventId = (payload['eventId'] ?? '').toString().trim();
+    final originId = DeviceIdentity.normalizeDeviceId(
+      (payload['originId'] ?? '').toString(),
+    );
+    final hop = (payload['hop'] as num?)?.toInt() ?? 1;
+    final rawIcon = (payload['icon'] ?? '').toString().trim();
+    final appIconDataUri = rawIcon.length <= 24000 ? rawIcon : '';
+    final payloadTs = (payload['ts'] as num?)?.toInt() ?? 0;
+
     final bypassMirrorToggle =
         kind == 'test' ||
         kind == 'message' ||
@@ -1737,15 +1829,36 @@ class AppController extends ChangeNotifier {
 
     final normSender = DeviceIdentity.normalizeDeviceId(senderDeviceId);
     final localId = DeviceIdentity.normalizeDeviceId(_identity.deviceId);
+    // Anti-echo Layer 1: direct sender or original emitter is ourselves
     if (normSender.isNotEmpty && normSender == localId) {
       return (delivered: false, reason: 'SELF_ECHO');
     }
+    if (originId.isNotEmpty && originId == localId) {
+      return (delivered: false, reason: 'ORIGIN_SELF_ECHO');
+    }
+    // Anti-echo Layer 2: never accept multi-hop re-broadcasts
+    if (hop > 1) {
+      return (delivered: true, reason: 'RELAY_HOP_BLOCKED');
+    }
+    // Anti-echo Layer 3: never accept mirrored notifications claiming to come from Osmium/NectarLink
+    if (kind == 'notification' && _isBlockedSelfMirrorApp(appName)) {
+      return (delivered: true, reason: 'SELF_APP_ECHO_BLOCKED');
+    }
 
-    // Only treat as DEDUP_OK if a previous attempt ACTUALLY SUCCEEDED in displaying!
-    // Never turn a prior PERMISSION_DENIED failure into a false-positive DEDUP_OK.
+    // Anti-echo Layer 4: same-sender dedup (12s) + global eventId dedup (60s) +
+    // cross-sender content dedup (20s) so even if a legacy PC-B ever echoes PC-A's
+    // toast, Device-C never shows double copies!
     final deliveredDedupKey = 'in_ok:$normSender:$appName:$title:$body';
-    if (_hasRecentNotifHash(deliveredDedupKey, 10000)) {
+    if (_hasRecentNotifHash(deliveredDedupKey, 12000)) {
       return (delivered: true, reason: 'DEDUP_OK');
+    }
+    final evtDedupKey = eventId.isNotEmpty ? 'in_evt_ok:$eventId' : '';
+    if (evtDedupKey.isNotEmpty && _hasRecentNotifHash(evtDedupKey, 60000)) {
+      return (delivered: true, reason: 'DEDUP_EVENT_OK');
+    }
+    final contentDedupKey = 'in_content_ok:$appName:$title:$body';
+    if (_hasRecentNotifHash(contentDedupKey, 20000)) {
+      return (delivered: true, reason: 'DEDUP_CONTENT_OK');
     }
 
     final displaySender = srcName.isNotEmpty
@@ -1755,25 +1868,41 @@ class AppController extends ChangeNotifier {
         ? MirroredNotificationItem.extractOtpCode(title, body)
         : '';
 
-    final timelineDedupKey = 'in_tl:$normSender:$appName:$title:$body';
-    if (_tryMarkNotifHash(timelineDedupKey, 10000)) {
+    final timelineKey = eventId.isNotEmpty
+        ? 'in_tl_evt:$eventId'
+        : 'in_tl_content:$appName:$title:$body';
+    if (_tryMarkNotifHash(timelineKey, 25000)) {
+      final tsMs = payloadTs > 0 ? payloadTs : DateTime.now().millisecondsSinceEpoch;
+      if (tsMs > _lastNotificationSyncMs) {
+        _lastNotificationSyncMs = tsMs;
+      }
       _recordNotificationItem(
         MirroredNotificationItem(
           id: 'in_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(0xFFFF)}',
+          eventId: eventId,
+          originDeviceId: originId.isNotEmpty ? originId : normSender,
           direction: 'incoming',
           sourceDeviceId: normSender,
           sourceDeviceName: displaySender,
           appName: appName.isNotEmpty ? appName : '跨设备通知',
+          appIconDataUri: appIconDataUri,
           title: title.isNotEmpty ? title : appName,
           body: body.isNotEmpty ? body : title,
           kind: kind,
           extraJson: extraJson,
           otpCode: otp,
           transportLabel: transportLabel,
-          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          timestampMs: tsMs,
           isRead: _activeTabIndex == 1 && _appInForeground,
         ),
       );
+    }
+
+    if (suppressSystemToast) {
+      if (evtDedupKey.isNotEmpty) _tryMarkNotifHash(evtDedupKey, 60000);
+      _tryMarkNotifHash(contentDedupKey, 20000);
+      _tryMarkNotifHash(deliveredDedupKey, 12000);
+      return (delivered: true, reason: 'SYNCED_HISTORY');
     }
 
     final shown = await platformBridge.showMirroredNotification(
@@ -1783,12 +1912,89 @@ class AppController extends ChangeNotifier {
       fromDevice: displaySender,
     );
     if (shown) {
-      _tryMarkNotifHash(deliveredDedupKey, 10000);
+      if (evtDedupKey.isNotEmpty) _tryMarkNotifHash(evtDedupKey, 60000);
+      _tryMarkNotifHash(contentDedupKey, 20000);
+      _tryMarkNotifHash(deliveredDedupKey, 12000);
     }
     return (
       delivered: shown,
       reason: shown ? 'DELIVERED' : 'PERMISSION_DENIED',
     );
+  }
+
+  /// Builds JSON array of recent originated notifications from this mobile device
+  /// so other PC/mobile peers waking from background can catch up missed messages.
+  String _buildRecentSyncPayloadJson(int sinceMs) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final cutoff = max(sinceMs, nowMs - 10 * 60 * 1000);
+    final localId = DeviceIdentity.normalizeDeviceId(_identity.deviceId);
+    final recent = _notifications
+        .where((n) => n.isOutgoing && n.timestampMs > cutoff)
+        .take(15)
+        .map(
+          (n) => {
+            'eventId': n.eventId.isNotEmpty ? n.eventId : n.id,
+            'originId': n.originDeviceId.isNotEmpty ? n.originDeviceId : localId,
+            'hop': 1,
+            'app': n.appName,
+            'icon': n.appIconDataUri,
+            'title': n.title,
+            'body': n.body,
+            'srcName': n.sourceDeviceName,
+            'kind': n.kind,
+            'extra': n.extraJson,
+            'ts': n.timestampMs,
+          },
+        )
+        .toList(growable: false);
+    return jsonEncode(recent);
+  }
+
+  /// Pulls missed notifications from online/cached PC & mobile peers over DirectPeer
+  /// TCP 47991 after returning from background or network reconnection.
+  Future<void> syncMissedNotificationsFromPeers() async {
+    if (_syncingMissedNotifications || !_settings.enableNotificationMirroring) {
+      return;
+    }
+    _syncingMissedNotifications = true;
+    try {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final latestRecorded = _notifications.isNotEmpty
+          ? _notifications.first.timestampMs
+          : 0;
+      final sinceMs = max(
+        max(_lastNotificationSyncMs, latestRecorded),
+        nowMs - 10 * 60 * 1000,
+      );
+      final extraIps = _accountDevices
+          .map((d) => d.lastIp.trim())
+          .where((ip) => ip.isNotEmpty)
+          .toList(growable: false);
+      final pulled = await signaling.pullDirectMissedNotifications(
+        sinceMs: sinceMs,
+        preferredDeviceIds: _accountDevices.map((d) => d.deviceId),
+        extraTargetIps: extraIps,
+      );
+      if (pulled.isEmpty) return;
+      pulled.sort(
+        (a, b) => ((a.payload['ts'] as num?)?.toInt() ?? 0).compareTo(
+          (b.payload['ts'] as num?)?.toInt() ?? 0,
+        ),
+      );
+      for (final entry in pulled) {
+        await _processIncomingNotificationMap(
+          senderDeviceId: entry.senderDeviceId,
+          fallbackSrcName: entry.senderDeviceName,
+          payload: entry.payload,
+          transportLabel: '离线补同步',
+          suppressSystemToast: _appInForeground,
+        );
+      }
+      _lastNotificationSyncMs = nowMs;
+    } catch (_) {
+    } finally {
+      _syncingMissedNotifications = false;
+    }
   }
 
   /// Exposed for unit testing incoming notification dedup & permission semantics.
@@ -1837,6 +2043,7 @@ class AppController extends ChangeNotifier {
     required String body,
     String kind = 'notification',
     bool force = false,
+    String appIconDataUri = '',
   }) async {
     final res = await broadcastLocalNotificationDetailed(
       appName: appName,
@@ -1844,6 +2051,7 @@ class AppController extends ChangeNotifier {
       body: body,
       kind: kind,
       force: force,
+      appIconDataUri: appIconDataUri,
     );
     return res.deliveredCount;
   }
@@ -1857,6 +2065,8 @@ class AppController extends ChangeNotifier {
     bool force = false,
     String? targetDeviceId,
     bool allowEnqueueOnFailure = true,
+    String appIconDataUri = '',
+    String? eventId,
   }) async {
     if (!force && !_settings.enableNotificationMirroring) {
       return (
@@ -1899,7 +2109,7 @@ class AppController extends ChangeNotifier {
                   DeviceIdentity.normalizeDeviceId(d.deviceId) ==
                       filterTargetId),
         )
-        .take(8)
+        .take(12)
         .toList();
     final onlineTargets = allOtherDevices
         .where((d) => d.isOnline)
@@ -1908,9 +2118,21 @@ class AppController extends ChangeNotifier {
     String clip(String s, int maxLen) =>
         s.length <= maxLen ? s : '${s.substring(0, maxLen)}…';
 
+    final rng = Random.secure();
     final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final cleanIcon = appIconDataUri.trim().length <= 20000
+        ? appIconDataUri.trim()
+        : '';
+    final evtId = (eventId != null && eventId.trim().isNotEmpty)
+        ? eventId.trim()
+        : 'evt_${DateTime.now().microsecondsSinceEpoch}_${rng.nextInt(0xFFFF)}';
+
     final payloadMap = <String, dynamic>{
+      'eventId': evtId,
+      'originId': localId,
+      'hop': 1,
       'app': clip(appName.trim(), 48),
+      if (cleanIcon.isNotEmpty) 'icon': cleanIcon,
       'title': clip(cleanTitle, 120),
       'body': clip(cleanBody, 280),
       'srcName': clip(_identity.deviceName, 48),
@@ -1920,7 +2142,6 @@ class AppController extends ChangeNotifier {
     final payloadJson = jsonEncode(payloadMap);
 
     // 1. Primary path (NectarLink local-first): Direct LAN / Tailscale TCP 47991 with real ACK!
-    final rng = Random.secure();
     final directReqId =
         'dntf_${DateTime.now().microsecondsSinceEpoch}_${rng.nextInt(0xFFFF)}';
     final extraIps = allOtherDevices
@@ -2057,7 +2278,9 @@ class AppController extends ChangeNotifier {
       _enqueuePendingNotifyRetry(
         _PendingMobileNotifyRetry(
           dedupKey: dedupKey,
+          eventId: evtId,
           appName: appName,
+          appIconDataUri: cleanIcon,
           title: cleanTitle,
           body: cleanBody,
           kind: kind,
@@ -2078,11 +2301,14 @@ class AppController extends ChangeNotifier {
       _recordNotificationItem(
         MirroredNotificationItem(
           id: 'out_${DateTime.now().microsecondsSinceEpoch}_${rng.nextInt(0xFFFF)}',
+          eventId: evtId,
+          originDeviceId: localId,
           direction: 'outgoing',
           sourceDeviceId: localId,
           sourceDeviceName: _identity.deviceName,
           targetSummary: targetLabel,
           appName: appName.trim().isNotEmpty ? appName.trim() : '信息助手',
+          appIconDataUri: cleanIcon,
           title: cleanTitle,
           body: cleanBody,
           kind: kind,
@@ -2130,6 +2356,8 @@ class AppController extends ChangeNotifier {
         item.attempts++;
         final res = await broadcastLocalNotificationDetailed(
           appName: item.appName,
+          appIconDataUri: item.appIconDataUri,
+          eventId: item.eventId,
           title: item.title,
           body: item.body,
           kind: item.kind,
@@ -2464,6 +2692,7 @@ class AppController extends ChangeNotifier {
     _sigNotifyPushSub?.cancel();
     _sigDirectPeerSub?.cancel();
     signaling.directNotificationHandler = null;
+    signaling.directNotifySyncHandler = null;
     _postedNotifSub?.cancel();
     _networkEventsSub?.cancel();
     _acctSub?.cancel();
@@ -2477,7 +2706,9 @@ class AppController extends ChangeNotifier {
 class _PendingMobileNotifyRetry {
   _PendingMobileNotifyRetry({
     required this.dedupKey,
+    this.eventId = '',
     required this.appName,
+    this.appIconDataUri = '',
     required this.title,
     required this.body,
     required this.kind,
@@ -2487,7 +2718,9 @@ class _PendingMobileNotifyRetry {
   });
 
   final String dedupKey;
+  final String eventId;
   final String appName;
+  final String appIconDataUri;
   final String title;
   final String body;
   final String kind;

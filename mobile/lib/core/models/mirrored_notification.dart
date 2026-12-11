@@ -1,11 +1,14 @@
 class MirroredNotificationItem {
   const MirroredNotificationItem({
     required this.id,
+    this.eventId = '',
+    this.originDeviceId = '',
     required this.direction,
     required this.sourceDeviceId,
     required this.sourceDeviceName,
     this.targetSummary = '',
     required this.appName,
+    this.appIconDataUri = '',
     required this.title,
     required this.body,
     this.kind = 'notification',
@@ -17,6 +20,8 @@ class MirroredNotificationItem {
   });
 
   final String id;
+  final String eventId;
+  final String originDeviceId;
 
   /// `'incoming'` or `'outgoing'`
   final String direction;
@@ -24,6 +29,7 @@ class MirroredNotificationItem {
   final String sourceDeviceName;
   final String targetSummary;
   final String appName;
+  final String appIconDataUri;
   final String title;
   final String body;
   final String kind;
@@ -38,11 +44,14 @@ class MirroredNotificationItem {
 
   MirroredNotificationItem copyWith({bool? isRead}) => MirroredNotificationItem(
     id: id,
+    eventId: eventId,
+    originDeviceId: originDeviceId,
     direction: direction,
     sourceDeviceId: sourceDeviceId,
     sourceDeviceName: sourceDeviceName,
     targetSummary: targetSummary,
     appName: appName,
+    appIconDataUri: appIconDataUri,
     title: title,
     body: body,
     kind: kind,
@@ -55,11 +64,14 @@ class MirroredNotificationItem {
 
   Map<String, dynamic> toJson() => {
     'id': id,
+    'eventId': eventId,
+    'originDeviceId': originDeviceId,
     'direction': direction,
     'sourceDeviceId': sourceDeviceId,
     'sourceDeviceName': sourceDeviceName,
     'targetSummary': targetSummary,
     'appName': appName,
+    'appIconDataUri': appIconDataUri,
     'title': title,
     'body': body,
     'kind': kind,
@@ -73,11 +85,14 @@ class MirroredNotificationItem {
   factory MirroredNotificationItem.fromJson(Map<String, dynamic> json) {
     return MirroredNotificationItem(
       id: (json['id'] ?? '').toString(),
+      eventId: (json['eventId'] ?? '').toString(),
+      originDeviceId: (json['originDeviceId'] ?? '').toString(),
       direction: (json['direction'] ?? 'incoming').toString(),
       sourceDeviceId: (json['sourceDeviceId'] ?? '').toString(),
       sourceDeviceName: (json['sourceDeviceName'] ?? '').toString(),
       targetSummary: (json['targetSummary'] ?? '').toString(),
       appName: (json['appName'] ?? '').toString(),
+      appIconDataUri: (json['appIconDataUri'] ?? '').toString(),
       title: (json['title'] ?? '').toString(),
       body: (json['body'] ?? '').toString(),
       kind: (json['kind'] ?? 'notification').toString(),

@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../../core/layout/device_form_factor.dart';
 import '../../../core/models/device_identity.dart';
+import '../../../core/models/file_browser_sorter.dart';
 import '../../../core/theme/osmium_motion.dart';
 import '../../../core/theme/osmium_theme.dart';
 import '../../../core/utils/platform_info.dart';
@@ -45,6 +46,7 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
   String _remotePath = '';
   String _remoteParent = '';
   List<RemoteFsEntry> _remoteEntries = const [];
+  FileSortState _remoteSort = const FileSortState();
   final Set<String> _selectedRemote = <String>{};
   String? _focusedRemotePath;
   bool _remoteLoading = false;
@@ -211,7 +213,10 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
       _remoteLoading = false;
       _remotePath = res.currentPath;
       _remoteParent = res.parentPath;
-      _remoteEntries = res.entries;
+      _remoteEntries = FileBrowserSorter.sortRemoteEntries(
+        res.entries,
+        _remoteSort,
+      );
     });
     if (persistPath) {
       final devId = widget.controller.targetDeviceId ?? '';
@@ -235,6 +240,28 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
     if (res != null && res.ok) {
       setState(() => _sheetTab = 0);
     }
+  }
+
+  void _toggleRemoteSort(FileSortColumn col) {
+    OsmiumHaptics.selection();
+    setState(() {
+      _remoteSort = _remoteSort.toggle(col);
+      _remoteEntries = FileBrowserSorter.sortRemoteEntries(
+        _remoteEntries,
+        _remoteSort,
+      );
+    });
+  }
+
+  Future<void> _pickPhotos() async {
+    OsmiumHaptics.selection();
+    final paths = await widget.controller.platformBridge.pickPhotosMedia();
+    if (paths.isEmpty) return;
+    await widget.controller.sendDirectPaths(
+      paths,
+      targetDirectory: _remotePath.isNotEmpty ? _remotePath : null,
+    );
+    if (mounted) setState(() => _sheetTab = 0);
   }
 
   Future<void> _pickFiles() async {
@@ -541,19 +568,29 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
                       children: [
                         Expanded(
                           child: _ActionButton(
+                            key: const ValueKey<String>(
+                              'sheet_upload_photos_btn',
+                            ),
+                            icon: Icons.photo_library_rounded,
+                            label: '相册',
+                            primary: true,
+                            onTap: _pickPhotos,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _ActionButton(
                             icon: Icons.upload_file_rounded,
-                            label: _remotePath.isNotEmpty
-                                ? '上传文件到此目录'
-                                : '发送文件',
+                            label: '文件',
                             primary: true,
                             onTap: _pickFiles,
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         Expanded(
                           child: _ActionButton(
                             icon: Icons.create_new_folder_outlined,
-                            label: '发送文件夹',
+                            label: '文件夹',
                             onTap: _pickFolder,
                           ),
                         ),
@@ -718,7 +755,63 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            children: [
+              for (final (col, label) in const [
+                (FileSortColumn.name, '名称'),
+                (FileSortColumn.modified, '日期'),
+                (FileSortColumn.type, '类型'),
+                (FileSortColumn.size, '大小'),
+              ])
+                Expanded(
+                  flex: col == FileSortColumn.name ? 3 : 2,
+                  child: GestureDetector(
+                    key: ValueKey<String>('sheet_remote_sort_${col.name}'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _toggleRemoteSort(col),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _remoteSort.column == col
+                            ? OsmiumColors.accentOnGlass.withValues(alpha: 0.22)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      alignment: col == FileSortColumn.size
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      child: Text(
+                        '$label${_remoteSort.indicatorFor(col)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: 10.5,
+                          fontWeight: _remoteSort.column == col
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                          color: _remoteSort.column == col
+                              ? OsmiumColors.accentOnGlass
+                              : Colors.white60,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 6),
         if (_remoteLoading)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 28),
@@ -1217,6 +1310,7 @@ class _FileTransferSheetState extends ConsumerState<FileTransferSheet>
 
 class _ActionButton extends StatelessWidget {
   const _ActionButton({
+    super.key,
     required this.icon,
     required this.label,
     required this.onTap,

@@ -370,18 +370,89 @@
                                         <TranslateTransform x:Name="StepSelectPathTransform" />
                                     </StackPanel.RenderTransform>
 
-                                    <Grid ColumnSpacing="8">
+                                    <!-- Host Caption + Mode Switch (Auto-Scan vs Custom Path) -->
+                                    <Grid ColumnSpacing="10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="WizardSelectedHostCaption"
                                                    Grid.Column="0"
-                                                   FontSize="13"
+                                                   FontSize="13.5"
                                                    FontWeight="SemiBold"
                                                    VerticalAlignment="Center"
                                                    TextTrimming="CharacterEllipsis" />
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                        <Border Grid.Column="1"
+                                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                                CornerRadius="8"
+                                                Padding="10,4">
+                                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                                <TextBlock x:Name="WizardModeScanLabel"
+                                                           Text="自动扫描程序"
+                                                           FontSize="12"
+                                                           FontWeight="SemiBold"
+                                                           VerticalAlignment="Center" />
+                                                <ToggleSwitch x:Name="WizardCustomPathSwitch"
+                                                              Style="{StaticResource OsmiumCompactToggleStyle}"
+                                                              IsOn="False"
+                                                              VerticalAlignment="Center"
+                                                              Toggled="WizardCustomPathSwitch_Toggled" />
+                                                <TextBlock x:Name="WizardModeCustomLabel"
+                                                           Text="自定义路径"
+                                                           FontSize="12"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                           VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
+
+                                    <!-- Mode A: Auto-Scan Installed PC Apps -->
+                                    <StackPanel x:Name="WizardAutoScanPanel" Spacing="8">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name="WizardScanSearchBox"
+                                                     Grid.Column="0"
+                                                     PlaceholderText="搜索已扫描的电脑程序（名称或路径）…"
+                                                     CornerRadius="6"
+                                                     TextChanged="WizardScanSearchBox_TextChanged" />
+                                            <Button x:Name="WizardRescanBtn"
+                                                    Grid.Column="1"
+                                                    Content="重新扫描"
+                                                    CornerRadius="6"
+                                                    Click="WizardRescanBtn_Click" />
+                                        </Grid>
+
+                                        <TextBlock x:Name="WizardScanStatusText"
+                                                   FontSize="12"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   Text="正在扫描电脑已安装程序…" />
+
+                                        <Grid>
+                                            <ListView x:Name="WizardScannedAppsList"
+                                                      Height="272"
+                                                      SelectionMode="None"
+                                                      IsItemClickEnabled="True"
+                                                      BorderThickness="1"
+                                                      BorderBrush="{ThemeResource OsmiumCardBorderBrush}"
+                                                      CornerRadius="8"
+                                                      Padding="4"
+                                                      ItemClick="WizardScannedAppsList_ItemClick" />
+                                            <ProgressRing x:Name="WizardScanRing"
+                                                          Width="24"
+                                                          Height="24"
+                                                          IsActive="False"
+                                                          HorizontalAlignment="Center"
+                                                          VerticalAlignment="Center"
+                                                          Visibility="Collapsed" />
+                                        </Grid>
+                                    </StackPanel>
+
+                                    <!-- Mode B: Custom Executable Path Browser -->
+                                    <StackPanel x:Name="WizardCustomPathPanel" Spacing="10" Visibility="Collapsed">
+                                        <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right">
                                             <Button x:Name="WizardDrivesBtn"
                                                     CornerRadius="6"
                                                     Click="WizardDrivesBtn_Click" />
@@ -390,49 +461,49 @@
                                                     IsEnabled="False"
                                                     Click="WizardUpBtn_Click" />
                                         </StackPanel>
-                                    </Grid>
 
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBox x:Name="WizardPathBox"
-                                                 Grid.Column="0"
-                                                 MaxLength="520"
-                                                 CornerRadius="6"
-                                                 KeyDown="WizardPathBox_KeyDown" />
-                                        <Button x:Name="WizardOpenPathBtn"
-                                                Grid.Column="1"
-                                                CornerRadius="6"
-                                                Click="WizardOpenPathBtn_Click" />
-                                    </Grid>
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name="WizardPathBox"
+                                                     Grid.Column="0"
+                                                     MaxLength="520"
+                                                     CornerRadius="6"
+                                                     KeyDown="WizardPathBox_KeyDown" />
+                                            <Button x:Name="WizardOpenPathBtn"
+                                                    Grid.Column="1"
+                                                    CornerRadius="6"
+                                                    Click="WizardOpenPathBtn_Click" />
+                                        </Grid>
 
-                                    <TextBlock x:Name="WizardCandidateHintText"
-                                               FontSize="12.5"
-                                               FontWeight="SemiBold"
-                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                               TextWrapping="Wrap"
-                                               Visibility="Collapsed" />
+                                        <TextBlock x:Name="WizardCandidateHintText"
+                                                   FontSize="12.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   TextWrapping="Wrap"
+                                                   Visibility="Collapsed" />
 
-                                    <Grid>
-                                        <ListView x:Name="WizardBrowserList"
-                                                  Height="260"
-                                                  SelectionMode="None"
-                                                  IsItemClickEnabled="True"
-                                                  BorderThickness="1"
-                                                  BorderBrush="{ThemeResource OsmiumCardBorderBrush}"
-                                                  CornerRadius="8"
-                                                  Padding="4"
-                                                  ItemClick="WizardBrowserList_ItemClick" />
-                                        <ProgressRing x:Name="WizardBrowserRing"
-                                                      Width="24"
-                                                      Height="24"
-                                                      IsActive="False"
-                                                      HorizontalAlignment="Center"
-                                                      VerticalAlignment="Center"
-                                                      Visibility="Collapsed" />
-                                    </Grid>
+                                        <Grid>
+                                            <ListView x:Name="WizardBrowserList"
+                                                      Height="250"
+                                                      SelectionMode="None"
+                                                      IsItemClickEnabled="True"
+                                                      BorderThickness="1"
+                                                      BorderBrush="{ThemeResource OsmiumCardBorderBrush}"
+                                                      CornerRadius="8"
+                                                      Padding="4"
+                                                      ItemClick="WizardBrowserList_ItemClick" />
+                                            <ProgressRing x:Name="WizardBrowserRing"
+                                                          Width="24"
+                                                          Height="24"
+                                                          IsActive="False"
+                                                          HorizontalAlignment="Center"
+                                                          VerticalAlignment="Center"
+                                                          Visibility="Collapsed" />
+                                        </Grid>
+                                    </StackPanel>
                                 </StackPanel>
 
                                 <StackPanel x:Name="StepPanelConfirmAdd" Visibility="Collapsed">

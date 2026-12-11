@@ -474,6 +474,28 @@ class SignalingClient {
   Future<({bool delivered, String reason})> Function(
     DirectIncomingNotification incoming,
   )? directNotificationHandler;
+  String Function(int sinceMs)? directNotifySyncHandler;
+
+  List<Map<String, dynamic>> _buildKnownDirectPeerGossipList(
+    String excludeDeviceId,
+  ) {
+    final myId = DeviceIdentity.normalizeDeviceId(_deviceId);
+    final exId = DeviceIdentity.normalizeDeviceId(excludeDeviceId);
+    final out = <Map<String, dynamic>>[];
+    for (final entry in _directPeerIpCache.entries) {
+      final devId = DeviceIdentity.normalizeDeviceId(entry.key);
+      if (devId.length < 6 || devId == myId || devId == exId) continue;
+      final ips = entry.value
+          .where(_isDirectCacheableIp)
+          .take(4)
+          .toList(growable: false);
+      if (ips.isNotEmpty) {
+        out.add({'deviceId': devId, 'ips': ips});
+      }
+      if (out.length >= 16) break;
+    }
+    return out;
+  }
 
   final Map<String, List<String>> _directPeerIpCache = {};
   final Map<String, _DirectPeerConn> _directSessions = {};
@@ -737,6 +759,9 @@ class SignalingClient {
             } catch (_) {}
           }
 
+          final knownPeers = sameAccountVerified
+              ? _buildKnownDirectPeerGossipList(probeSenderId)
+              : const <Map<String, dynamic>>[];
           sock.write(
             '${jsonEncode({
               'type': 'direct_probe_ack',
@@ -750,6 +775,50 @@ class SignalingClient {
               'tcpPort': _activeDirectPeerPort > 0 ? _activeDirectPeerPort : defaultDirectPeerPort,
               'sameAccountVerified': sameAccountVerified,
               'replyProof': replyProof,
+              'knownPeers': knownPeers,
+            })}\n',
+          );
+          await sock.flush();
+          break;
+        } else if (type == 'direct_notify_sync') {
+          final reqId = (decoded['requestId'] ?? '').toString();
+          final senderId = DeviceIdentity.normalizeDeviceId(
+            (decoded['senderDeviceId'] ?? '').toString(),
+          );
+          final claimedUid = (decoded['userId'] ?? '').toString();
+          final proofNonce = (decoded['proofNonce'] ?? '').toString();
+          final accProof = (decoded['accountProof'] ?? '').toString();
+          final sinceMs = (decoded['sinceMs'] as num?)?.toInt() ?? 0;
+
+          final auth = _verifyDirectNotifySender(
+            requestId: reqId,
+            senderDeviceId: senderId,
+            claimedUserId: claimedUid,
+            proofNonce: proofNonce,
+            proofB64: accProof,
+            remoteIp: remoteIp,
+          );
+          var itemsJson = '[]';
+          if (auth.authorized) {
+            if (senderId.isNotEmpty) {
+              recordDirectPeerEndpoint(senderId, remoteIp);
+            }
+            final syncHandler = directNotifySyncHandler;
+            if (syncHandler != null) {
+              try {
+                itemsJson = syncHandler(sinceMs);
+              } catch (_) {}
+            }
+          }
+          sock.write(
+            '${jsonEncode({
+              'type': 'direct_notify_sync_res',
+              'requestId': reqId,
+              'ok': auth.authorized,
+              'deviceId': DeviceIdentity.normalizeDeviceId(_deviceId),
+              'deviceName': _deviceName,
+              'reason': auth.reason,
+              'itemsJson': itemsJson,
             })}\n',
           );
           await sock.flush();
@@ -1122,6 +1191,301 @@ class SignalingClient {
     );
   }
 
+  /// Calls `direct_agent_rpc` on a target host directly over LAN/Tailscale TCP 47991
+  /// (used for AI Agent Console & QuickLaunch installed-app scan, bypassing upstream cloud
+  /// sentinel filtering).
+  Future<({bool ok, Map<String, dynamic>? response, String reason})>
+  sendDirectAgentRpc({
+    required String targetDeviceId,
+    required Map<String, dynamic> payload,
+    Iterable<String>? extraTargetIps,
+    int? portOverride,
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final normTarget = DeviceIdentity.normalizeDeviceId(targetDeviceId);
+    if (normTarget.isEmpty) {
+      return (ok: false, response: null, reason: 'INVALID_TARGET');
+    }
+
+    final targetPort = portOverride ?? defaultDirectPeerPort;
+    final targets = <(String, int)>[];
+    final seen = <String>{};
+    final localIps = await _collectLocalInterfaceIps();
+
+    void addTarget(String ip, int port, {bool allowLoopback = false}) {
+      final normIp = _normalizeRemoteIp(ip);
+      if (normIp.isEmpty || port <= 0 || port > 65535) return;
+      if (!allowLoopback && localIps.contains(normIp.toLowerCase())) return;
+      if (seen.add('${normIp.toLowerCase()}:$port')) {
+        targets.add((normIp, port));
+      }
+    }
+
+    for (final ip in _directPeerIpCache[normTarget] ?? const <String>[]) {
+      addTarget(ip, targetPort, allowLoopback: portOverride != null);
+    }
+    if (extraTargetIps != null) {
+      for (final ip in extraTargetIps) {
+        final clean = _extractIp(ip);
+        if (_isDirectCacheableIp(clean)) {
+          addTarget(clean, targetPort, allowLoopback: portOverride != null);
+        }
+      }
+    }
+    if (portOverride == null) {
+      final lanHits = await _probeLanUdpPeers(normTarget, targetPort);
+      for (final hit in lanHits) {
+        addTarget(hit.$1, hit.$2);
+      }
+    }
+    if (targets.isEmpty) {
+      return (ok: false, response: null, reason: 'NO_DIRECT_TARGET');
+    }
+
+    final myId = DeviceIdentity.normalizeDeviceId(_deviceId);
+    final acc = directSameAccountProvider?.call();
+    final userId = acc?.userId.trim() ?? '';
+    final email = acc?.email.trim() ?? '';
+    final rng = Random.secure();
+    final reqId =
+        'drpc_${DateTime.now().microsecondsSinceEpoch}_${rng.nextInt(0xFFFF)}';
+    final proofNonce = List<int>.generate(
+      12,
+      (_) => rng.nextInt(256),
+    ).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final accountProof = (userId.isNotEmpty && email.isNotEmpty)
+        ? computeDirectNotifyProof(userId, email, reqId, myId, proofNonce)
+        : '';
+
+    final wireLine =
+        '${jsonEncode({
+          'type': 'direct_agent_rpc',
+          'requestId': reqId,
+          'senderDeviceId': myId,
+          'userId': userId,
+          'proofNonce': proofNonce,
+          'accountProof': accountProof,
+          'payload': payload,
+        })}\n';
+
+    final probeList = targets.take(8).toList(growable: false);
+    final winner =
+        Completer<({bool ok, Map<String, dynamic>? response, String reason})>();
+    var remaining = probeList.length;
+    var lastReason = 'DIRECT_UNREACHABLE';
+
+    for (final t in probeList) {
+      unawaited(() async {
+        Socket? sock;
+        try {
+          sock = await Socket.connect(
+            t.$1,
+            t.$2,
+            timeout: const Duration(milliseconds: 2400),
+          );
+          if (winner.isCompleted) return;
+          sock.setOption(SocketOption.tcpNoDelay, true);
+          final lines = utf8.decoder
+              .bind(sock)
+              .transform(const LineSplitter())
+              .asBroadcastStream();
+          final respFuture = lines.first.timeout(timeout);
+          sock.write(wireLine);
+          await sock.flush();
+
+          final respLine = await respFuture;
+          if (winner.isCompleted) return;
+          final res = jsonDecode(respLine);
+          if (res is! Map<String, dynamic> ||
+              res['type'] != 'direct_agent_rpc_res') {
+            return;
+          }
+          final peerId = DeviceIdentity.normalizeDeviceId(
+            (res['deviceId'] ?? '').toString(),
+          );
+          if (peerId.isNotEmpty && peerId != normTarget) {
+            return;
+          }
+          recordDirectPeerEndpoint(normTarget, t.$1);
+          final rawPayload = (res['payloadJson'] ?? '').toString().trim();
+          final ok = res['ok'] == true && rawPayload.isNotEmpty;
+          if (ok) {
+            final parsed = jsonDecode(rawPayload);
+            if (parsed is Map && !winner.isCompleted) {
+              winner.complete((
+                ok: true,
+                response: Map<String, dynamic>.from(parsed),
+                reason: 'OK',
+              ));
+              return;
+            }
+          }
+          final rsn = (res['reason'] ?? '').toString().trim();
+          if (rsn.isNotEmpty) lastReason = rsn;
+        } catch (_) {
+        } finally {
+          try {
+            sock?.destroy();
+          } catch (_) {}
+          remaining--;
+          if (remaining <= 0 && !winner.isCompleted) {
+            winner.complete((ok: false, response: null, reason: lastReason));
+          }
+        }
+      }());
+    }
+
+    return winner.future.timeout(
+      timeout + const Duration(seconds: 2),
+      onTimeout: () => (ok: false, response: null, reason: 'TIMEOUT'),
+    );
+  }
+
+  /// Pulls recent missed notifications (since [sinceMs]) from online/cached direct peers
+  /// over TCP 47991 so iOS/Android waking from background never miss messages from PCs or phones.
+  Future<
+    List<
+      ({
+        String senderDeviceId,
+        String senderDeviceName,
+        Map<String, dynamic> payload,
+      })
+    >
+  >
+  pullDirectMissedNotifications({
+    required int sinceMs,
+    Iterable<String>? preferredDeviceIds,
+    Iterable<String>? extraTargetIps,
+    int? portOverride,
+  }) async {
+    final targetPort = portOverride ?? defaultDirectPeerPort;
+    final targets = <(String, int)>[];
+    final seen = <String>{};
+    final localIps = await _collectLocalInterfaceIps();
+
+    void addTarget(String ip, int port, {bool allowLoopback = false}) {
+      final normIp = _normalizeRemoteIp(ip);
+      if (normIp.isEmpty || port <= 0 || port > 65535) return;
+      if (!allowLoopback && localIps.contains(normIp.toLowerCase())) return;
+      if (seen.add('${normIp.toLowerCase()}:$port')) {
+        targets.add((normIp, port));
+      }
+    }
+
+    if (preferredDeviceIds != null) {
+      for (final id in preferredDeviceIds) {
+        final norm = DeviceIdentity.normalizeDeviceId(id);
+        for (final ip in _directPeerIpCache[norm] ?? const <String>[]) {
+          addTarget(ip, targetPort, allowLoopback: portOverride != null);
+        }
+      }
+    }
+    if (extraTargetIps != null) {
+      for (final ip in extraTargetIps) {
+        final clean = _extractIp(ip);
+        if (_isDirectCacheableIp(clean)) {
+          addTarget(clean, targetPort, allowLoopback: portOverride != null);
+        }
+      }
+    }
+    for (final ip in getAllCachedDirectPeerIps()) {
+      addTarget(ip, targetPort, allowLoopback: portOverride != null);
+    }
+    if (targets.isEmpty) return const [];
+
+    final myId = DeviceIdentity.normalizeDeviceId(_deviceId);
+    final acc = directSameAccountProvider?.call();
+    final userId = acc?.userId.trim() ?? '';
+    final email = acc?.email.trim() ?? '';
+    final rng = Random.secure();
+    final reqId =
+        'dsyn_${DateTime.now().microsecondsSinceEpoch}_${rng.nextInt(0xFFFF)}';
+    final proofNonce = List<int>.generate(
+      12,
+      (_) => rng.nextInt(256),
+    ).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final accountProof = (userId.isNotEmpty && email.isNotEmpty)
+        ? computeDirectNotifyProof(userId, email, reqId, myId, proofNonce)
+        : '';
+
+    final wireLine =
+        '${jsonEncode({
+          'type': 'direct_notify_sync',
+          'requestId': reqId,
+          'senderDeviceId': myId,
+          'userId': userId,
+          'proofNonce': proofNonce,
+          'accountProof': accountProof,
+          'sinceMs': sinceMs,
+        })}\n';
+
+    final out =
+        <
+          ({
+            String senderDeviceId,
+            String senderDeviceName,
+            Map<String, dynamic> payload,
+          })
+        >[];
+
+    await Future.wait(
+      targets.take(10).map((t) async {
+        Socket? sock;
+        try {
+          sock = await Socket.connect(
+            t.$1,
+            t.$2,
+            timeout: const Duration(milliseconds: 1800),
+          );
+          sock.setOption(SocketOption.tcpNoDelay, true);
+          final lines = utf8.decoder
+              .bind(sock)
+              .transform(const LineSplitter())
+              .asBroadcastStream();
+          final respFuture = lines.first.timeout(
+            const Duration(milliseconds: 2200),
+          );
+          sock.write(wireLine);
+          await sock.flush();
+
+          final respLine = await respFuture;
+          final res = jsonDecode(respLine);
+          if (res is! Map<String, dynamic> ||
+              res['type'] != 'direct_notify_sync_res' ||
+              res['ok'] != true) {
+            return;
+          }
+          final peerId = DeviceIdentity.normalizeDeviceId(
+            (res['deviceId'] ?? '').toString(),
+          );
+          if (peerId.isEmpty || peerId == myId) return;
+          final peerName = (res['deviceName'] ?? peerId).toString();
+          recordDirectPeerEndpoint(peerId, t.$1);
+          final rawItems = (res['itemsJson'] ?? '').toString().trim();
+          if (rawItems.isEmpty || rawItems == '[]') return;
+          final parsed = jsonDecode(rawItems);
+          if (parsed is! List) return;
+          for (final item in parsed) {
+            if (item is Map) {
+              out.add((
+                senderDeviceId: peerId,
+                senderDeviceName: peerName,
+                payload: Map<String, dynamic>.from(item),
+              ));
+            }
+          }
+        } catch (_) {
+        } finally {
+          try {
+            sock?.destroy();
+          } catch (_) {}
+        }
+      }),
+    );
+
+    return out;
+  }
+
   bool isDirectSession(String? sessionId) =>
       sessionId != null &&
       sessionId.isNotEmpty &&
@@ -1298,87 +1662,123 @@ class SignalingClient {
         })}\n';
 
     final found = <String, DirectDiscoveredPeer>{};
-    await Future.wait(
-      targets.take(20).map((t) async {
-        Socket? sock;
-        try {
-          sock = await Socket.connect(
-            t.$1,
-            t.$2,
-            timeout: const Duration(milliseconds: 1800),
-          );
-          sock.setOption(SocketOption.tcpNoDelay, true);
-          final lines = utf8.decoder
-              .bind(sock)
-              .transform(const LineSplitter())
-              .asBroadcastStream();
-          final ackFuture = lines.first.timeout(
-            const Duration(milliseconds: 1800),
-          );
-          sock.write(wireLine);
-          await sock.flush();
+    final gossipTargets = <(String, int)>[];
 
-          final ackLine = await ackFuture;
-          final ack = jsonDecode(ackLine);
-          if (ack is! Map<String, dynamic> ||
-              ack['type'] != 'direct_probe_ack') {
-            return;
-          }
-          final peerId = DeviceIdentity.normalizeDeviceId(
-            (ack['deviceId'] ?? '').toString(),
-          );
-          if (peerId.isEmpty || peerId == myId) return;
-          if (ack['sameAccountVerified'] != true) return;
-          final replyProof = (ack['replyProof'] ?? '').toString().trim();
-          if (replyProof.isEmpty) return;
-
-          final expectedReply = computeDirectProbeAckProof(
-            acc.userId,
-            acc.email,
-            peerId,
-            probeNonce,
-          );
-          if (!_constantTimeEquals(
-            base64Decode(replyProof),
-            base64Decode(expectedReply),
-          )) {
-            return;
-          }
-
-          final peerName = (ack['deviceName'] ?? peerId).toString().trim();
-          var osVer = (ack['osVersion'] ?? '').toString().trim();
-          if (osVer.isEmpty) {
-            final plat = (ack['platform'] ?? '').toString().trim().toLowerCase();
-            osVer = switch (plat) {
-              'ipados' => 'iPadOS',
-              'ios' => 'iOS',
-              'macos' => 'macOS',
-              'harmonyos' || 'ohos' => 'HarmonyOS',
-              'android' => 'Android',
-              _ => 'Windows',
-            };
-          }
-          final allowRemote = ack['allowRemote'] != false;
-          final tcpPort = (ack['tcpPort'] as num?)?.toInt() ?? t.$2;
-
-          recordDirectPeerEndpoint(peerId, t.$1);
-          found[peerId] = DirectDiscoveredPeer(
-            deviceId: peerId,
-            deviceName: peerName.isNotEmpty ? peerName : peerId,
-            osVersion: osVer,
-            allowRemote: allowRemote,
-            ip: t.$1,
-            tcpPort: tcpPort,
-            sameAccountVerified: true,
-          );
-        } catch (_) {
-        } finally {
+    Future<void> probeBatch(List<(String, int)> batch) async {
+      await Future.wait(
+        batch.take(20).map((t) async {
+          Socket? sock;
           try {
-            sock?.destroy();
-          } catch (_) {}
-        }
-      }),
-    );
+            sock = await Socket.connect(
+              t.$1,
+              t.$2,
+              timeout: const Duration(milliseconds: 1800),
+            );
+            sock.setOption(SocketOption.tcpNoDelay, true);
+            final lines = utf8.decoder
+                .bind(sock)
+                .transform(const LineSplitter())
+                .asBroadcastStream();
+            final ackFuture = lines.first.timeout(
+              const Duration(milliseconds: 1800),
+            );
+            sock.write(wireLine);
+            await sock.flush();
+
+            final ackLine = await ackFuture;
+            final ack = jsonDecode(ackLine);
+            if (ack is! Map<String, dynamic> ||
+                ack['type'] != 'direct_probe_ack') {
+              return;
+            }
+            final peerId = DeviceIdentity.normalizeDeviceId(
+              (ack['deviceId'] ?? '').toString(),
+            );
+            if (peerId.isEmpty || peerId == myId) return;
+            if (ack['sameAccountVerified'] != true) return;
+            final replyProof = (ack['replyProof'] ?? '').toString().trim();
+            if (replyProof.isEmpty) return;
+
+            final expectedReply = computeDirectProbeAckProof(
+              acc.userId,
+              acc.email,
+              peerId,
+              probeNonce,
+            );
+            if (!_constantTimeEquals(
+              base64Decode(replyProof),
+              base64Decode(expectedReply),
+            )) {
+              return;
+            }
+
+            final peerName = (ack['deviceName'] ?? peerId).toString().trim();
+            var osVer = (ack['osVersion'] ?? '').toString().trim();
+            if (osVer.isEmpty) {
+              final plat = (ack['platform'] ?? '').toString().trim().toLowerCase();
+              osVer = switch (plat) {
+                'ipados' => 'iPadOS',
+                'ios' => 'iOS',
+                'macos' => 'macOS',
+                'harmonyos' || 'ohos' => 'HarmonyOS',
+                'android' => 'Android',
+                _ => 'Windows',
+              };
+            }
+            final allowRemote = ack['allowRemote'] != false;
+            final tcpPort = (ack['tcpPort'] as num?)?.toInt() ?? t.$2;
+
+            recordDirectPeerEndpoint(peerId, t.$1);
+            found[peerId] = DirectDiscoveredPeer(
+              deviceId: peerId,
+              deviceName: peerName.isNotEmpty ? peerName : peerId,
+              osVersion: osVer,
+              allowRemote: allowRemote,
+              ip: t.$1,
+              tcpPort: tcpPort,
+              sameAccountVerified: true,
+            );
+
+            // Parse peer-IP gossip from verified same-account peers so Mobile-A learns
+            // Mobile-B's Tailscale/LAN IP via PC-A without needing cloud or UDP broadcast!
+            final rawKnown = ack['knownPeers'];
+            if (rawKnown is List) {
+              for (final entry in rawKnown) {
+                if (entry is! Map) continue;
+                final gpId = DeviceIdentity.normalizeDeviceId(
+                  (entry['deviceId'] ?? '').toString(),
+                );
+                if (gpId.length < 6 || gpId == myId) continue;
+                final rawIps = entry['ips'];
+                if (rawIps is! List) continue;
+                for (final rawIp in rawIps) {
+                  final gpIp = _normalizeRemoteIp(rawIp.toString());
+                  if (gpIp.isEmpty ||
+                      !_isDirectCacheableIp(gpIp) ||
+                      localIps.contains(gpIp.toLowerCase())) {
+                    continue;
+                  }
+                  recordDirectPeerEndpoint(gpId, gpIp);
+                  if (seen.add('${gpIp.toLowerCase()}:$defaultPort')) {
+                    gossipTargets.add((gpIp, defaultPort));
+                  }
+                }
+              }
+            }
+          } catch (_) {
+          } finally {
+            try {
+              sock?.destroy();
+            } catch (_) {}
+          }
+        }),
+      );
+    }
+
+    await probeBatch(targets);
+    if (gossipTargets.isNotEmpty) {
+      await probeBatch(gossipTargets);
+    }
 
     return found.values.toList(growable: false);
   }

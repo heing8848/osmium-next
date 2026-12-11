@@ -24,6 +24,7 @@ internal static class Program
                 VerifyNetworkConfigurationAndDpapi();
                 VerifySettingsSchemaMigration6To7();
                 VerifyNotificationMirrorPipelineAsync().GetAwaiter().GetResult();
+                VerifyNext225FeaturesAsync().GetAwaiter().GetResult();
             }
 
             if (mode is "all" or "tailscale")
@@ -282,6 +283,185 @@ internal static class Program
         {
             try { Directory.Delete(tmpDirA, recursive: true); } catch { }
             try { Directory.Delete(tmpDirB, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class TestSortableEntry(
+        string name,
+        bool isDrive,
+        bool isDir,
+        long size,
+        long mtime,
+        string type) : ISortableFileEntry
+    {
+        public string Name => name;
+        public bool IsDrive => isDrive;
+        public bool IsDirectory => isDir;
+        public long SizeBytes => size;
+        public long ModifiedUtcMs => mtime;
+        public string TypeLabel => type;
+    }
+
+    private static async Task VerifyNext225FeaturesAsync()
+    {
+        // 1. FileBrowserSorter: drives -> folders -> files, natural order, 1st-click asc / 2nd-click desc
+        var entries = new List<TestSortableEntry>
+        {
+            new("zebra.txt", false, false, 300, 1000, "TXT 文件"),
+            new("file10.txt", false, false, 100, 3000, "TXT 文件"),
+            new("file2.png", false, false, 500, 2000, "PNG 文件"),
+            new("Docs", false, true, 0, 500, "文件夹"),
+            new("Alpha", false, true, 0, 900, "文件夹"),
+            new("C:\\", true, true, 0, 0, "本地磁盘"),
+        };
+
+        var sNameAsc = new FileSortState(FileSortColumn.Name, true);
+        var byNameAsc = FileBrowserSorter.Sort(entries, sNameAsc);
+        Assert(byNameAsc[0].Name == "C:\\" && byNameAsc[1].Name == "Alpha" && byNameAsc[2].Name == "Docs",
+            "Drives/Folders must stay grouped before files");
+        Assert(byNameAsc[3].Name == "file2.png" && byNameAsc[4].Name == "file10.txt" && byNameAsc[5].Name == "zebra.txt",
+            $"Natural Name ASC mismatch: {string.Join(", ", byNameAsc.Select(e => e.Name))}");
+
+        var sNameDesc = sNameAsc.Toggle(FileSortColumn.Name);
+        Assert(!sNameDesc.Ascending, "2nd click on active column must flip to DESC");
+        var byNameDesc = FileBrowserSorter.Sort(entries, sNameDesc);
+        Assert(byNameDesc[1].Name == "Docs" && byNameDesc[2].Name == "Alpha", "Folders must reverse on Name DESC");
+        Assert(byNameDesc[3].Name == "zebra.txt" && byNameDesc[4].Name == "file10.txt" && byNameDesc[5].Name == "file2.png",
+            "Files must reverse on Name DESC");
+
+        var sSizeAsc = sNameDesc.Toggle(FileSortColumn.Size);
+        Assert(sSizeAsc.Column == FileSortColumn.Size && sSizeAsc.Ascending, "Switching column must start ASC");
+        var bySizeAsc = FileBrowserSorter.Sort(entries, sSizeAsc);
+        Assert(bySizeAsc[3].Name == "file10.txt" && bySizeAsc[4].Name == "zebra.txt" && bySizeAsc[5].Name == "file2.png",
+            "Size ASC mismatch");
+
+        var sSizeDesc = sSizeAsc.Toggle(FileSortColumn.Size);
+        var bySizeDesc = FileBrowserSorter.Sort(entries, sSizeDesc);
+        Assert(bySizeDesc[3].Name == "file2.png" && bySizeDesc[5].Name == "file10.txt", "Size DESC mismatch");
+
+        var sDateAsc = sSizeDesc.Toggle(FileSortColumn.Modified);
+        var byDateAsc = FileBrowserSorter.Sort(entries, sDateAsc);
+        Assert(byDateAsc[3].Name == "zebra.txt" && byDateAsc[5].Name == "file10.txt", "Modified ASC mismatch");
+
+        var sTypeAsc = sDateAsc.Toggle(FileSortColumn.Type);
+        var byTypeAsc = FileBrowserSorter.Sort(entries, sTypeAsc);
+        Assert(byTypeAsc[3].Name == "file2.png" && byTypeAsc[5].Name == "zebra.txt", "Type ASC mismatch");
+
+        // 2. FileBrowserWindowSizing: DPI-aware centering on 200%/250% HiDPI monitors
+        var r200 = FileBrowserWindowSizing.ComputeInitialBounds(192, 0, 0, 3840, 2160);
+        Assert(r200.Width >= 2200 && r200.Height >= 1400 && r200.X > 0 && r200.Y > 0,
+            $"200% DPI FileTransferWindow bounds too small or uncentered: {r200}");
+        var r250 = FileBrowserWindowSizing.ComputeInitialBounds(240, 0, 0, 2880, 1800);
+        Assert(r250.Width <= (int)(2880 * 0.91) && r250.Height <= (int)(1800 * 0.89) && r250.Width >= 2000 && r250.X >= 0 && r250.Y >= 0,
+            $"250% DPI FileTransferWindow bounds clamping failed: {r250}");
+
+        // 3. NotificationMirrorService: Hermes AppId + Anti-Echo (XML header, self-source, eventId/cross-sender, hop)
+        Assert(NotificationMirrorService.FormatWindowsAppId("com.nousresearch.hermes") == "Hermes",
+            "Hermes AppId formatting mismatch");
+        Assert(NotificationMirrorService.IsOsmiumMirroredToastXml(
+                "<toast><header id=\"osmium\" title=\"PC-A · Codex\" arguments=\"osmium_mirror\"/></toast>"),
+            "IsOsmiumMirroredToastXml failed to detect osmium_mirror header");
+        Assert(NotificationMirrorService.IsBlockedSelfSource("Osmium Next") &&
+               NotificationMirrorService.IsBlockedSelfSource("com.thtbee.nectarlink"),
+            "IsBlockedSelfSource failed to block Osmium/NectarLink");
+
+        string tmpDir = Path.Combine(Path.GetTempPath(), "osmium_225_verify_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(tmpDir);
+        try
+        {
+            var settings = new SettingsService(tmpDir);
+            var log = new LoggingService(tmpDir);
+            using var sig = new SignalingClient(log);
+            var acc = new AccountService(settings, log);
+            sig.UpdateDeviceIdentity("300000003");
+            using var mirror = new NotificationMirrorService(settings, acc, sig, log);
+
+            string pFromA = "{\"eventId\":\"evt_shared_99\",\"originId\":\"100000001\",\"hop\":1,\"app\":\"Codex\",\"title\":\"Build Done\",\"body\":\"All green\",\"srcName\":\"PC-A\",\"kind\":\"notification\",\"ts\":1797000000000}";
+            var (ok1, r1) = mirror.HandleIncomingPayloadDetailed("100000001", pFromA);
+            Assert(ok1 && r1 == "DELIVERED", $"1st delivery from PC-A failed: {r1}");
+
+            // Simulate PC-B echoing PC-A's notification (same eventId) -> MUST dedup!
+            var (ok2, r2) = mirror.HandleIncomingPayloadDetailed("200000002", pFromA);
+            Assert(ok2 && r2 == "DEDUP_OK", $"PC-B echo with same eventId must dedup, got: {r2}");
+
+            // Simulate legacy PC-B echoing same content WITHOUT eventId -> MUST still cross-sender dedup!
+            string pLegacyEcho = "{\"app\":\"Codex\",\"title\":\"Build Done\",\"body\":\"All green\",\"srcName\":\"PC-B\",\"kind\":\"notification\",\"ts\":1797000001000}";
+            var (ok3, r3) = mirror.HandleIncomingPayloadDetailed("200000002", pLegacyEcho);
+            Assert(ok3 && r3 == "DEDUP_OK", $"Legacy PC-B cross-sender echo must dedup, got: {r3}");
+
+            // Verify only 1 notification recorded in history (zero doubles!)
+            Assert(mirror.GetRecentNotifications().Count == 1,
+                $"Expected exactly 1 notification after echo suppression, got {mirror.GetRecentNotifications().Count}");
+
+            // Self-origin echo & hop > 1 MUST be rejected
+            string selfOrig = $"{{\"eventId\":\"evt_self\",\"originId\":\"{DeviceIdentity.NormalizeDeviceId(settings.Identity.DeviceId)}\",\"hop\":1,\"app\":\"Codex\",\"title\":\"Self\",\"body\":\"Loop\",\"kind\":\"notification\"}}";
+            var (okSelf, rSelf) = mirror.HandleIncomingPayloadDetailed("200000002", selfOrig);
+            Assert(!okSelf && rSelf == "SELF_ECHO", $"Self originId must be rejected, got {rSelf}");
+
+            string hop2 = "{\"eventId\":\"evt_hop2\",\"originId\":\"100000001\",\"hop\":2,\"app\":\"Codex\",\"title\":\"Hop2\",\"body\":\"Loop\",\"kind\":\"notification\"}";
+            var (okHop, rHop) = mirror.HandleIncomingPayloadDetailed("200000002", hop2);
+            Assert(okHop && rHop == "RELAY_HOP_BLOCKED", $"hop>1 must be blocked, got {rHop}");
+
+            // 4. InstalledAppScanner live scan
+            var scanned = await InstalledAppScanner.ScanInstalledAppsAsync(forceRefresh: true, includeIcons: false);
+            Assert(scanned.Count > 0, "InstalledAppScanner returned 0 apps on Windows host");
+
+            // 5. AgentHarnessService live detection (Antigravity / Codex / Claude / Hermes) + DirectPeer RPC E2E
+            using var harnessSvc = new AgentHarnessService(tmpDir, log);
+            string listJson = await harnessSvc.HandleRpcAsync("{\"op\":\"list\"}");
+            using (var doc = JsonDocument.Parse(listJson))
+            {
+                Assert(doc.RootElement.GetProperty("ok").GetBoolean(), "AgentHarnessService list ok != true");
+                var harnesses = doc.RootElement.GetProperty("harnesses").EnumerateArray().ToList();
+                var ids = harnesses.Select(h => h.GetProperty("id").GetString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                Assert(ids.Contains("antigravity") && ids.Contains("claude") && ids.Contains("codex") && ids.Contains("hermes"),
+                    $"Missing expected harnesses in list: {string.Join(",", ids)}");
+                int installedCount = harnesses.Count(h => h.GetProperty("installed").GetBoolean());
+                Assert(installedCount >= 1, "Expected at least 1 installed AI harness detected on host PC");
+                Console.WriteLine($"[PASS] AgentHarnessService live scan verified ({installedCount}/{harnesses.Count} harnesses detected, {doc.RootElement.GetProperty("sessions").GetArrayLength()} sessions)");
+            }
+
+            // DirectPeer direct_agent_rpc loopback E2E
+            using var rpcHost = new SignalingClient(log);
+            var rpcAcc = new DirectSameAccountIdentity("usr_rpc_225", "rpc@example.com", "Alfred", ["200866630", "707522302"]);
+            rpcHost.DirectPeerListenPort = 47998;
+            rpcHost.UpdateDeviceIdentity("200866630");
+            rpcHost.DirectSameAccountProvider = () => rpcAcc;
+            rpcHost.DirectAgentRpcHandler = json => harnessSvc.HandleRpcAsync(json);
+            rpcHost.StartDirectPeerListener(enableUdpDiscovery: false);
+
+            using (var tcp = new System.Net.Sockets.TcpClient(System.Net.Sockets.AddressFamily.InterNetwork))
+            {
+                await tcp.ConnectAsync("127.0.0.1", 47998);
+                using var sr = new StreamReader(tcp.GetStream(), new System.Text.UTF8Encoding(false), leaveOpen: true);
+                using var sw = new StreamWriter(tcp.GetStream(), new System.Text.UTF8Encoding(false), leaveOpen: true) { NewLine = "\n" };
+                string nonce = "abcdef0123456789abcdef01";
+                string proof = SignalingClient.ComputeDirectNotifyProof("usr_rpc_225", "rpc@example.com", "drpc_e2e_1", "707522302", nonce);
+                string wire = JsonSerializer.Serialize(new
+                {
+                    type = "direct_agent_rpc",
+                    requestId = "drpc_e2e_1",
+                    senderDeviceId = "707522302",
+                    userId = "usr_rpc_225",
+                    proofNonce = nonce,
+                    accountProof = proof,
+                    payloadJson = "{\"op\":\"list\"}"
+                });
+                await sw.WriteLineAsync(wire);
+                await sw.FlushAsync();
+                string? resLine = await sr.ReadLineAsync();
+                Assert(!string.IsNullOrWhiteSpace(resLine) &&
+                       resLine.Contains("\"type\":\"direct_agent_rpc_res\"", StringComparison.Ordinal) &&
+                       resLine.Contains("\"ok\":true", StringComparison.Ordinal) &&
+                       resLine.Contains("antigravity", StringComparison.Ordinal),
+                    $"DirectPeer direct_agent_rpc E2E failed: {resLine}");
+            }
+
+            Console.WriteLine($"[PASS] next-2.25 FileBrowserSorter + HiDPI Sizing + Anti-Echo + InstalledAppScanner ({scanned.Count} apps) + DirectAgentRpc verified");
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
         }
     }
 

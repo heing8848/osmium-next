@@ -22,7 +22,7 @@ using Windows.UI;
 
 namespace Osmium.App.Views;
 
-public sealed class FileEntryItem : INotifyPropertyChanged
+public sealed class FileEntryItem : INotifyPropertyChanged, ISortableFileEntry
 {
     private bool _isSelected;
 
@@ -188,6 +188,18 @@ public sealed partial class FileTransferWindow : Window
     private OsmiumAuxDataDelegate? _auxDataDelegate;
     private OsmiumClientStatusJsonDelegate? _statusJsonDelegate;
     private bool _closed;
+    private bool _replacedByNewSession;
+    private bool _standaloneDisconnected;
+    private bool _reconnectingStandalone;
+    private CancellationTokenSource? _reconnectCts;
+
+    private FileSortState _localSort = FileSortState.Default;
+    private FileSortState _remoteSort = FileSortState.Default;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    internal void MarkReplacedByNewSession() => _replacedByNewSession = true;
 
     private readonly ObservableCollection<FileEntryItem> _localEntries = [];
     private readonly ObservableCollection<FileEntryItem> _remoteEntries = [];
@@ -246,12 +258,16 @@ public sealed partial class FileTransferWindow : Window
 
         if (_ownsChannel)
         {
+            App.Engine.Coordinator.FileTransferClientSessionEnded += OnCoordinatorFileSessionEnded;
             StartStandaloneClient();
         }
         else if (attachedChannel != null)
         {
             AttachChannel(attachedChannel);
         }
+
+        UpdateSortHeaderIndicators(isLocal: true);
+        UpdateSortHeaderIndicators(isLocal: false);
 
         Closed += OnWindowClosed;
 
@@ -283,7 +299,25 @@ public sealed partial class FileTransferWindow : Window
             Microsoft.UI.WindowId winId = Win32Interop.GetWindowIdFromWindow(hwnd);
             AppWindow appWin = AppWindow.GetFromWindowId(winId);
             appWin.Title = $"文件传输 - {_remoteName}";
-            appWin.Resize(new SizeInt32(1180, 720));
+
+            // AppWindow.Resize/MoveAndResize take physical pixels, NOT logical DIPs!
+            // Scale target 1280x800 logical DIPs by the monitor's DPI so 200%/250% HiDPI displays
+            // never open a tiny window that crushes both file lists to 0px height.
+            uint dpi = 96;
+            try
+            {
+                uint queried = GetDpiForWindow(hwnd);
+                if (queried >= 96) dpi = queried;
+            }
+            catch
+            {
+            }
+
+            DisplayArea? displayArea = DisplayArea.GetFromWindowId(winId, DisplayAreaFallback.Primary);
+            RectInt32 work = displayArea?.WorkArea ?? new RectInt32(0, 0, 1920, 1040);
+            WindowPixelRect bounds = FileBrowserWindowSizing.ComputeInitialBounds(
+                dpi, work.X, work.Y, work.Width, work.Height);
+            appWin.MoveAndResize(new RectInt32(bounds.X, bounds.Y, bounds.Width, bounds.Height));
 
             string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "osmium.ico");
             if (File.Exists(iconPath)) appWin.SetIcon(iconPath);
@@ -349,15 +383,7 @@ public sealed partial class FileTransferWindow : Window
 
         _endedDelegate = (_, msg) =>
         {
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                ConnectionStatusBadge.Text = $"· 已断开 ({msg})";
-                if (!_closed)
-                {
-                    RemoteErrorText.Text = $"远程连接已断开：{msg}";
-                    RemoteErrorPanel.Visibility = Visibility.Visible;
-                }
-            });
+            DispatcherQueue.TryEnqueue(() => HandleStandaloneDisconnected(msg));
         };
 
         _statusJsonDelegate = _ => { };
@@ -376,7 +402,7 @@ public sealed partial class FileTransferWindow : Window
         if (ok == 0 || handle == IntPtr.Zero)
         {
             channel.Dispose();
-            ConnectionStatusBadge.Text = "· 通道初始化失败";
+            HandleStandaloneDisconnected("通道初始化失败");
             return;
         }
 
@@ -545,6 +571,11 @@ public sealed partial class FileTransferWindow : Window
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
         _closed = true;
+        if (!_replacedByNewSession)
+        {
+            try { _reconnectCts?.Cancel(); } catch { }
+        }
+        App.Engine.Coordinator.FileTransferClientSessionEnded -= OnCoordinatorFileSessionEnded;
         AuxTransferChannel.RemoteVideoSessionStateChanged -= OnRemoteVideoSessionStateChanged;
         if (_auxChannel != null)
         {
@@ -561,6 +592,155 @@ public sealed partial class FileTransferWindow : Window
             IntPtr h = _standaloneClientHandle;
             _standaloneClientHandle = IntPtr.Zero;
             _ = Task.Run(() => NativeMethods.Osmium_StopClientEmbedded(h));
+        }
+    }
+
+    private void OnCoordinatorFileSessionEnded(string sessionId, string reason)
+    {
+        if (_closed || !_ownsChannel || _standaloneArgs == null) return;
+        if (!string.Equals(sessionId, _standaloneArgs.SessionId, StringComparison.Ordinal)) return;
+        DispatcherQueue.TryEnqueue(() => HandleStandaloneDisconnected(reason));
+    }
+
+    private void HandleStandaloneDisconnected(string? msg)
+    {
+        if (_closed) return;
+        _standaloneDisconnected = true;
+        string display = string.IsNullOrWhiteSpace(msg) ? "被控端已断开连接" : msg;
+        ConnectionStatusBadge.Text = $"· 已断开 ({display})";
+        RemoteLoadingPanel.Visibility = Visibility.Collapsed;
+        RemoteErrorText.Text = $"文件传输通道已断开：{display}";
+        RemoteReconnectBtn.Visibility = _ownsChannel && _standaloneArgs != null
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        RemoteReconnectBtn.IsEnabled = true;
+        RemoteErrorPanel.Visibility = Visibility.Visible;
+    }
+
+    private async void RemoteReconnectBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_closed || _reconnectingStandalone || !_ownsChannel || _standaloneArgs == null || App.CurrentApp == null)
+        {
+            return;
+        }
+
+        _reconnectingStandalone = true;
+        RemoteReconnectBtn.IsEnabled = false;
+        RemoteErrorPanel.Visibility = Visibility.Collapsed;
+        RemoteLoadingPanel.Visibility = Visibility.Visible;
+        ConnectionStatusBadge.Text = "· 正在重新连接...";
+
+        _reconnectCts?.Cancel();
+        _reconnectCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _reconnectCts = cts;
+
+        try
+        {
+            var (ok, errMsg) = await App.CurrentApp.ReconnectFromLaunchArgsAsync(_standaloneArgs, cts.Token);
+            if (!_closed && !ok)
+            {
+                RemoteLoadingPanel.Visibility = Visibility.Collapsed;
+                ConnectionStatusBadge.Text = "· 重连失败";
+                RemoteErrorText.Text = string.IsNullOrWhiteSpace(errMsg) ? "重新连接失败，请重试" : errMsg;
+                RemoteReconnectBtn.Visibility = Visibility.Visible;
+                RemoteReconnectBtn.IsEnabled = true;
+                RemoteErrorPanel.Visibility = Visibility.Visible;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!_closed)
+            {
+                RemoteLoadingPanel.Visibility = Visibility.Collapsed;
+                ConnectionStatusBadge.Text = "· 重连失败";
+                RemoteErrorText.Text = $"重新连接失败：{ex.Message}";
+                RemoteReconnectBtn.Visibility = Visibility.Visible;
+                RemoteReconnectBtn.IsEnabled = true;
+                RemoteErrorPanel.Visibility = Visibility.Visible;
+            }
+        }
+        finally
+        {
+            _reconnectingStandalone = false;
+        }
+    }
+
+    // ─── Column Sorting (Windows File Explorer Style) ─────────────────────
+
+    private static FileSortColumn ParseSortColumnTag(object? tag) => (tag as string) switch
+    {
+        "Modified" => FileSortColumn.Modified,
+        "Type" => FileSortColumn.Type,
+        "Size" => FileSortColumn.Size,
+        _ => FileSortColumn.Name
+    };
+
+    private void LocalSortHeader_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe) return;
+        _localSort = _localSort.Toggle(ParseSortColumnTag(fe.Tag));
+        ApplySortInPlace(_localEntries, _localSort);
+        UpdateSortHeaderIndicators(isLocal: true);
+    }
+
+    private void RemoteSortHeader_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe) return;
+        _remoteSort = _remoteSort.Toggle(ParseSortColumnTag(fe.Tag));
+        ApplySortInPlace(_remoteEntries, _remoteSort);
+        UpdateSortHeaderIndicators(isLocal: false);
+    }
+
+    private static void ApplySortInPlace(ObservableCollection<FileEntryItem> collection, FileSortState sortState)
+    {
+        if (collection.Count <= 1) return;
+        var sorted = FileBrowserSorter.Sort(collection, sortState);
+        collection.Clear();
+        foreach (var item in sorted)
+        {
+            collection.Add(item);
+        }
+    }
+
+    private void UpdateSortHeaderIndicators(bool isLocal)
+    {
+        FileSortState state = isLocal ? _localSort : _remoteSort;
+        string arrow = state.Ascending ? "▲" : "▼";
+
+        var pairs = isLocal
+            ? new (FileSortColumn Col, TextBlock Label, TextBlock Arrow)[]
+            {
+                (FileSortColumn.Name, LocalSortNameText, LocalSortNameArrow),
+                (FileSortColumn.Modified, LocalSortModifiedText, LocalSortModifiedArrow),
+                (FileSortColumn.Type, LocalSortTypeText, LocalSortTypeArrow),
+                (FileSortColumn.Size, LocalSortSizeText, LocalSortSizeArrow)
+            }
+            : new (FileSortColumn Col, TextBlock Label, TextBlock Arrow)[]
+            {
+                (FileSortColumn.Name, RemoteSortNameText, RemoteSortNameArrow),
+                (FileSortColumn.Modified, RemoteSortModifiedText, RemoteSortModifiedArrow),
+                (FileSortColumn.Type, RemoteSortTypeText, RemoteSortTypeArrow),
+                (FileSortColumn.Size, RemoteSortSizeText, RemoteSortSizeArrow)
+            };
+
+        var primaryBrush = Application.Current.Resources.TryGetValue("TextFillColorPrimaryBrush", out object? pb)
+            ? pb as Brush
+            : null;
+        var secondaryBrush = Application.Current.Resources.TryGetValue("TextFillColorSecondaryBrush", out object? sb)
+            ? sb as Brush
+            : null;
+
+        foreach (var (col, label, arrowBlock) in pairs)
+        {
+            bool active = col == state.Column;
+            arrowBlock.Text = active ? arrow : string.Empty;
+            label.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+            if (active && primaryBrush != null) label.Foreground = primaryBrush;
+            else if (!active && secondaryBrush != null) label.Foreground = secondaryBrush;
         }
     }
 
@@ -591,10 +771,11 @@ public sealed partial class FileTransferWindow : Window
 
         UpdatePathCombo(LocalPathCombo, _localCurrentPath, result.Entries, ref _suppressLocalComboEvent);
 
+        var sortedLocal = FileBrowserSorter.Sort(result.Entries.Select(ToEntryItem), _localSort);
         _localEntries.Clear();
-        foreach (var e in result.Entries)
+        foreach (var item in sortedLocal)
         {
-            _localEntries.Add(ToEntryItem(e));
+            _localEntries.Add(item);
         }
 
         LocalSelectAllCheck.IsChecked = false;
@@ -716,6 +897,10 @@ public sealed partial class FileTransferWindow : Window
             }
 
             RemoteErrorText.Text = string.IsNullOrWhiteSpace(result.Error) ? "无法读取远程目录" : result.Error;
+            RemoteReconnectBtn.Visibility = _ownsChannel && _standaloneArgs != null
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            RemoteReconnectBtn.IsEnabled = true;
             RemoteErrorPanel.Visibility = Visibility.Visible;
             return;
         }
@@ -738,10 +923,11 @@ public sealed partial class FileTransferWindow : Window
 
         UpdatePathCombo(RemotePathCombo, _remoteCurrentPath, result.Entries, ref _suppressRemoteComboEvent);
 
+        var sortedRemote = FileBrowserSorter.Sort(result.Entries.Select(ToEntryItem), _remoteSort);
         _remoteEntries.Clear();
-        foreach (var entry in result.Entries)
+        foreach (var item in sortedRemote)
         {
-            _remoteEntries.Add(ToEntryItem(entry));
+            _remoteEntries.Add(item);
         }
 
         RemoteSelectAllCheck.IsChecked = false;

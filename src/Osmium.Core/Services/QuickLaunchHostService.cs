@@ -672,6 +672,72 @@ public sealed class QuickLaunchHostService : IDisposable
         }
     }
 
+    public async Task<List<ScannedAppItem>> ScanInstalledAppsAsync(
+        string targetDeviceId,
+        bool forceRefresh = false,
+        CancellationToken ct = default)
+    {
+        string normTarget = DeviceIdentity.NormalizeDeviceId(targetDeviceId);
+        string localId = DeviceIdentity.NormalizeDeviceId(_settings.Identity.DeviceId);
+        if (string.IsNullOrEmpty(normTarget) || string.Equals(normTarget, localId, StringComparison.Ordinal))
+        {
+            return await InstalledAppScanner.ScanInstalledAppsAsync(forceRefresh: forceRefresh, includeIcons: true, maxResults: 120, ct: ct);
+        }
+
+        string reqJson = JsonSerializer.Serialize(new { op = "scan_apps", forceRefresh });
+        var (ok, respJson, _) = await QueryRemoteAgentAsync(normTarget, reqJson, ct);
+        if (!ok || string.IsNullOrWhiteSpace(respJson)) return [];
+
+        try
+        {
+            using var doc = JsonDocument.Parse(respJson);
+            if (!doc.RootElement.TryGetProperty("apps", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            {
+                return [];
+            }
+            var list = new List<ScannedAppItem>();
+            foreach (var el in arr.EnumerateArray())
+            {
+                string name = el.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? string.Empty) : string.Empty;
+                string exe = el.TryGetProperty("exePath", out var eEl) ? (eEl.GetString() ?? string.Empty) : string.Empty;
+                string src = el.TryGetProperty("source", out var sEl) ? (sEl.GetString() ?? string.Empty) : string.Empty;
+                string? icon = el.TryGetProperty("iconData", out var iEl) && iEl.ValueKind == JsonValueKind.String
+                    ? iEl.GetString()
+                    : null;
+                if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(exe))
+                {
+                    list.Add(new ScannedAppItem(name, exe, src, icon));
+                }
+            }
+            return list;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public async Task<string> HandleScanAppsRpcAsync(bool forceRefresh, bool includeIcons = true, CancellationToken ct = default)
+    {
+        var apps = await InstalledAppScanner.ScanInstalledAppsAsync(
+            forceRefresh: forceRefresh,
+            includeIcons: includeIcons,
+            maxResults: includeIcons ? 48 : 100,
+            ct: ct);
+        return JsonSerializer.Serialize(new
+        {
+            ok = true,
+            hostName = Environment.MachineName,
+            apps = apps.Select(a => new
+            {
+                name = a.Name,
+                exePath = a.ExePath,
+                source = a.Source,
+                iconData = a.IconDataUri ?? string.Empty
+            })
+        });
+    }
+
     public async Task<(bool Ok, string JsonPayload, string? Reason)> QueryRemoteAgentAsync(
         string targetDeviceId,
         string requestJson,
@@ -681,20 +747,26 @@ public sealed class QuickLaunchHostService : IDisposable
         string localId = DeviceIdentity.NormalizeDeviceId(_settings.Identity.DeviceId);
         if (string.IsNullOrEmpty(normTarget) || string.Equals(normTarget, localId, StringComparison.Ordinal))
         {
-            if (AgentHarness == null)
-            {
-                return (false, string.Empty, "AGENT_SERVICE_UNAVAILABLE");
-            }
-            string localJson = await AgentHarness.HandleRpcAsync(requestJson, ct);
-            return (true, localJson, null);
+            return await ExecuteLocalAgentOrQuickRpcAsync(requestJson, ct);
         }
 
+        // 1. Primary path: Direct LAN / Tailscale TCP 47991 (`direct_agent_rpc`) — bypasses
+        //    upstream cloud signaling censorship & size limits with <20ms latency!
+        string? peerNameHint = _account.FindPeerDevice(normTarget)?.DeviceName;
+        var direct = await _signaling.SendDirectAgentRpcAsync(normTarget, requestJson, peerNameHint, ct);
+        if (direct.Ok && !string.IsNullOrWhiteSpace(direct.PayloadJson))
+        {
+            return (true, direct.PayloadJson, null);
+        }
+
+        // 2. Fallback path: Cloud signaling with Base64Url-safe path encoding (no '/', '+', '=')
         string reqId = "ag_" + Guid.NewGuid().ToString("N")[..12];
         var tcs = new TaskCompletionSource<QuickLaunchValidateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pendingValidate[reqId] = tcs;
         try
         {
-            bool sent = await _signaling.SendQuickLaunchValidateRequestAsync(reqId, normTarget, AgentRpcPrefix + requestJson);
+            string encoded = NotificationMirrorService.EncodeBase64Url(requestJson);
+            bool sent = await _signaling.SendQuickLaunchValidateRequestAsync(reqId, normTarget, AgentRpcPrefix + encoded);
             if (!sent) return (false, string.Empty, "SIGNALING_DISCONNECTED");
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -726,6 +798,36 @@ public sealed class QuickLaunchHostService : IDisposable
         {
             _pendingValidate.TryRemove(reqId, out _);
         }
+    }
+
+    public async Task<(bool Ok, string JsonPayload, string? Reason)> ExecuteLocalAgentOrQuickRpcAsync(
+        string requestJson,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(requestJson);
+            string op = doc.RootElement.TryGetProperty("op", out var opEl) && opEl.ValueKind == JsonValueKind.String
+                ? (opEl.GetString() ?? string.Empty).Trim().ToLowerInvariant()
+                : string.Empty;
+            if (op == "scan_apps")
+            {
+                bool force = doc.RootElement.TryGetProperty("forceRefresh", out var fr) && fr.ValueKind == JsonValueKind.True;
+                bool includeIcons = !doc.RootElement.TryGetProperty("includeIcons", out var ic) || ic.ValueKind != JsonValueKind.False;
+                string json = await HandleScanAppsRpcAsync(force, includeIcons, ct);
+                return (true, json, null);
+            }
+        }
+        catch
+        {
+        }
+
+        if (AgentHarness == null)
+        {
+            return (false, string.Empty, "AGENT_SERVICE_UNAVAILABLE");
+        }
+        string localJson = await AgentHarness.HandleRpcAsync(requestJson, ct);
+        return (true, localJson, null);
     }
 
     private void OnValidateRequest(QuickLaunchValidateRequestEventArgs req)
@@ -761,21 +863,15 @@ public sealed class QuickLaunchHostService : IDisposable
             }
             else if (req.Path.StartsWith(AgentRpcPrefix, StringComparison.Ordinal))
             {
-                if (AgentHarness == null)
+                string rawAgentArg = req.Path[AgentRpcPrefix.Length..].Trim();
+                string reqJson = rawAgentArg;
+                if (!rawAgentArg.StartsWith('{'))
                 {
-                    res = new QuickLaunchValidateResult
+                    if (NotificationMirrorService.TryDecodeNotificationPayloadJson(rawAgentArg, out string decodedJson))
                     {
-                        RequestId = req.RequestId,
-                        Ok = false,
-                        Code = 0,
-                        Reason = "AGENT_UNAVAILABLE"
-                    };
-                }
-                else
-                {
-                    string rawAgentArg = req.Path[AgentRpcPrefix.Length..].Trim();
-                    string reqJson = rawAgentArg;
-                    if (!rawAgentArg.StartsWith('{'))
+                        reqJson = decodedJson;
+                    }
+                    else
                     {
                         try
                         {
@@ -786,7 +882,20 @@ public sealed class QuickLaunchHostService : IDisposable
                             reqJson = rawAgentArg;
                         }
                     }
-                    string respJson = await AgentHarness.HandleRpcAsync(reqJson);
+                }
+                var (rpcOk, respJson, rpcReason) = await ExecuteLocalAgentOrQuickRpcAsync(reqJson);
+                if (!rpcOk || string.IsNullOrWhiteSpace(respJson))
+                {
+                    res = new QuickLaunchValidateResult
+                    {
+                        RequestId = req.RequestId,
+                        Ok = false,
+                        Code = 0,
+                        Reason = rpcReason ?? "AGENT_UNAVAILABLE"
+                    };
+                }
+                else
+                {
                     string dataUri = "data:image/png;base64," + Convert.ToBase64String(Encoding.UTF8.GetBytes(respJson));
                     res = new QuickLaunchValidateResult
                     {

@@ -105,6 +105,10 @@ public sealed partial class P2PCoordinator : IDisposable
     {
         try
         {
+            // Upstream cloud signaling strips unknown JSON fields (`fileTransferOnly`), so an
+            // incoming standalone File Transfer may arrive here with `args.FileTransferOnly == false`.
+            // NEVER kick or reject an active remote-desktop session (`HasActiveHostPipeline`) before
+            // WaitClientAuthHost verifies `Osmium_IsTransportAuxOnly(transport)` / `isFileOnlyProfile`!
             if (args.FileTransferOnly)
             {
                 if (!_settings.Settings.HostAllowFileTransfer)
@@ -114,55 +118,14 @@ public sealed partial class P2PCoordinator : IDisposable
                     return;
                 }
             }
-            else
+            else if (!EffectiveAllowRemoteControl && !_settings.Settings.HostAllowFileTransfer)
             {
-                if (!EffectiveAllowRemoteControl)
-                {
-                    await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "REMOTE_DISABLED",
-                        "Host disabled remote control");
-                    return;
-                }
-
-                string normalizedIncomingClient = DeviceIdentity.NormalizeDeviceId(args.ClientDeviceId);
-                string? activeDesktopTarget = _activeClientDesktopTargetId;
-                if (!string.IsNullOrEmpty(activeDesktopTarget) &&
-                    string.Equals(activeDesktopTarget, normalizedIncomingClient, StringComparison.OrdinalIgnoreCase))
-                {
-                    await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "CIRCULAR_SESSION",
-                        "Cannot form circular remote control loop between the same two devices");
-                    return;
-                }
+                await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "REMOTE_DISABLED",
+                    "Host disabled remote control");
+                return;
             }
 
             bool tookOverSession = false;
-            if (!args.FileTransferOnly && HasActiveHostPipeline)
-            {
-                bool incomingSameAccount =
-                    args.SameAccountVerified ||
-                    (_account.IsLoggedIn &&
-                     !string.IsNullOrWhiteSpace(args.ControllerUserId) &&
-                     string.Equals(args.ControllerUserId, _account.CurrentUserId,
-                         StringComparison.OrdinalIgnoreCase));
-                var activeInfoNow = ActiveHostSessionInfo;
-                bool canTakeover =
-                    incomingSameAccount &&
-                    (activeInfoNow == null || activeInfoNow.IsSameAccount || !_hostSessionEstablished);
-
-                if (canTakeover)
-                {
-                    tookOverSession = true;
-                    _log.Info(
-                        $"Same-account device {args.ClientDeviceId} taking over active host session from {activeInfoNow?.PeerDeviceId ?? _activeHostPeerId ?? "unknown"}");
-                    StopHostSession(notifyPeer: true, notifyEndedReason: "已被您的另一台设备接管", isTakeover: true);
-                    await Task.Delay(150);
-                }
-                else
-                {
-                    await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "HOST_BUSY",
-                        "Another remote control session is already active");
-                    return;
-                }
-            }
 
             bool relayOnly = _settings.Settings.RelayOnly || args.RelayOnly;
             bool hostEncrypt = args.EncryptionRequired || _signaling.EncryptionRequired || _settings.Settings.EnableEncryption;
@@ -187,7 +150,7 @@ public sealed partial class P2PCoordinator : IDisposable
                     return;
                 }
 
-                if (!args.FileTransferOnly && !EffectiveAllowRemoteControl)
+                if (!args.FileTransferOnly && !EffectiveAllowRemoteControl && !_settings.Settings.HostAllowFileTransfer)
                 {
                     await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "REMOTE_DISABLED",
                         "Host disabled remote control");
@@ -314,7 +277,10 @@ public sealed partial class P2PCoordinator : IDisposable
             bool bridgeReadyReached = false;
             var hostDiag = new ConnectionDiagnostics("NativeP2P");
             hostDiag.SetStage(ConnectionStage.Signaling, $"Incoming request from {DeviceIdentity.FormatDeviceId(args.ClientDeviceId)}");
-            HostConnectionDiagnostics = hostDiag;
+            if (!args.FileTransferOnly && !HasActiveHostPipeline)
+            {
+                HostConnectionDiagnostics = hostDiag;
+            }
             try
             {
                 await _signaling.SendConnectChallengeAsync(
@@ -1254,6 +1220,57 @@ public sealed partial class P2PCoordinator : IDisposable
                     return;
                 }
 
+                // Confirmed genuine Remote Desktop session (`isFileTransferOnly == false`).
+                // Perform desktop admission, circular-loop guard, and single-slot takeover/HOST_BUSY
+                // checks ONLY here — strictly isolated from standalone file-transfer connections!
+                if (!EffectiveAllowRemoteControl)
+                {
+                    await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "REMOTE_DISABLED",
+                        "Host disabled remote control");
+                    return;
+                }
+
+                string normalizedIncomingClient = DeviceIdentity.NormalizeDeviceId(args.ClientDeviceId);
+                string? activeDesktopTarget = _activeClientDesktopTargetId;
+                if (!string.IsNullOrEmpty(activeDesktopTarget) &&
+                    string.Equals(activeDesktopTarget, normalizedIncomingClient, StringComparison.OrdinalIgnoreCase))
+                {
+                    await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "CIRCULAR_SESSION",
+                        "Cannot form circular remote control loop between the same two devices");
+                    return;
+                }
+
+                if (HasActiveHostPipeline)
+                {
+                    bool incomingSameAccount =
+                        args.SameAccountVerified ||
+                        (_account.IsLoggedIn &&
+                         !string.IsNullOrWhiteSpace(args.ControllerUserId) &&
+                         string.Equals(args.ControllerUserId, _account.CurrentUserId,
+                             StringComparison.OrdinalIgnoreCase));
+                    var activeInfoNow = ActiveHostSessionInfo;
+                    bool canTakeover =
+                        incomingSameAccount &&
+                        (activeInfoNow == null || activeInfoNow.IsSameAccount || !_hostSessionEstablished);
+
+                    if (canTakeover)
+                    {
+                        tookOverSession = true;
+                        _log.Info(
+                            $"Same-account device {args.ClientDeviceId} taking over active host session from {activeInfoNow?.PeerDeviceId ?? _activeHostPeerId ?? "unknown"}");
+                        StopHostSession(notifyPeer: true, notifyEndedReason: "已被您的另一台设备接管", isTakeover: true);
+                        await Task.Delay(150);
+                    }
+                    else
+                    {
+                        await _signaling.SendConnectRejectAsync(args.SessionId, args.ClientDeviceId, "HOST_BUSY",
+                            "Another remote control session is already active");
+                        return;
+                    }
+                }
+
+                HostConnectionDiagnostics = hostDiag;
+
                 bool viewOnly = args.ViewOnlyRequested;
                 _hostViewOnlySession = viewOnly;
                 _hostRemoteSharedClipboardEnabled = true;
@@ -2018,6 +2035,12 @@ public sealed partial class P2PCoordinator : IDisposable
             RemoteSessionStateChanged?.Invoke();
         }
 
+        if (_activeFileClientSessions.TryGetValue(args.SessionId, out var ftClientState))
+        {
+            ftClientState.Established = true;
+            _log.Info($"Dedicated file-transfer client session mutually confirmed: {args.SessionId}");
+        }
+
         bool matchesClient = false;
         lock (_clientLock)
         {
@@ -2167,6 +2190,21 @@ public sealed partial class P2PCoordinator : IDisposable
         {
             _log.Info($"Peer signaled session_end ({sessionId}): {reason}");
             _ = Task.Run(() => StopHostSession(notifyPeer: false, notifyEndedReason: reason));
+        }
+
+        if (!string.IsNullOrEmpty(sessionId) && _activeFileClientSessions.TryGetValue(sessionId, out var ftClientEnded))
+        {
+            if (peerSignalingOffline)
+            {
+                _log.Info($"Host signaling dropped for file transfer ({sessionId}); keeping active file channel alive");
+            }
+            else
+            {
+                ftClientEnded.PeerEnded = true;
+                string ftEndReason = string.IsNullOrWhiteSpace(reason) ? "被控端已关闭文件传输通道" : reason;
+                _log.Info($"Host signaled session_end for file transfer ({sessionId}): {ftEndReason}");
+                FileTransferClientSessionEnded?.Invoke(sessionId, ftEndReason);
+            }
         }
 
         bool matchesClient;

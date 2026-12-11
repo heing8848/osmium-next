@@ -1455,12 +1455,20 @@ public sealed partial class RemoteSessionWindow : Window
             ? LocalizationService.GetString("Session_EndedByHost")
             : LocalizationService.Format("Session_EndedFmt", msg);
 
+    private bool _reconnectingSession;
+    private bool _replacedByNewSession;
+    private CancellationTokenSource? _reconnectCts;
+
+    internal void MarkReplacedByNewSession() => _replacedByNewSession = true;
+
     private void HandleRemoteSessionEnded(string? msg)
     {
         if (_isClosed || _remoteSessionEnded) return;
         _remoteSessionEnded = true;
         _endedReasonMsg = msg;
         _sessionClock.Stop();
+
+        App.Engine.Coordinator.ClientSessionEnded -= OnCoordinatorClientSessionEnded;
 
         _uiTimer.Stop();
         _gamepadTimer.Stop();
@@ -1474,6 +1482,13 @@ public sealed partial class RemoteSessionWindow : Window
         WaitingProgressRing.IsActive = false;
         WaitingProgressRing.Visibility = Visibility.Collapsed;
         WaitingVideoText.Text = BuildSessionEndedText(msg);
+        WaitingOverlaySubText.Text = string.IsNullOrWhiteSpace(_launchArgs.TargetDeviceName)
+            ? DeviceIdentity.FormatDeviceId(_launchArgs.TargetDeviceId)
+            : $"{_launchArgs.TargetDeviceName} ({DeviceIdentity.FormatDeviceId(_launchArgs.TargetDeviceId)})";
+        WaitingOverlaySubText.Visibility = Visibility.Visible;
+        WaitingOverlayActionsPanel.Visibility = Visibility.Visible;
+        ReconnectSessionBtn.IsEnabled = true;
+        WaitingVideoOverlay.IsHitTestVisible = true;
         WaitingVideoOverlay.Visibility = Visibility.Visible;
 
         StopMousePacer();
@@ -1483,5 +1498,74 @@ public sealed partial class RemoteSessionWindow : Window
             _launchArgs.OnClientHandleReady?.Invoke(IntPtr.Zero);
             _ = Task.Run(() => NativeMethods.Osmium_StopClientEmbedded(handle));
         }
+    }
+
+    private async void ReconnectSessionBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosed || _reconnectingSession || App.CurrentApp == null) return;
+        _reconnectingSession = true;
+        ReconnectSessionBtn.IsEnabled = false;
+        WaitingProgressRing.Visibility = Visibility.Visible;
+        WaitingProgressRing.IsActive = true;
+        WaitingVideoText.Text = "正在重新连接...";
+        WaitingOverlaySubText.Text = string.IsNullOrWhiteSpace(_launchArgs.TargetDeviceName)
+            ? DeviceIdentity.FormatDeviceId(_launchArgs.TargetDeviceId)
+            : $"目标设备：{_launchArgs.TargetDeviceName}";
+        WaitingOverlaySubText.Visibility = Visibility.Visible;
+
+        _reconnectCts?.Cancel();
+        _reconnectCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _reconnectCts = cts;
+
+        void OnStage(string stage)
+        {
+            if (_isClosed || cts.IsCancellationRequested) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_isClosed && _reconnectingSession)
+                {
+                    WaitingOverlaySubText.Text = stage;
+                    WaitingOverlaySubText.Visibility = Visibility.Visible;
+                }
+            });
+        }
+
+        App.Engine.Coordinator.ClientStageUpdated += OnStage;
+        try
+        {
+            var (ok, errMsg) = await App.CurrentApp.ReconnectFromLaunchArgsAsync(_launchArgs, cts.Token);
+            if (!_isClosed && !ok)
+            {
+                WaitingProgressRing.IsActive = false;
+                WaitingProgressRing.Visibility = Visibility.Collapsed;
+                WaitingVideoText.Text = string.IsNullOrWhiteSpace(errMsg) ? "重新连接失败" : errMsg;
+                ReconnectSessionBtn.IsEnabled = true;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!_isClosed)
+            {
+                WaitingProgressRing.IsActive = false;
+                WaitingProgressRing.Visibility = Visibility.Collapsed;
+                WaitingVideoText.Text = $"重新连接失败：{ex.Message}";
+                ReconnectSessionBtn.IsEnabled = true;
+            }
+        }
+        finally
+        {
+            App.Engine.Coordinator.ClientStageUpdated -= OnStage;
+            _reconnectingSession = false;
+        }
+    }
+
+    private void CloseEndedSessionBtn_Click(object sender, RoutedEventArgs e)
+    {
+        try { _reconnectCts?.Cancel(); } catch { }
+        try { Close(); } catch { }
     }
 }

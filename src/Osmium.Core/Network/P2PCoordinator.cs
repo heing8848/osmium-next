@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -424,6 +425,24 @@ public sealed class RemoteSessionLaunchArgs
         init;
     }
 
+    public string AccessCode
+    {
+        get;
+        init;
+    } = string.Empty;
+
+    public bool SameAccountConnect
+    {
+        get;
+        init;
+    }
+
+    public bool ViewOnly
+    {
+        get;
+        init;
+    }
+
     public Action<IntPtr>? OnClientHandleReady
     {
         get;
@@ -524,6 +543,15 @@ public sealed partial class P2PCoordinator : IDisposable
     private bool _pendingHostRefreshTempCode;
     private CancellationTokenSource? _hostConfirmTimeoutCts;
 
+    private sealed class StandaloneFileClientState
+    {
+        public volatile bool PeerEnded;
+        public volatile bool Established;
+    }
+
+    private readonly ConcurrentDictionary<string, StandaloneFileClientState> _activeFileClientSessions =
+        new(StringComparer.Ordinal);
+
     private readonly object _clientLock = new();
     private string? _activeClientSessionId;
     private string? _activeClientTargetId;
@@ -603,6 +631,7 @@ public sealed partial class P2PCoordinator : IDisposable
     public event Action<string, long>? ClientSessionEstablished;
     public event Action<OsmiumClientStats>? ClientStatsUpdated;
     public event Action<string>? ClientSessionEnded;
+    public event Action<string, string>? FileTransferClientSessionEnded;
     public event Action<int>? ConnectCooldownChanged;
     public event Action? RemoteSessionStateChanged;
 
@@ -982,7 +1011,10 @@ public sealed partial class P2PCoordinator : IDisposable
         {
             bool curCaptchaRetried = captchaRetried;
             bool curAuthRetried = authRetried;
-            bool preferDirectFallback = loginFreeDirectOnly || forceDirectDueToCloudAuthFailure;
+            // Standalone File Transfer prefers DirectPeerSignaling (LAN/Tailscale TCP 47991) FIRST so it
+            // preserves `fileTransferOnly: true` verbatim and never collides with an active cloud remote
+            // desktop session on the same host (falls back seamlessly to Cloud Signaling if unreachable).
+            bool preferDirectFallback = loginFreeDirectOnly || forceDirectDueToCloudAuthFailure || fileTransferOnly;
             string? peerNameHint = isExplicitIp ? null : _account.FindPeerDevice(normalizedTarget)?.DeviceName;
 
             for (int round = 1; !ct.IsCancellationRequested; round++)
@@ -1009,16 +1041,37 @@ public sealed partial class P2PCoordinator : IDisposable
                     {
                         ClientStageUpdated?.Invoke(isExplicitIp
                             ? $"正在直连目标地址 {normalizedTarget}..."
-                            : (preferDirectFallback
-                                ? "云端暂不可用或目标离线，正在探测 Tailscale / 局域网无中心直连..."
-                                : (_signaling.IsUpstreamGatewayError
-                                    ? "官方信令服务器暂时异常（429/502），正在立即启用 Tailscale / 局域网无中心直连..."
-                                    : "云端信令暂不可用，正在探测 Tailscale / 局域网无中心直连...")));
+                            : (fileTransferOnly && round == 1 && _signaling.IsCloudReadyForRequests
+                                ? "正在优先建立独立文件传输直连通道..."
+                                : (preferDirectFallback
+                                    ? "云端暂不可用或目标离线，正在探测 Tailscale / 局域网无中心直连..."
+                                    : (_signaling.IsUpstreamGatewayError
+                                        ? "官方信令服务器暂时异常（429/502），正在立即启用 Tailscale / 局域网无中心直连..."
+                                        : "云端信令暂不可用，正在探测 Tailscale / 局域网无中心直连..."))));
 
                         byte[] probeToken = RandomNumberGenerator.GetBytes(16);
                         string probeSid = Convert.ToHexString(probeToken);
-                        var directRes = await _signaling.TryOpenDirectPeerSessionAsync(
-                            probeSid, normalizedTarget, peerNameHint, ct: ct);
+                        DirectPeerConnectResult directRes;
+                        if (fileTransferOnly && !isExplicitIp && !loginFreeDirectOnly && _signaling.IsCloudReadyForRequests)
+                        {
+                            using var quickDirectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            quickDirectCts.CancelAfter(TimeSpan.FromMilliseconds(1800));
+                            try
+                            {
+                                directRes = await _signaling.TryOpenDirectPeerSessionAsync(
+                                    probeSid, normalizedTarget, peerNameHint, ct: quickDirectCts.Token);
+                            }
+                            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                            {
+                                _signaling.CloseDirectSession(probeSid);
+                                directRes = new DirectPeerConnectResult(false);
+                            }
+                        }
+                        else
+                        {
+                            directRes = await _signaling.TryOpenDirectPeerSessionAsync(
+                                probeSid, normalizedTarget, peerNameHint, ct: ct);
+                        }
 
                         if (directRes.Success)
                         {
@@ -1240,7 +1293,10 @@ public sealed partial class P2PCoordinator : IDisposable
         WebRtcPeerTransport? clientWebRtc = null;
         var sessionDiag = new ConnectionDiagnostics("NativeP2P");
         sessionDiag.SetStage(ConnectionStage.Signaling, $"Round {round}: connecting to {DeviceIdentity.FormatDeviceId(normalizedTarget)}");
-        ClientConnectionDiagnostics = sessionDiag;
+        if (!fileTransferOnly || !IsClientSessionActive)
+        {
+            ClientConnectionDiagnostics = sessionDiag;
+        }
         using var audioSetupCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task? audioConnectTask = null;
         var audioAttachLock = new object();
@@ -2305,6 +2361,9 @@ public sealed partial class P2PCoordinator : IDisposable
                         InitialConfig = clientCfg,
                         KcpEnabled = (bridge.KcpEnabled && transportRoute != 4) || clientWebRtcActive,
                         FileTransferOnly = fileTransferOnly,
+                        AccessCode = accessCode,
+                        SameAccountConnect = sameAccountConnect,
+                        ViewOnly = viewOnly,
                         OnClientHandleReady = handle =>
                         {
                             bool attachNow = false;
@@ -2325,6 +2384,34 @@ public sealed partial class P2PCoordinator : IDisposable
                             }
                         }
                     };
+
+                    if (fileTransferOnly)
+                    {
+                        // Track standalone file transfer independently so opening/closing it NEVER
+                        // clobbers an active RemoteSessionWindow's `_activeClientSessionId`!
+                        var ftTrack = new StandaloneFileClientState();
+                        _activeFileClientSessions[sessionId] = ftTrack;
+                        try
+                        {
+                            await LaunchRemoteSessionAsync(launchArgs);
+                        }
+                        finally
+                        {
+                            launchedSessionHandledEnd = true;
+                            _activeFileClientSessions.TryRemove(sessionId, out _);
+                            if (!ftTrack.PeerEnded)
+                            {
+                                await _signaling.SendSessionEndAsync(
+                                    sessionId,
+                                    normalizedTarget,
+                                    "Client closed file transfer channel",
+                                    role: "client",
+                                    failed: !ftTrack.Established);
+                            }
+                        }
+
+                        return Succeed(Tr("Conn_SessionEnded", "Session ended"));
+                    }
 
                     lock (_clientLock)
                     {
@@ -2349,10 +2436,13 @@ public sealed partial class P2PCoordinator : IDisposable
                         {
                             peerEnded = _peerEndedClientSession;
                             wasEstablished = _activeClientSessionEstablished;
-                            _activeClientSessionId = null;
-                            _activeClientTargetId = null;
-                            _peerEndedClientSession = false;
-                            _activeClientSessionEstablished = false;
+                            if (string.Equals(_activeClientSessionId, sessionId, StringComparison.Ordinal))
+                            {
+                                _activeClientSessionId = null;
+                                _activeClientTargetId = null;
+                                _peerEndedClientSession = false;
+                                _activeClientSessionEstablished = false;
+                            }
                         }
 
                         if (!peerEnded)

@@ -514,6 +514,10 @@ public sealed partial class RemoteSessionWindow : Window
         if (_isClosed) return;
         _isClosed = true;
         _remoteSessionEnded = true;
+        if (!_replacedByNewSession)
+        {
+            try { _reconnectCts?.Cancel(); } catch { }
+        }
 
         _sessionClock.Stop();
         App.Engine.Coordinator.ClientSessionEstablished -= OnCoordinatorClientSessionEstablished;

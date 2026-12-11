@@ -503,6 +503,28 @@ public partial class App : Application
         return tcs.Task;
     }
 
+    internal Task<(bool success, string message)> ReconnectFromLaunchArgsAsync(
+        RemoteSessionLaunchArgs args,
+        CancellationToken ct = default)
+    {
+        if (args.SameAccountConnect && string.IsNullOrWhiteSpace(args.AccessCode))
+        {
+            return Engine.Coordinator.ConnectToSameAccountDeviceAsync(
+                args.TargetDeviceId,
+                args.ViewOnly,
+                ct,
+                fileTransferOnly: args.FileTransferOnly);
+        }
+
+        return Engine.Coordinator.ConnectToRemoteAsync(
+            args.TargetDeviceId,
+            args.AccessCode ?? string.Empty,
+            ct,
+            sameAccountConnect: args.SameAccountConnect,
+            viewOnly: args.ViewOnly,
+            fileTransferOnly: args.FileTransferOnly);
+    }
+
     private Task LaunchRemoteSessionWindowAsync(RemoteSessionLaunchArgs launchArgs)
     {
         var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -526,8 +548,10 @@ public partial class App : Application
                 {
                     if (_activeFileTransferWindow != null)
                     {
-                        try { _activeFileTransferWindow.Close(); } catch { }
+                        var prevFt = _activeFileTransferWindow;
                         _activeFileTransferWindow = null;
+                        prevFt.MarkReplacedByNewSession();
+                        try { prevFt.Close(); } catch { }
                     }
 
                     var initialSend = TakePendingAutoSendPaths();
@@ -550,15 +574,16 @@ public partial class App : Application
 
                 if (_activeRemoteWindow != null)
                 {
+                    var prevWin = _activeRemoteWindow;
+                    _activeRemoteWindow = null;
+                    prevWin.MarkReplacedByNewSession();
                     try
                     {
-                        _activeRemoteWindow.Close();
+                        prevWin.Close();
                     }
                     catch
                     {
                     }
-
-                    _activeRemoteWindow = null;
                 }
 
                 var win = new RemoteSessionWindow(launchArgs);

@@ -2,10 +2,12 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using Osmium.Core.Models;
 using Osmium.Core.Services;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI;
 
@@ -243,7 +245,19 @@ public sealed partial class NotificationsPage : Page
             BorderThickness = new Thickness(1)
         };
 
+        var cardRow = new Grid { ColumnSpacing = 12 };
+        cardRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        cardRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var logoBadge = BuildAppLogoElement(item.AppName, item.AppIconDataUri);
+        logoBadge.VerticalAlignment = VerticalAlignment.Top;
+        logoBadge.Margin = new Thickness(0, 2, 0, 0);
+        Grid.SetColumn(logoBadge, 0);
+        cardRow.Children.Add(logoBadge);
+
         var root = new StackPanel { Spacing = 6 };
+        Grid.SetColumn(root, 1);
+        cardRow.Children.Add(root);
 
         // Top metadata row
         var topRow = new Grid { ColumnSpacing = 8 };
@@ -366,8 +380,93 @@ public sealed partial class NotificationsPage : Page
         actions.Children.Add(delBtn);
 
         root.Children.Add(actions);
-        card.Child = root;
+        card.Child = cardRow;
         return card;
+    }
+
+    private static FrameworkElement BuildAppLogoElement(string appName, string? iconDataUri)
+    {
+        var (bgColor, label) = ResolveAppBrandBadge(appName);
+        var host = new Border
+        {
+            Width = 36,
+            Height = 36,
+            CornerRadius = new CornerRadius(9),
+            Background = new SolidColorBrush(bgColor),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Child = new TextBlock
+            {
+                Text = label,
+                FontSize = label.Length <= 2 ? 14 : 11,
+                FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                Foreground = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+
+        if (!string.IsNullOrWhiteSpace(iconDataUri))
+        {
+            _ = TryLoadDataUriIntoHostAsync(host, iconDataUri);
+        }
+        return host;
+    }
+
+    private static async Task TryLoadDataUriIntoHostAsync(Border host, string dataUri)
+    {
+        try
+        {
+            int comma = dataUri.IndexOf(',');
+            string b64 = comma >= 0 ? dataUri[(comma + 1)..] : dataUri;
+            byte[] bytes = Convert.FromBase64String(b64);
+            if (bytes.Length == 0) return;
+
+            var bmp = new BitmapImage();
+            using var ras = new InMemoryRandomAccessStream();
+            using (var dw = new DataWriter(ras.GetOutputStreamAt(0)))
+            {
+                dw.WriteBytes(bytes);
+                await dw.StoreAsync();
+                dw.DetachStream();
+            }
+            ras.Seek(0);
+            await bmp.SetSourceAsync(ras);
+
+            host.Background = new SolidColorBrush(Color.FromArgb(18, 148, 163, 184));
+            host.Child = new Image
+            {
+                Source = bmp,
+                Width = 28,
+                Height = 28,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+        catch
+        {
+        }
+    }
+
+    private static (Color Bg, string Label) ResolveAppBrandBadge(string? appName)
+    {
+        string name = (appName ?? string.Empty).Trim();
+        string lower = name.ToLowerInvariant();
+        if (lower.Contains("codex")) return (Color.FromArgb(255, 16, 163, 127), "CX");
+        if (lower.Contains("antigravity")) return (Color.FromArgb(255, 59, 130, 246), "AG");
+        if (lower.Contains("claude")) return (Color.FromArgb(255, 217, 119, 87), "CL");
+        if (lower.Contains("hermes")) return (Color.FromArgb(255, 124, 58, 237), "HM");
+        if (lower.Contains("opencode")) return (Color.FromArgb(255, 37, 99, 235), "OC");
+        if (lower.Contains("微信") || lower.Contains("wechat")) return (Color.FromArgb(255, 7, 193, 96), "微");
+        if (lower == "qq" || lower.Contains("tencent")) return (Color.FromArgb(255, 18, 183, 245), "QQ");
+        if (lower.Contains("telegram")) return (Color.FromArgb(255, 38, 165, 228), "TG");
+        if (lower.Contains("discord")) return (Color.FromArgb(255, 88, 101, 242), "DC");
+        if (lower.Contains("飞书") || lower.Contains("lark") || lower.Contains("feishu")) return (Color.FromArgb(255, 51, 112, 255), "飞");
+        if (lower.Contains("钉钉") || lower.Contains("dingtalk")) return (Color.FromArgb(255, 0, 137, 255), "钉");
+        if (lower.Contains("osmium") || lower.Contains("信息")) return (Color.FromArgb(255, 14, 165, 233), "OS");
+        string first = string.IsNullOrEmpty(name) ? "通" : name[..1].ToUpperInvariant();
+        return (Color.FromArgb(255, 71, 85, 105), first);
     }
 
     private static void CopyText(string text)
