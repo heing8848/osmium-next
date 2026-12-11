@@ -1452,6 +1452,197 @@ namespace
         std::cout << "[PASS] next-2.23 Host IME Language/Punctuation/CapsLock Classifier (zh-CN/zh-TW/en-US/ja-JP + CapsLock + ASCII/Native punct)" << std::endl;
         return 0;
     }
+
+    int TestNext224MultiGpuPhysicalRestore()
+    {
+        using osmium::CcdTargetCandidate;
+        using osmium::DisplayMonitorSnapshot;
+        using osmium::VirtualDisplayManager;
+
+        // Reproduce the exact 3-display hybrid laptop setup:
+        //  - Display 1 (Intel iGPU): Laptop built-in panel BOE0D5A (2560x1600, primary)
+        //  - Display 2 (Intel iGPU): External Mi Monitor #1 XMI27A1 UID4165 (1440x2560 portrait)
+        //  - Display 3 (NVIDIA RTX 5090 dGPU): External Mi Monitor #2 XMI27A1 UID8451 (3840x2160 4K)
+        const std::wstring kIntelAdp = L"\\\\?\\PCI#VEN_8086&DEV_7D67#intel";
+        const std::wstring kNvAdp = L"\\\\?\\PCI#VEN_10DE&DEV_2C18#nvidia";
+        const std::wstring kPanelPath = L"\\\\?\\DISPLAY#BOE0D5A#4&2878f4bf&0&UID8388688#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+        const std::wstring kMi1Path = L"\\\\?\\DISPLAY#XMI27A1#4&2878f4bf&0&UID4165#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+        const std::wstring kMi2Path = L"\\\\?\\DISPLAY#XMI27A1#5&379b6309&0&UID8451#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+
+        DisplayMonitorSnapshot sPanel{};
+        sPanel.gdiDeviceName = L"\\\\.\\DISPLAY1";
+        sPanel.monitorDevicePath = kPanelPath;
+        sPanel.adapterDevicePath = kIntelAdp;
+        sPanel.targetId = 8388688;
+        sPanel.hasTargetId = true;
+        sPanel.left = 0; sPanel.top = 0; sPanel.width = 2560; sPanel.height = 1600;
+        sPanel.orientation = 0; sPanel.dpiScalePercent = 200; sPanel.isPrimary = true;
+
+        DisplayMonitorSnapshot sMi1{};
+        sMi1.gdiDeviceName = L"\\\\.\\DISPLAY2";
+        sMi1.monitorDevicePath = kMi1Path;
+        sMi1.adapterDevicePath = kIntelAdp;
+        sMi1.targetId = 4165;
+        sMi1.hasTargetId = true;
+        sMi1.left = 2560; sMi1.top = -340; sMi1.width = 1440; sMi1.height = 2560;
+        sMi1.orientation = 3; sMi1.dpiScalePercent = 175; sMi1.isPrimary = false;
+
+        DisplayMonitorSnapshot sMi2{};
+        sMi2.gdiDeviceName = L"\\\\.\\DISPLAY5";
+        sMi2.monitorDevicePath = kMi2Path;
+        sMi2.adapterDevicePath = kNvAdp;
+        sMi2.targetId = 8451;
+        sMi2.hasTargetId = true;
+        sMi2.left = -3840; sMi2.top = 0; sMi2.width = 3840; sMi2.height = 2160;
+        sMi2.orientation = 0; sMi2.dpiScalePercent = 150; sMi2.isPrimary = false;
+
+        std::vector<DisplayMonitorSnapshot> saved3 = {sPanel, sMi1, sMi2};
+
+        // 1) JSON round-trip with GUID curly braces `{e6f07b5f-...}` inside monitorDevicePath!
+        const std::string json = VirtualDisplayManager::SerializeSnapshotJson(saved3);
+        const auto parsed = VirtualDisplayManager::ParseSnapshotJson(json);
+        if (parsed.size() != 3 ||
+            parsed[0].monitorDevicePath != kPanelPath ||
+            parsed[1].monitorDevicePath != kMi1Path ||
+            parsed[2].monitorDevicePath != kMi2Path ||
+            parsed[2].adapterDevicePath != kNvAdp ||
+            !parsed[2].hasTargetId || parsed[2].targetId != 8451)
+        {
+            return Fail("Next224.JsonGuidRoundTrip",
+                        "ParseSnapshotJson broke on GUID braces or lost hardware monitor identity (size=" +
+                        std::to_string(parsed.size()) + ")");
+        }
+
+        auto makeCand = [](uint32_t adpLo, uint32_t srcId, uint32_t tgtId, bool active, bool avail,
+                           const std::wstring& gdi, const std::wstring& monPath, const std::wstring& adpPath,
+                           bool osmVirt = false, bool thirdVirt = false)
+        {
+            CcdTargetCandidate c{};
+            c.adapterLow = adpLo; c.adapterHigh = 0; c.sourceId = srcId; c.targetId = tgtId;
+            c.isActive = active; c.targetAvailable = avail;
+            c.gdiDeviceName = gdi; c.monitorDevicePath = monPath; c.adapterDevicePath = adpPath;
+            c.isOsmiumVirtual = osmVirt; c.isThirdPartyVirtual = thirdVirt;
+            return c;
+        };
+
+        // 2) Partial active recovery (THE EXACT USER BUG!):
+        //    Intel DISPLAY1 + DISPLAY2 are active, while NVIDIA DISPLAY5 (Mi Monitor #2) is INACTIVE.
+        //    PlanPhysicalMonitorRestore MUST pull DISPLAY5 from allCandidates even though active is non-empty!
+        {
+            std::vector<CcdTargetCandidate> active = {
+                makeCand(1, 0, 8388688, true, true, L"\\\\.\\DISPLAY1", kPanelPath, kIntelAdp),
+                makeCand(1, 1, 4165, true, true, L"\\\\.\\DISPLAY2", kMi1Path, kIntelAdp)
+            };
+            std::vector<CcdTargetCandidate> all = {
+                makeCand(1, 0, 8388688, true, true, L"\\\\.\\DISPLAY1", kPanelPath, kIntelAdp),
+                makeCand(1, 1, 4165, true, true, L"\\\\.\\DISPLAY2", kMi1Path, kIntelAdp),
+                makeCand(2, 0, 8451, false, true, L"\\\\.\\DISPLAY5", kMi2Path, kNvAdp),
+                makeCand(3, 0, 256, false, true, L"\\\\.\\DISPLAY9", L"\\\\?\\DISPLAY#GV0001#gameviewer", L"ROOT\\GameViewer", false, true)
+            };
+            auto plan = VirtualDisplayManager::PlanPhysicalMonitorRestore(active, all, saved3);
+            if (plan.entries.size() != 3 || plan.matchedRestoreCount != 3 || !plan.usedInactiveRecovery || !plan.safeToSaveDatabase)
+            {
+                return Fail("Next224.PartialActiveMultiGpu",
+                            "Failed to recover inactive NVIDIA monitor when Intel monitors were already active");
+            }
+            bool foundNv = false;
+            for (const auto& e : plan.entries)
+            {
+                if (e.fromAllPaths && e.candidateIndex == 2 && e.snapshotIndex == 2) foundNv = true;
+            }
+            if (!foundNv)
+            {
+                return Fail("Next224.PartialActiveMissingNv", "NVIDIA Mi Monitor #2 was not bound to snapshotIndex=2");
+            }
+        }
+
+        // 3) Scrambled QDC_ALL_PATHS order + GDI renumbering (VirtualOnly -> Restore):
+        //    allPaths lists DISPLAY1 -> Mi Monitor #1 BEFORE DISPLAY1 -> BOE0D5A, and NVIDIA renumbered to DISPLAY9!
+        //    Hardware matching MUST bind each monitor to its true physical target with ZERO swap!
+        {
+            std::vector<CcdTargetCandidate> active = {
+                makeCand(9, 0, 256, true, true, L"\\\\.\\DISPLAY62", L"\\\\?\\DISPLAY#MTT1337#vdd", L"ROOT\\MttVDD", true, false)
+            };
+            std::vector<CcdTargetCandidate> all = {
+                makeCand(1, 0, 4165, false, true, L"\\\\.\\DISPLAY1", kMi1Path, kIntelAdp),    // Scrambled!
+                makeCand(1, 1, 4165, false, true, L"\\\\.\\DISPLAY2", kMi1Path, kIntelAdp),    // Preferred GDI match for Mi1!
+                makeCand(1, 0, 8388688, false, true, L"\\\\.\\DISPLAY1", kPanelPath, kIntelAdp), // Preferred GDI match for Panel!
+                makeCand(2, 0, 8451, false, true, L"\\\\.\\DISPLAY9", kMi2Path, kNvAdp)        // Renumbered DISPLAY5 -> DISPLAY9!
+            };
+            auto plan = VirtualDisplayManager::PlanPhysicalMonitorRestore(active, all, saved3);
+            if (plan.entries.size() != 3 || plan.matchedRestoreCount != 3)
+            {
+                return Fail("Next224.ScrambledRenumbered", "Failed to match all 3 monitors under scrambled QDC_ALL_PATHS + GDI renumbering");
+            }
+            // Verify each entry's candidate matches the exact monitorDevicePath of its snapshotIndex!
+            for (const auto& e : plan.entries)
+            {
+                if (!e.fromAllPaths || e.snapshotIndex < 0)
+                    return Fail("Next224.ScrambledEntry", "Expected all 3 entries from allPaths with valid snapshotIndex");
+                const auto& cand = all[e.candidateIndex];
+                const auto& snap = saved3[static_cast<size_t>(e.snapshotIndex)];
+                if (cand.monitorDevicePath != snap.monitorDevicePath)
+                    return Fail("Next224.MonitorSwapped", "Monitor identity was swapped between identical/adjacent displays!");
+            }
+        }
+
+        // 4) Intentional 2-external-only setup (laptop panel intentionally off):
+        //    Windows woke laptop panel + Mi #1 while leaving Mi #2 off; restore MUST bring back ONLY Mi #1 + Mi #2!
+        {
+            std::vector<DisplayMonitorSnapshot> twoExternals = {sMi1, sMi2};
+            std::vector<CcdTargetCandidate> active = {
+                makeCand(1, 0, 8388688, true, true, L"\\\\.\\DISPLAY1", kPanelPath, kIntelAdp),
+                makeCand(1, 1, 4165, true, true, L"\\\\.\\DISPLAY2", kMi1Path, kIntelAdp)
+            };
+            std::vector<CcdTargetCandidate> all = {
+                makeCand(1, 0, 8388688, true, true, L"\\\\.\\DISPLAY1", kPanelPath, kIntelAdp),
+                makeCand(1, 1, 4165, true, true, L"\\\\.\\DISPLAY2", kMi1Path, kIntelAdp),
+                makeCand(2, 0, 8451, false, true, L"\\\\.\\DISPLAY5", kMi2Path, kNvAdp)
+            };
+            auto plan = VirtualDisplayManager::PlanPhysicalMonitorRestore(active, all, twoExternals);
+            if (plan.entries.size() != 2 || plan.matchedRestoreCount != 2)
+            {
+                return Fail("Next224.TwoExternalsOnly", "Must restore exact 2 external monitors without waking off laptop panel");
+            }
+        }
+
+        // 5) DB-safety invariant: if a physical monitor was unplugged (targetAvailable == false),
+        //    safeToSaveDatabase MUST be FALSE so Windows Display Database is never corrupted!
+        {
+            std::vector<CcdTargetCandidate> active = {
+                makeCand(1, 0, 8388688, true, true, L"\\\\.\\DISPLAY1", kPanelPath, kIntelAdp),
+                makeCand(1, 1, 4165, true, true, L"\\\\.\\DISPLAY2", kMi1Path, kIntelAdp)
+            };
+            std::vector<CcdTargetCandidate> all = {
+                makeCand(1, 0, 8388688, true, true, L"\\\\.\\DISPLAY1", kPanelPath, kIntelAdp),
+                makeCand(1, 1, 4165, true, true, L"\\\\.\\DISPLAY2", kMi1Path, kIntelAdp),
+                makeCand(2, 0, 8451, false, false, L"\\\\.\\DISPLAY5", kMi2Path, kNvAdp) // unplugged!
+            };
+            auto plan = VirtualDisplayManager::PlanPhysicalMonitorRestore(active, all, saved3);
+            if (plan.entries.size() != 2 || plan.matchedRestoreCount != 2 || plan.safeToSaveDatabase)
+            {
+                return Fail("Next224.DbSafetyInvariant", "safeToSaveDatabase MUST be false when any saved physical monitor is missing!");
+            }
+        }
+
+        // 6) ComputeVirtualPrimaryLayout preserves originalPrimaryMonitorPath even when virtual becomes primary
+        {
+            sMi2.isPrimary = true;
+            sPanel.isPrimary = false;
+            std::vector<DisplayMonitorSnapshot> nvPrimary3 = {sPanel, sMi1, sMi2};
+            osmium::VirtualDisplayConfigRequest req{};
+            req.enabled = true; req.makePrimary = true; req.projectionMode = 1;
+            req.width = 2360; req.height = 1640; req.refreshRateHz = 60;
+            auto layout = VirtualDisplayManager::ComputeVirtualPrimaryLayout(nvPrimary3, req, L"\\\\.\\DISPLAY62");
+            if (layout.originalPrimaryMonitorPath != kMi2Path || layout.originalPrimaryGdi != L"\\\\.\\DISPLAY5")
+            {
+                return Fail("Next224.OriginalPrimaryTracking", "ComputeVirtualPrimaryLayout must preserve original dGPU primary monitor for Clone");
+            }
+        }
+
+        std::cout << "[PASS] next-2.24 Multi-GPU Hardware-Exact Physical Monitor Restore, GUID-JSON & DB-Safety Invariants" << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -1470,6 +1661,7 @@ int main(int argc, char** argv)
         rc |= TestNext29SecondDisplayAndPrivacyExport();
         rc |= TestNext221DeadZonePrivacyAndGhostOverlay();
         rc |= TestNext223HostImeStateClassifier();
+        rc |= TestNext224MultiGpuPhysicalRestore();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {

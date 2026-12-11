@@ -875,14 +875,8 @@ namespace osmium
             return {};
         }
 
-        bool IsCcdPathOsmiumVirtual(
-            const DISPLAYCONFIG_PATH_INFO& path,
-            std::wstring* outGdiName = nullptr,
-            std::wstring* outFriendly = nullptr)
+        std::wstring GetCcdTargetDevicePath(const DISPLAYCONFIG_PATH_INFO& path, std::wstring* outFriendly = nullptr)
         {
-            std::wstring gdiName = GetCcdSourceGdiName(path);
-            if (outGdiName) *outGdiName = gdiName;
-
             DISPLAYCONFIG_TARGET_DEVICE_NAME tgtName{};
             tgtName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
             tgtName.header.size = sizeof(tgtName);
@@ -891,23 +885,60 @@ namespace osmium
             if (DisplayConfigGetDeviceInfo(&tgtName.header) == ERROR_SUCCESS)
             {
                 if (outFriendly) *outFriendly = tgtName.monitorFriendlyDeviceName;
-                if (IsVirtualDisplayAdapterString(tgtName.monitorFriendlyDeviceName) ||
-                    IsVirtualDisplayAdapterString(tgtName.monitorDevicePath))
-                {
-                    return true;
-                }
+                return std::wstring(tgtName.monitorDevicePath);
             }
+            return {};
+        }
 
+        std::wstring GetCcdAdapterDevicePath(LUID adapterId)
+        {
             DISPLAYCONFIG_ADAPTER_NAME adapterName{};
             adapterName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
             adapterName.header.size = sizeof(adapterName);
-            adapterName.header.adapterId = path.targetInfo.adapterId;
+            adapterName.header.adapterId = adapterId;
             if (DisplayConfigGetDeviceInfo(&adapterName.header) == ERROR_SUCCESS)
             {
-                if (IsVirtualDisplayAdapterString(adapterName.adapterDevicePath))
-                {
-                    return true;
-                }
+                return std::wstring(adapterName.adapterDevicePath);
+            }
+            return {};
+        }
+
+        bool IsThirdPartyVirtualAdapterPath(const std::wstring& adapterPath, const std::wstring& monitorPath = {})
+        {
+            auto hasThirdParty = [](const std::wstring& s) -> bool
+            {
+                if (s.empty()) return false;
+                return ContainsInsensitiveW(s, L"gameviewer") ||
+                       ContainsInsensitiveW(s, L"asklink") ||
+                       ContainsInsensitiveW(s, L"parsec") ||
+                       ContainsInsensitiveW(s, L"spacedesk") ||
+                       ContainsInsensitiveW(s, L"sunshine") ||
+                       ContainsInsensitiveW(s, L"todesk") ||
+                       ContainsInsensitiveW(s, L"oray");
+            };
+            return hasThirdParty(adapterPath) || hasThirdParty(monitorPath);
+        }
+
+        bool IsCcdPathOsmiumVirtual(
+            const DISPLAYCONFIG_PATH_INFO& path,
+            std::wstring* outGdiName = nullptr,
+            std::wstring* outFriendly = nullptr)
+        {
+            std::wstring gdiName = GetCcdSourceGdiName(path);
+            if (outGdiName) *outGdiName = gdiName;
+
+            std::wstring friendly;
+            std::wstring monPath = GetCcdTargetDevicePath(path, &friendly);
+            if (outFriendly) *outFriendly = friendly;
+            if (IsVirtualDisplayAdapterString(friendly) || IsVirtualDisplayAdapterString(monPath))
+            {
+                return true;
+            }
+
+            std::wstring adpPath = GetCcdAdapterDevicePath(path.targetInfo.adapterId);
+            if (IsVirtualDisplayAdapterString(adpPath))
+            {
+                return true;
             }
 
             if (!gdiName.empty())
@@ -919,6 +950,243 @@ namespace osmium
                 }
             }
             return false;
+        }
+
+        CcdTargetCandidate BuildCcdTargetCandidate(const DISPLAYCONFIG_PATH_INFO& path, bool isActive)
+        {
+            CcdTargetCandidate c{};
+            c.adapterLow = path.targetInfo.adapterId.LowPart;
+            c.adapterHigh = path.targetInfo.adapterId.HighPart;
+            c.sourceId = path.sourceInfo.id;
+            c.targetId = path.targetInfo.id;
+            c.isActive = isActive;
+            c.targetAvailable = (path.targetInfo.targetAvailable != FALSE);
+            c.gdiDeviceName = GetCcdSourceGdiName(path);
+            std::wstring friendly;
+            c.monitorDevicePath = GetCcdTargetDevicePath(path, &friendly);
+            c.adapterDevicePath = GetCcdAdapterDevicePath(path.targetInfo.adapterId);
+            c.isOsmiumVirtual = IsVirtualDisplayAdapterString(friendly) ||
+                                IsVirtualDisplayAdapterString(c.monitorDevicePath) ||
+                                IsVirtualDisplayAdapterString(c.adapterDevicePath);
+            if (!c.isOsmiumVirtual && !c.gdiDeviceName.empty())
+            {
+                c.isOsmiumVirtual = IsVirtualDisplayAdapterString(GetGdiDeviceIdentifiers(c.gdiDeviceName.c_str()));
+            }
+            c.isThirdPartyVirtual = !c.isOsmiumVirtual &&
+                                    IsThirdPartyVirtualAdapterPath(c.adapterDevicePath, c.monitorDevicePath);
+            return c;
+        }
+
+        int ScoreSnapshotCandidateMatchInternal(
+            const DisplayMonitorSnapshot& snap,
+            const CcdTargetCandidate& cand)
+        {
+            if (cand.isOsmiumVirtual) return 0;
+
+            const bool gdiMatch = !snap.gdiDeviceName.empty() && !cand.gdiDeviceName.empty() &&
+                                  _wcsicmp(snap.gdiDeviceName.c_str(), cand.gdiDeviceName.c_str()) == 0;
+
+            // Tier 1: Hardware-exact monitorDevicePath (unique per physical connector + EDID).
+            // If BOTH sides carry monitorDevicePath, mismatch is authoritative so two identical
+            // monitors (e.g. dual Mi Monitors on Intel + NVIDIA) can NEVER be swapped!
+            if (!snap.monitorDevicePath.empty() && !cand.monitorDevicePath.empty())
+            {
+                if (_wcsicmp(snap.monitorDevicePath.c_str(), cand.monitorDevicePath.c_str()) == 0)
+                {
+                    return gdiMatch ? 4 : 3;
+                }
+                return 0;
+            }
+
+            // Tier 2: Hardware-exact GPU adapter path + CCD targetId.
+            if (snap.hasTargetId && !snap.adapterDevicePath.empty() && !cand.adapterDevicePath.empty())
+            {
+                if (_wcsicmp(snap.adapterDevicePath.c_str(), cand.adapterDevicePath.c_str()) == 0 &&
+                    snap.targetId == cand.targetId)
+                {
+                    return gdiMatch ? 3 : 2;
+                }
+                return 0;
+            }
+
+            // Tier 3: Legacy GDI name fallback ONLY when stable hardware identity is absent.
+            return gdiMatch ? 1 : 0;
+        }
+
+        bool SnapshotsReferToSamePhysicalMonitor(const DisplayMonitorSnapshot& a, const DisplayMonitorSnapshot& b)
+        {
+            if (!a.monitorDevicePath.empty() && !b.monitorDevicePath.empty())
+            {
+                return _wcsicmp(a.monitorDevicePath.c_str(), b.monitorDevicePath.c_str()) == 0;
+            }
+            if (a.hasTargetId && b.hasTargetId &&
+                !a.adapterDevicePath.empty() && !b.adapterDevicePath.empty())
+            {
+                return _wcsicmp(a.adapterDevicePath.c_str(), b.adapterDevicePath.c_str()) == 0 &&
+                       a.targetId == b.targetId;
+            }
+            return !a.gdiDeviceName.empty() && !b.gdiDeviceName.empty() &&
+                   _wcsicmp(a.gdiDeviceName.c_str(), b.gdiDeviceName.c_str()) == 0;
+        }
+
+        PhysicalRestorePlan PlanPhysicalMonitorRestoreInternal(
+            const std::vector<CcdTargetCandidate>& activeCandidates,
+            const std::vector<CcdTargetCandidate>& allCandidates,
+            const std::vector<DisplayMonitorSnapshot>& restorePhysical)
+        {
+            PhysicalRestorePlan plan{};
+
+            struct TargetKey
+            {
+                uint32_t adapterLow;
+                int32_t adapterHigh;
+                uint32_t targetId;
+                bool operator==(const TargetKey& o) const
+                {
+                    return adapterLow == o.adapterLow && adapterHigh == o.adapterHigh && targetId == o.targetId;
+                }
+            };
+            struct SourceKey
+            {
+                uint32_t adapterLow;
+                int32_t adapterHigh;
+                uint32_t sourceId;
+                bool operator==(const SourceKey& o) const
+                {
+                    return adapterLow == o.adapterLow && adapterHigh == o.adapterHigh && sourceId == o.sourceId;
+                }
+            };
+
+            std::vector<TargetKey> usedTargets;
+            std::vector<SourceKey> usedSources;
+            auto targetUsed = [&](const CcdTargetCandidate& c) -> bool
+            {
+                TargetKey tk{c.adapterLow, c.adapterHigh, c.targetId};
+                return std::find(usedTargets.begin(), usedTargets.end(), tk) != usedTargets.end();
+            };
+            auto sourceUsed = [&](const CcdTargetCandidate& c) -> bool
+            {
+                SourceKey sk{c.adapterLow, c.adapterHigh, c.sourceId};
+                return std::find(usedSources.begin(), usedSources.end(), sk) != usedSources.end();
+            };
+            auto claimCandidate = [&](bool fromAll, size_t idx, int snapIdx, const CcdTargetCandidate& c)
+            {
+                plan.entries.push_back({fromAll, idx, snapIdx});
+                usedTargets.push_back({c.adapterLow, c.adapterHigh, c.targetId});
+                usedSources.push_back({c.adapterLow, c.adapterHigh, c.sourceId});
+                if (fromAll) plan.usedInactiveRecovery = true;
+                if (snapIdx >= 0) ++plan.matchedRestoreCount;
+            };
+
+            if (!restorePhysical.empty())
+            {
+                std::vector<bool> snapMatched(restorePhysical.size(), false);
+
+                // Pass 1: Match saved physical monitors against ALREADY-ACTIVE physical paths first
+                // so we preserve live timings/clone groups without unnecessary modesets.
+                for (size_t s = 0; s < restorePhysical.size(); ++s)
+                {
+                    int bestScore = 0;
+                    size_t bestIdx = activeCandidates.size();
+                    for (size_t i = 0; i < activeCandidates.size(); ++i)
+                    {
+                        const auto& c = activeCandidates[i];
+                        if (c.isOsmiumVirtual || targetUsed(c) || sourceUsed(c)) continue;
+                        const int sc = ScoreSnapshotCandidateMatchInternal(restorePhysical[s], c);
+                        if (sc > bestScore)
+                        {
+                            bestScore = sc;
+                            bestIdx = i;
+                        }
+                    }
+                    if (bestScore > 0 && bestIdx < activeCandidates.size())
+                    {
+                        snapMatched[s] = true;
+                        claimCandidate(/*fromAll=*/false, bestIdx, static_cast<int>(s), activeCandidates[bestIdx]);
+                    }
+                }
+
+                // Pass 2: CRITICAL multi-GPU fix — for EVERY saved physical monitor still missing
+                // (even if 1 or 2 monitors on another GPU are already active!), recover its exact
+                // hardware path from QDC_ALL_PATHS so external monitors (e.g. dGPU HDMI) NEVER stay off!
+                for (size_t s = 0; s < restorePhysical.size(); ++s)
+                {
+                    if (snapMatched[s]) continue;
+                    int bestScore = 0;
+                    size_t bestIdx = allCandidates.size();
+                    for (size_t i = 0; i < allCandidates.size(); ++i)
+                    {
+                        const auto& c = allCandidates[i];
+                        if (!c.targetAvailable || c.isOsmiumVirtual || targetUsed(c) || sourceUsed(c)) continue;
+                        const int sc = ScoreSnapshotCandidateMatchInternal(restorePhysical[s], c);
+                        if (sc > bestScore ||
+                            (sc > 0 && sc == bestScore && bestIdx < allCandidates.size() &&
+                             c.sourceId < allCandidates[bestIdx].sourceId))
+                        {
+                            bestScore = sc;
+                            bestIdx = i;
+                        }
+                    }
+                    if (bestScore > 0 && bestIdx < allCandidates.size())
+                    {
+                        snapMatched[s] = true;
+                        claimCandidate(/*fromAll=*/true, bestIdx, static_cast<int>(s), allCandidates[bestIdx]);
+                    }
+                }
+
+                // Pass 3: Safety net ONLY if ZERO saved monitors could be matched (e.g. every monitor changed).
+                if (plan.entries.empty())
+                {
+                    for (size_t i = 0; i < activeCandidates.size(); ++i)
+                    {
+                        const auto& c = activeCandidates[i];
+                        if (c.isOsmiumVirtual || targetUsed(c) || sourceUsed(c)) continue;
+                        claimCandidate(/*fromAll=*/false, i, -1, c);
+                    }
+                }
+                if (plan.entries.empty())
+                {
+                    for (size_t i = 0; i < allCandidates.size(); ++i)
+                    {
+                        const auto& c = allCandidates[i];
+                        if (!c.targetAvailable || c.isOsmiumVirtual || c.isThirdPartyVirtual ||
+                            targetUsed(c) || sourceUsed(c))
+                        {
+                            continue;
+                        }
+                        claimCandidate(/*fromAll=*/true, i, -1, c);
+                    }
+                }
+
+                // Hard DB-safety invariant: NEVER persist to Windows's display database unless
+                // 100% of the saved pre-session physical monitors were matched & included!
+                plan.safeToSaveDatabase =
+                    !plan.entries.empty() && (plan.matchedRestoreCount == restorePhysical.size());
+                return plan;
+            }
+
+            // No restorePhysical snapshot supplied: keep all currently active non-Osmium paths.
+            for (size_t i = 0; i < activeCandidates.size(); ++i)
+            {
+                const auto& c = activeCandidates[i];
+                if (c.isOsmiumVirtual || targetUsed(c) || sourceUsed(c)) continue;
+                claimCandidate(/*fromAll=*/false, i, -1, c);
+            }
+            if (plan.entries.empty())
+            {
+                for (size_t i = 0; i < allCandidates.size(); ++i)
+                {
+                    const auto& c = allCandidates[i];
+                    if (!c.targetAvailable || c.isOsmiumVirtual || c.isThirdPartyVirtual ||
+                        targetUsed(c) || sourceUsed(c))
+                    {
+                        continue;
+                    }
+                    claimCandidate(/*fromAll=*/true, i, -1, c);
+                }
+            }
+            plan.safeToSaveDatabase = false;
+            return plan;
         }
 
         bool DisplaySupportsMode(const wchar_t* gdiDeviceName, int32_t width, int32_t height, bool nativeOnly = false)
@@ -1172,7 +1440,9 @@ namespace osmium
 
         // Disconnects any active Osmium/MttVDD virtual display path via Windows CCD SetDisplayConfig,
         // leaving all physical displays cleanly contiguous with primary at (0,0).
-        // Zero UAC/Admin required; persists cleanly to Windows display database when saveToDatabase=true.
+        // Uses hardware-exact matching (monitorDevicePath -> adapter+targetId -> GDI fallback) and
+        // ALWAYS recovers missing saved physical displays from QDC_ALL_PATHS even when other GPUs'
+        // monitors are already active. Never writes SDC_SAVE_TO_DATABASE with an incomplete monitor set.
         bool DetachVirtualDisplaysCcd(
             const std::vector<DisplayMonitorSnapshot>* restorePhysical,
             bool saveToDatabase)
@@ -1184,18 +1454,16 @@ namespace osmium
                 return false;
             }
 
-            std::vector<DISPLAYCONFIG_PATH_INFO> physPaths;
+            std::vector<CcdTargetCandidate> activeCandidates;
+            activeCandidates.reserve(paths.size());
             size_t virtCount = 0;
+            size_t activePhysCount = 0;
             for (const auto& p : paths)
             {
-                if (IsCcdPathOsmiumVirtual(p))
-                {
-                    ++virtCount;
-                }
-                else
-                {
-                    physPaths.push_back(p);
-                }
+                auto cand = BuildCcdTargetCandidate(p, /*isActive=*/true);
+                if (cand.isOsmiumVirtual) ++virtCount;
+                else ++activePhysCount;
+                activeCandidates.push_back(std::move(cand));
             }
 
             const bool hasRestore = (restorePhysical != nullptr && !restorePhysical->empty());
@@ -1204,122 +1472,78 @@ namespace osmium
                 return true; // Already completely clean; avoid any screen flicker
             }
 
-            // When restoring from VirtualOnly projection mode, physical monitors were temporarily
-            // deactivated so QDC_ONLY_ACTIVE_PATHS has zero physical paths. Re-discover available
-            // physical monitor paths from QDC_ALL_PATHS so we restore the exact physical desktop.
-            bool reactivatedFromAllPaths = false;
-            if (physPaths.empty())
+            std::vector<DisplayMonitorSnapshot> normalizedRestore;
+            if (hasRestore)
             {
-                std::vector<DISPLAYCONFIG_PATH_INFO> allPaths;
-                std::vector<DISPLAYCONFIG_MODE_INFO> allModes;
-                if (QueryCcdConfig(QDC_ALL_PATHS, allPaths, allModes))
+                normalizedRestore = *restorePhysical;
+                NormalizePhysicalOrigin(normalizedRestore);
+            }
+
+            // Check whether ANY saved physical monitor is currently inactive (or zero physical paths active).
+            bool needAllPaths = (activePhysCount == 0);
+            if (!needAllPaths && hasRestore)
+            {
+                auto activeOnlyPlan = PlanPhysicalMonitorRestoreInternal(
+                    activeCandidates, {}, normalizedRestore);
+                if (activeOnlyPlan.matchedRestoreCount < normalizedRestore.size())
                 {
-                    struct TargetKey
-                    {
-                        LUID adapterId;
-                        UINT32 targetId;
-                        bool operator==(const TargetKey& o) const
-                        {
-                            return adapterId.LowPart == o.adapterId.LowPart &&
-                                   adapterId.HighPart == o.adapterId.HighPart &&
-                                   targetId == o.targetId;
-                        }
-                    };
-                    std::vector<TargetKey> seenTargets;
-                    std::vector<std::pair<LUID, UINT32>> usedSources;
-                    auto sourceUsed = [&](LUID aid, UINT32 sid) -> bool
-                    {
-                        for (const auto& s : usedSources)
-                        {
-                            if (s.first.LowPart == aid.LowPart && s.first.HighPart == aid.HighPart && s.second == sid)
-                                return true;
-                        }
-                        return false;
-                    };
-
-                    auto isThirdPartyVirtualPath = [](const DISPLAYCONFIG_PATH_INFO& path) -> bool
-                    {
-                        DISPLAYCONFIG_ADAPTER_NAME an{};
-                        an.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
-                        an.header.size = sizeof(an);
-                        an.header.adapterId = path.targetInfo.adapterId;
-                        if (DisplayConfigGetDeviceInfo(&an.header) == ERROR_SUCCESS)
-                        {
-                            std::wstring ap(an.adapterDevicePath);
-                            if (ContainsInsensitiveW(ap, L"gameviewer") ||
-                                ContainsInsensitiveW(ap, L"asklink") ||
-                                ContainsInsensitiveW(ap, L"parsec") ||
-                                ContainsInsensitiveW(ap, L"spacedesk"))
-                            {
-                                return true;
-                            }
-                        }
-                        return false;
-                    };
-
-                    auto collectAllPathsPass = [&](bool onlyMatchingRestore, bool skipThirdPartyVirt)
-                    {
-                        for (const auto& p : allPaths)
-                        {
-                            if (!p.targetInfo.targetAvailable) continue;
-                            std::wstring gdi;
-                            if (IsCcdPathOsmiumVirtual(p, &gdi)) continue;
-                            if (skipThirdPartyVirt && isThirdPartyVirtualPath(p)) continue;
-                            if (onlyMatchingRestore && hasRestore)
-                            {
-                                bool inRestore = false;
-                                for (const auto& r : *restorePhysical)
-                                {
-                                    if (!gdi.empty() && _wcsicmp(r.gdiDeviceName.c_str(), gdi.c_str()) == 0)
-                                    {
-                                        inRestore = true;
-                                        break;
-                                    }
-                                }
-                                if (!inRestore) continue;
-                            }
-                            TargetKey tk{p.targetInfo.adapterId, p.targetInfo.id};
-                            if (std::find(seenTargets.begin(), seenTargets.end(), tk) != seenTargets.end()) continue;
-                            if (sourceUsed(p.sourceInfo.adapterId, p.sourceInfo.id)) continue;
-
-                            DISPLAYCONFIG_PATH_INFO rp = p;
-                            rp.flags |= DISPLAYCONFIG_PATH_ACTIVE;
-                            rp.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                            rp.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                            rp.targetInfo.refreshRate.Numerator = 0;
-                            rp.targetInfo.refreshRate.Denominator = 0;
-                            rp.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
-                            physPaths.push_back(rp);
-                            seenTargets.push_back(tk);
-                            usedSources.emplace_back(p.sourceInfo.adapterId, p.sourceInfo.id);
-                        }
-                    };
-
-                    if (hasRestore)
-                    {
-                        // First pass: restore ONLY the exact physical monitors that were active before the session
-                        // (so inactive third-party virtual adapters like GameViewer/AskLink or disabled screens stay off).
-                        collectAllPathsPass(/*onlyMatchingRestore=*/true, /*skipThirdPartyVirt=*/false);
-                    }
-                    if (physPaths.empty())
-                    {
-                        collectAllPathsPass(/*onlyMatchingRestore=*/false, /*skipThirdPartyVirt=*/true);
-                    }
-                    if (physPaths.empty())
-                    {
-                        collectAllPathsPass(/*onlyMatchingRestore=*/false, /*skipThirdPartyVirt=*/false);
-                    }
-                    reactivatedFromAllPaths = !physPaths.empty();
+                    needAllPaths = true;
                 }
+            }
 
-                if (physPaths.empty())
+            std::vector<DISPLAYCONFIG_PATH_INFO> allPaths;
+            std::vector<DISPLAYCONFIG_MODE_INFO> allModes;
+            std::vector<CcdTargetCandidate> allCandidates;
+            if (needAllPaths && QueryCcdConfig(QDC_ALL_PATHS, allPaths, allModes))
+            {
+                allCandidates.reserve(allPaths.size());
+                for (const auto& ap : allPaths)
                 {
-                    // Ultimate safety net: restore pre-session topology from Windows display database
-                    // (which stayed untouched because CommitVirtualDisplayTopologyCcd omits SDC_SAVE_TO_DATABASE).
-                    LONG dbRc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
-                    OSM_LOG_WARN("DetachVirtualDisplaysCcd had no available physical paths; SDC_USE_DATABASE_CURRENT rc=%ld", dbRc);
-                    return dbRc == ERROR_SUCCESS;
+                    if (!ap.targetInfo.targetAvailable)
+                    {
+                        CcdTargetCandidate dummy{};
+                        dummy.targetAvailable = false;
+                        allCandidates.push_back(std::move(dummy));
+                        continue;
+                    }
+                    allCandidates.push_back(BuildCcdTargetCandidate(ap, /*isActive=*/false));
                 }
+            }
+
+            auto restorePlan = PlanPhysicalMonitorRestoreInternal(
+                activeCandidates, allCandidates, normalizedRestore);
+
+            if (restorePlan.entries.empty())
+            {
+                // Ultimate safety net: restore pre-session topology from Windows display database.
+                LONG dbRc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
+                OSM_LOG_WARN("DetachVirtualDisplaysCcd had no available physical paths; SDC_USE_DATABASE_CURRENT rc=%ld", dbRc);
+                return dbRc == ERROR_SUCCESS;
+            }
+
+            const bool reactivatedFromAllPaths = restorePlan.usedInactiveRecovery;
+            std::vector<DISPLAYCONFIG_PATH_INFO> physPaths;
+            std::vector<int> physSnapIndices;
+            physPaths.reserve(restorePlan.entries.size());
+            physSnapIndices.reserve(restorePlan.entries.size());
+            for (const auto& entry : restorePlan.entries)
+            {
+                if (!entry.fromAllPaths)
+                {
+                    physPaths.push_back(paths[entry.candidateIndex]);
+                }
+                else
+                {
+                    DISPLAYCONFIG_PATH_INFO rp = allPaths[entry.candidateIndex];
+                    rp.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+                    rp.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                    rp.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                    rp.targetInfo.refreshRate.Numerator = 0;
+                    rp.targetInfo.refreshRate.Denominator = 0;
+                    rp.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+                    physPaths.push_back(rp);
+                }
+                physSnapIndices.push_back(entry.snapshotIndex);
             }
 
             // Re-pack modes cleanly for the surviving physical paths (preserving clone-group sharing).
@@ -1340,36 +1564,32 @@ namespace osmium
             };
 
             std::vector<DisplayMonitorSnapshot> currentPhysSnaps;
-            std::vector<std::wstring> physGdiNames;
-            physGdiNames.reserve(physPaths.size());
-            for (auto& p : physPaths)
+            for (size_t i = 0; i < physPaths.size(); ++i)
             {
-                p.sourceInfo.modeInfoIdx = copyMode(p.sourceInfo.modeInfoIdx);
-                p.targetInfo.modeInfoIdx = copyMode(p.targetInfo.modeInfoIdx);
-                std::wstring gdi = GetCcdSourceGdiName(p);
-                physGdiNames.push_back(gdi);
-
-                if (reactivatedFromAllPaths && p.sourceInfo.modeInfoIdx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID && hasRestore)
+                auto& p = physPaths[i];
+                const bool fromAll = restorePlan.entries[i].fromAllPaths;
+                if (!fromAll)
                 {
-                    for (const auto& t : *restorePhysical)
-                    {
-                        if (_wcsicmp(t.gdiDeviceName.c_str(), gdi.c_str()) == 0)
-                        {
-                            DISPLAYCONFIG_MODE_INFO sm{};
-                            sm.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
-                            sm.id = p.sourceInfo.id;
-                            sm.adapterId = p.sourceInfo.adapterId;
-                            sm.sourceMode.width = static_cast<UINT32>(std::max(640, t.width));
-                            sm.sourceMode.height = static_cast<UINT32>(std::max(480, t.height));
-                            sm.sourceMode.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
-                            sm.sourceMode.position.x = t.left;
-                            sm.sourceMode.position.y = t.top;
-                            p.sourceInfo.modeInfoIdx = static_cast<UINT32>(newModes.size());
-                            newModes.push_back(sm);
-                            p.targetInfo.rotation = static_cast<DISPLAYCONFIG_ROTATION>(std::clamp(t.orientation, 0, 3) + 1);
-                            break;
-                        }
-                    }
+                    p.sourceInfo.modeInfoIdx = copyMode(p.sourceInfo.modeInfoIdx);
+                    p.targetInfo.modeInfoIdx = copyMode(p.targetInfo.modeInfoIdx);
+                }
+
+                const int snapIdx = physSnapIndices[i];
+                if (fromAll && snapIdx >= 0 && static_cast<size_t>(snapIdx) < normalizedRestore.size())
+                {
+                    const auto& t = normalizedRestore[static_cast<size_t>(snapIdx)];
+                    DISPLAYCONFIG_MODE_INFO sm{};
+                    sm.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
+                    sm.id = p.sourceInfo.id;
+                    sm.adapterId = p.sourceInfo.adapterId;
+                    sm.sourceMode.width = static_cast<UINT32>(std::max(640, t.width));
+                    sm.sourceMode.height = static_cast<UINT32>(std::max(480, t.height));
+                    sm.sourceMode.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
+                    sm.sourceMode.position.x = t.left;
+                    sm.sourceMode.position.y = t.top;
+                    p.sourceInfo.modeInfoIdx = static_cast<UINT32>(newModes.size());
+                    newModes.push_back(sm);
+                    p.targetInfo.rotation = static_cast<DISPLAYCONFIG_ROTATION>(std::clamp(t.orientation, 0, 3) + 1);
                 }
 
                 if (p.sourceInfo.modeInfoIdx != DISPLAYCONFIG_PATH_MODE_IDX_INVALID &&
@@ -1378,7 +1598,7 @@ namespace osmium
                 {
                     const auto& sm = newModes[p.sourceInfo.modeInfoIdx].sourceMode;
                     DisplayMonitorSnapshot snap{};
-                    snap.gdiDeviceName = gdi;
+                    snap.gdiDeviceName = GetCcdSourceGdiName(p);
                     snap.left = sm.position.x;
                     snap.top = sm.position.y;
                     snap.width = static_cast<int32_t>(sm.width);
@@ -1388,54 +1608,74 @@ namespace osmium
                 }
             }
 
-            std::vector<DisplayMonitorSnapshot> targetLayout;
-            if (hasRestore)
+            if (!hasRestore)
             {
-                targetLayout = *restorePhysical;
-                NormalizePhysicalOrigin(targetLayout);
+                NormalizePhysicalOrigin(currentPhysSnaps);
+                for (size_t i = 0; i < physPaths.size(); ++i)
+                {
+                    UINT32 smIdx = physPaths[i].sourceInfo.modeInfoIdx;
+                    if (smIdx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID || smIdx >= newModes.size() ||
+                        newModes[smIdx].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+                    {
+                        continue;
+                    }
+                    std::wstring gdi = GetCcdSourceGdiName(physPaths[i]);
+                    for (const auto& t : currentPhysSnaps)
+                    {
+                        if (_wcsicmp(t.gdiDeviceName.c_str(), gdi.c_str()) == 0)
+                        {
+                            newModes[smIdx].sourceMode.position.x = t.left;
+                            newModes[smIdx].sourceMode.position.y = t.top;
+                            break;
+                        }
+                    }
+                }
             }
             else
             {
-                targetLayout = std::move(currentPhysSnaps);
-                NormalizePhysicalOrigin(targetLayout);
-            }
-
-            // Apply normalized target positions to each surviving physical source mode
-            int32_t maxRight = 0;
-            for (const auto& t : targetLayout)
-            {
-                maxRight = std::max(maxRight, t.left + t.width);
-            }
-            for (size_t i = 0; i < physPaths.size(); ++i)
-            {
-                UINT32 smIdx = physPaths[i].sourceInfo.modeInfoIdx;
-                if (smIdx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID || smIdx >= newModes.size() ||
-                    newModes[smIdx].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+                // Apply exact saved positions & orientations strictly via hardware-matched snapshotIndex
+                int32_t maxRight = 0;
+                for (const auto& t : normalizedRestore)
                 {
-                    continue;
+                    maxRight = std::max(maxRight, t.left + t.width);
                 }
-                bool matched = false;
-                for (const auto& t : targetLayout)
+                for (size_t i = 0; i < physPaths.size(); ++i)
                 {
-                    if (_wcsicmp(t.gdiDeviceName.c_str(), physGdiNames[i].c_str()) == 0)
+                    UINT32 smIdx = physPaths[i].sourceInfo.modeInfoIdx;
+                    if (smIdx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID || smIdx >= newModes.size() ||
+                        newModes[smIdx].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
                     {
+                        continue;
+                    }
+                    const int snapIdx = physSnapIndices[i];
+                    if (snapIdx >= 0 && static_cast<size_t>(snapIdx) < normalizedRestore.size())
+                    {
+                        const auto& t = normalizedRestore[static_cast<size_t>(snapIdx)];
                         newModes[smIdx].sourceMode.position.x = t.left;
                         newModes[smIdx].sourceMode.position.y = t.top;
-                        matched = true;
-                        break;
+                        physPaths[i].targetInfo.rotation =
+                            static_cast<DISPLAYCONFIG_ROTATION>(std::clamp(t.orientation, 0, 3) + 1);
+                    }
+                    else
+                    {
+                        newModes[smIdx].sourceMode.position.x = maxRight;
+                        newModes[smIdx].sourceMode.position.y = 0;
+                        maxRight += static_cast<int32_t>(newModes[smIdx].sourceMode.width);
                     }
                 }
-                if (!matched && hasRestore)
-                {
-                    // Place any newly connected physical monitor immediately to the right with zero gap
-                    newModes[smIdx].sourceMode.position.x = maxRight;
-                    newModes[smIdx].sourceMode.position.y = 0;
-                    maxRight += static_cast<int32_t>(newModes[smIdx].sourceMode.width);
-                }
+            }
+
+            // CRITICAL DB-SAFETY INVARIANT: NEVER persist to Windows's display database unless
+            // every single saved pre-session physical monitor was matched and included!
+            const bool effectiveSaveDb = saveToDatabase && restorePlan.safeToSaveDatabase;
+            if (saveToDatabase && !effectiveSaveDb)
+            {
+                OSM_LOG_WARN("DetachVirtualDisplaysCcd suppressed SDC_SAVE_TO_DATABASE (matched=%zu/%zu) to protect Windows display DB",
+                             restorePlan.matchedRestoreCount, normalizedRestore.size());
             }
 
             UINT32 sdcFlags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
-            if (saveToDatabase) sdcFlags |= SDC_SAVE_TO_DATABASE;
+            if (effectiveSaveDb) sdcFlags |= SDC_SAVE_TO_DATABASE;
 
             LONG rc = SetDisplayConfig(
                 static_cast<UINT32>(physPaths.size()), physPaths.data(),
@@ -1444,7 +1684,7 @@ namespace osmium
 
             if (rc != ERROR_SUCCESS && rc != ERROR_ACCESS_DENIED)
             {
-                // Fallback: let Windows CCD renegotiate target timings while keeping exact source positions
+                // Fallback 1: let Windows CCD renegotiate target timings while keeping exact source positions
                 std::vector<DISPLAYCONFIG_MODE_INFO> srcOnlyModes;
                 std::unordered_map<UINT32, UINT32> srcRemap;
                 for (auto& p : physPaths)
@@ -1483,12 +1723,11 @@ namespace osmium
                 {
                     p.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
                     p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                    p.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
                 }
                 rc = SetDisplayConfig(
                     static_cast<UINT32>(physPaths.size()), physPaths.data(),
                     0, nullptr,
-                    sdcFlags);
+                    sdcFlags & ~SDC_SAVE_TO_DATABASE);
             }
 
             if (rc != ERROR_SUCCESS && reactivatedFromAllPaths)
@@ -1500,8 +1739,9 @@ namespace osmium
 
             if (rc == ERROR_SUCCESS)
             {
-                OSM_LOG_INFO("CCD detached %zu virtual display(s) and restored %zu physical display(s) (reactivated=%d, saveDb=%d)",
-                             virtCount, physPaths.size(), reactivatedFromAllPaths ? 1 : 0, saveToDatabase ? 1 : 0);
+                OSM_LOG_INFO("CCD detached %zu virtual display(s) and restored %zu physical display(s) (matched=%zu, reactivated=%d, saveDb=%d)",
+                             virtCount, physPaths.size(), restorePlan.matchedRestoreCount,
+                             reactivatedFromAllPaths ? 1 : 0, effectiveSaveDb ? 1 : 0);
                 return true;
             }
             OSM_LOG_WARN("DetachVirtualDisplaysCcd SetDisplayConfig failed (rc=%ld, virt=%zu, phys=%zu)",
@@ -1786,57 +2026,65 @@ namespace osmium
                 return false;
             }
 
-            // If switching from VirtualOnly -> Clone/ExtendPrimary, re-attach available physical paths from QDC_ALL_PATHS.
+            // If switching from VirtualOnly OR Clone -> Clone/ExtendPrimary/SecondDisplay,
+            // re-attach ANY missing physical monitors from plan.physicalExtended (not only when activePhysCount == 0!).
             const int32_t effProjMode = plan.virtualPrimary.isPrimary ? std::clamp(projectionMode, 0, 2) : 2;
-            if (effProjMode != 0 && activePhysCount == 0)
+            if (effProjMode != 0)
             {
-                std::vector<DISPLAYCONFIG_PATH_INFO> allPaths;
-                std::vector<DISPLAYCONFIG_MODE_INFO> allModes;
-                if (QueryCcdConfig(QDC_ALL_PATHS, allPaths, allModes))
+                std::vector<CcdTargetCandidate> activeCands;
+                activeCands.reserve(paths.size());
+                for (const auto& p : paths)
                 {
-                    struct TargetKey
-                    {
-                        LUID adapterId;
-                        UINT32 targetId;
-                        bool operator==(const TargetKey& o) const
-                        {
-                            return adapterId.LowPart == o.adapterId.LowPart &&
-                                   adapterId.HighPart == o.adapterId.HighPart &&
-                                   targetId == o.targetId;
-                        }
-                    };
-                    std::vector<TargetKey> seenTargets;
-                    std::vector<std::pair<LUID, UINT32>> usedSources;
-                    auto sourceUsed = [&](LUID aid, UINT32 sid) -> bool
-                    {
-                        for (const auto& s : usedSources)
-                        {
-                            if (s.first.LowPart == aid.LowPart && s.first.HighPart == aid.HighPart && s.second == sid)
-                                return true;
-                        }
-                        return false;
-                    };
-                    for (const auto& ap : allPaths)
-                    {
-                        if (!ap.targetInfo.targetAvailable) continue;
-                        if (IsCcdPathOsmiumVirtual(ap)) continue;
-                        TargetKey tk{ap.targetInfo.adapterId, ap.targetInfo.id};
-                        if (std::find(seenTargets.begin(), seenTargets.end(), tk) != seenTargets.end()) continue;
-                        if (sourceUsed(ap.sourceInfo.adapterId, ap.sourceInfo.id)) continue;
+                    activeCands.push_back(BuildCcdTargetCandidate(p, /*isActive=*/true));
+                }
 
-                        DISPLAYCONFIG_PATH_INFO rp = ap;
-                        rp.flags |= DISPLAYCONFIG_PATH_ACTIVE;
-                        rp.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                        rp.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                        rp.targetInfo.refreshRate.Numerator = 0;
-                        rp.targetInfo.refreshRate.Denominator = 0;
-                        rp.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+                bool needMissingPhys = (activePhysCount == 0);
+                if (!needMissingPhys && !plan.physicalExtended.empty())
+                {
+                    auto activeCheck = PlanPhysicalMonitorRestoreInternal(activeCands, {}, plan.physicalExtended);
+                    if (activeCheck.matchedRestoreCount < plan.physicalExtended.size())
+                    {
+                        needMissingPhys = true;
+                    }
+                }
 
-                        std::wstring gdi = GetCcdSourceGdiName(rp);
-                        for (const auto& pm : plan.physicalExtended)
+                if (needMissingPhys)
+                {
+                    std::vector<DISPLAYCONFIG_PATH_INFO> allPaths;
+                    std::vector<DISPLAYCONFIG_MODE_INFO> allModes;
+                    if (QueryCcdConfig(QDC_ALL_PATHS, allPaths, allModes))
+                    {
+                        std::vector<CcdTargetCandidate> allCands;
+                        allCands.reserve(allPaths.size());
+                        for (const auto& ap : allPaths)
                         {
-                            if (_wcsicmp(pm.gdiDeviceName.c_str(), gdi.c_str()) == 0)
+                            if (!ap.targetInfo.targetAvailable)
                             {
+                                CcdTargetCandidate dummy{};
+                                dummy.targetAvailable = false;
+                                allCands.push_back(std::move(dummy));
+                                continue;
+                            }
+                            allCands.push_back(BuildCcdTargetCandidate(ap, /*isActive=*/false));
+                        }
+
+                        auto physPlan = PlanPhysicalMonitorRestoreInternal(activeCands, allCands, plan.physicalExtended);
+                        for (const auto& entry : physPlan.entries)
+                        {
+                            if (!entry.fromAllPaths) continue;
+                            DISPLAYCONFIG_PATH_INFO rp = allPaths[entry.candidateIndex];
+                            rp.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+                            rp.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                            rp.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                            rp.targetInfo.refreshRate.Numerator = 0;
+                            rp.targetInfo.refreshRate.Denominator = 0;
+                            rp.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+
+                            std::wstring gdi = GetCcdSourceGdiName(rp);
+                            if (entry.snapshotIndex >= 0 &&
+                                static_cast<size_t>(entry.snapshotIndex) < plan.physicalExtended.size())
+                            {
+                                const auto& pm = plan.physicalExtended[static_cast<size_t>(entry.snapshotIndex)];
                                 DISPLAYCONFIG_MODE_INFO sm{};
                                 sm.infoType = DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
                                 sm.id = rp.sourceInfo.id;
@@ -1849,13 +2097,10 @@ namespace osmium
                                 rp.sourceInfo.modeInfoIdx = static_cast<UINT32>(modes.size());
                                 modes.push_back(sm);
                                 rp.targetInfo.rotation = static_cast<DISPLAYCONFIG_ROTATION>(std::clamp(pm.orientation, 0, 3) + 1);
-                                break;
                             }
+                            paths.push_back(rp);
+                            pathGdis.push_back(std::move(gdi));
                         }
-                        paths.push_back(rp);
-                        pathGdis.push_back(gdi);
-                        seenTargets.push_back(tk);
-                        usedSources.emplace_back(ap.sourceInfo.adapterId, ap.sourceInfo.id);
                     }
                 }
             }
@@ -1933,12 +2178,17 @@ namespace osmium
             vsm.position.y = virtTarget.top;
             vsm.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
 
-            // Update physical source positions (preserving exact physical sizes, orientations, and timings)
+            // Update physical source positions using hardware-exact identity first (never swapping identical monitors)
             int32_t maxRight = virtTarget.left + virtTarget.width;
             for (const auto& pm : physTargets)
             {
                 maxRight = std::max(maxRight, pm.left + pm.width);
             }
+            std::vector<CcdTargetCandidate> pathCands;
+            pathCands.reserve(paths.size());
+            for (const auto& p : paths) pathCands.push_back(BuildCcdTargetCandidate(p, /*isActive=*/true));
+
+            std::vector<bool> physTargetUsed(physTargets.size(), false);
             for (size_t i = 0; i < paths.size(); ++i)
             {
                 if (static_cast<int>(i) == virtIdx) continue;
@@ -1948,18 +2198,25 @@ namespace osmium
                 {
                     continue;
                 }
-                bool matched = false;
-                for (const auto& pm : physTargets)
+                int bestScore = 0;
+                size_t bestPm = physTargets.size();
+                for (size_t j = 0; j < physTargets.size(); ++j)
                 {
-                    if (_wcsicmp(pm.gdiDeviceName.c_str(), pathGdis[i].c_str()) == 0)
+                    if (physTargetUsed[j]) continue;
+                    const int sc = ScoreSnapshotCandidateMatchInternal(physTargets[j], pathCands[i]);
+                    if (sc > bestScore)
                     {
-                        modes[smIdx].sourceMode.position.x = pm.left;
-                        modes[smIdx].sourceMode.position.y = pm.top;
-                        matched = true;
-                        break;
+                        bestScore = sc;
+                        bestPm = j;
                     }
                 }
-                if (!matched)
+                if (bestScore > 0 && bestPm < physTargets.size())
+                {
+                    physTargetUsed[bestPm] = true;
+                    modes[smIdx].sourceMode.position.x = physTargets[bestPm].left;
+                    modes[smIdx].sourceMode.position.y = physTargets[bestPm].top;
+                }
+                else
                 {
                     modes[smIdx].sourceMode.position.x = maxRight;
                     modes[smIdx].sourceMode.position.y = 0;
@@ -2065,12 +2322,40 @@ namespace osmium
             // seamlessly to VirtualOnly (mode 0) so all windows still live on the Super Display!
             if (effProjMode == 1 && paths.size() > 1)
             {
+                // Prefer the user's ACTUAL original primary physical monitor for Clone mode
+                // (e.g. external 4K monitor on dGPU rather than blindly cloning paths[0]).
                 int physPrimaryIdx = -1;
                 for (size_t i = 0; i < paths.size(); ++i)
                 {
                     if (static_cast<int>(i) == virtIdx) continue;
-                    physPrimaryIdx = static_cast<int>(i);
-                    break;
+                    if (!plan.originalPrimaryMonitorPath.empty() &&
+                        !pathCands[i].monitorDevicePath.empty() &&
+                        _wcsicmp(pathCands[i].monitorDevicePath.c_str(), plan.originalPrimaryMonitorPath.c_str()) == 0)
+                    {
+                        physPrimaryIdx = static_cast<int>(i);
+                        break;
+                    }
+                }
+                if (physPrimaryIdx < 0 && !plan.originalPrimaryGdi.empty())
+                {
+                    for (size_t i = 0; i < paths.size(); ++i)
+                    {
+                        if (static_cast<int>(i) == virtIdx) continue;
+                        if (_wcsicmp(pathGdis[i].c_str(), plan.originalPrimaryGdi.c_str()) == 0)
+                        {
+                            physPrimaryIdx = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                }
+                if (physPrimaryIdx < 0)
+                {
+                    for (size_t i = 0; i < paths.size(); ++i)
+                    {
+                        if (static_cast<int>(i) == virtIdx) continue;
+                        physPrimaryIdx = static_cast<int>(i);
+                        break;
+                    }
                 }
                 if (physPrimaryIdx >= 0)
                 {
@@ -2414,6 +2699,21 @@ namespace osmium
             return plan;
         }
 
+        for (const auto& m : physOnly)
+        {
+            if (m.isPrimary)
+            {
+                plan.originalPrimaryMonitorPath = m.monitorDevicePath;
+                plan.originalPrimaryGdi = m.gdiDeviceName;
+                break;
+            }
+        }
+        if (plan.originalPrimaryGdi.empty())
+        {
+            plan.originalPrimaryMonitorPath = physOnly[0].monitorDevicePath;
+            plan.originalPrimaryGdi = physOnly[0].gdiDeviceName;
+        }
+
         if (request.makePrimary)
         {
             plan.virtualPrimary.left = 0;
@@ -2487,6 +2787,10 @@ namespace osmium
             if (i > 0) oss << ",";
             oss << "{\"gdi\":\"" << EscapeJsonStr(WideToUtf8(m.gdiDeviceName)) << "\""
                 << ",\"adapter\":\"" << EscapeJsonStr(WideToUtf8(m.adapterDeviceId)) << "\""
+                << ",\"monPath\":\"" << EscapeJsonStr(WideToUtf8(m.monitorDevicePath)) << "\""
+                << ",\"adpPath\":\"" << EscapeJsonStr(WideToUtf8(m.adapterDevicePath)) << "\""
+                << ",\"targetId\":" << m.targetId
+                << ",\"hasTargetId\":" << (m.hasTargetId ? "true" : "false")
                 << ",\"left\":" << m.left
                 << ",\"top\":" << m.top
                 << ",\"width\":" << m.width
@@ -2505,12 +2809,62 @@ namespace osmium
     std::vector<DisplayMonitorSnapshot> VirtualDisplayManager::ParseSnapshotJson(const std::string& json)
     {
         std::vector<DisplayMonitorSnapshot> out;
-        std::regex objRe(R"(\{[^}]*\})");
+        // String-aware brace scanner so GUID braces `{e6f07b5f-...}` inside monitorDevicePath
+        // NEVER prematurely terminate a JSON object!
+        std::vector<std::string> objects;
+        bool inString = false;
+        bool escaped = false;
+        int depth = 0;
+        size_t objStart = std::string::npos;
+        for (size_t i = 0; i < json.size(); ++i)
+        {
+            const char ch = json[i];
+            if (inString)
+            {
+                if (escaped) escaped = false;
+                else if (ch == '\\') escaped = true;
+                else if (ch == '"') inString = false;
+                continue;
+            }
+            if (ch == '"')
+            {
+                inString = true;
+            }
+            else if (ch == '{')
+            {
+                if (depth == 0) objStart = i;
+                ++depth;
+            }
+            else if (ch == '}' && depth > 0)
+            {
+                --depth;
+                if (depth == 0 && objStart != std::string::npos)
+                {
+                    objects.push_back(json.substr(objStart, i - objStart + 1));
+                    objStart = std::string::npos;
+                }
+            }
+        }
+
         auto parseIntField = [](const std::string& obj, const char* key, int32_t defVal) -> int32_t
         {
             std::regex re(std::string("\"") + key + R"("\s*:\s*(-?\d+))");
             std::smatch m;
             return std::regex_search(obj, m, re) ? static_cast<int32_t>(std::stoi(m[1].str())) : defVal;
+        };
+        auto parseUintField = [](const std::string& obj, const char* key, uint32_t defVal) -> uint32_t
+        {
+            std::regex re(std::string("\"") + key + R"("\s*:\s*(\d+))");
+            std::smatch m;
+            if (!std::regex_search(obj, m, re)) return defVal;
+            try
+            {
+                return static_cast<uint32_t>(std::stoul(m[1].str()));
+            }
+            catch (...)
+            {
+                return defVal;
+            }
         };
         auto parseStrField = [](const std::string& obj, const char* key) -> std::string
         {
@@ -2525,13 +2879,16 @@ namespace osmium
             return std::regex_search(obj, m, re) && m[1].str() == "true";
         };
 
-        for (std::sregex_iterator it(json.begin(), json.end(), objRe), end; it != end; ++it)
+        for (const auto& obj : objects)
         {
-            const std::string obj = it->str();
             DisplayMonitorSnapshot snap{};
             snap.gdiDeviceName = Utf8ToWide(parseStrField(obj, "gdi"));
             if (snap.gdiDeviceName.empty()) continue;
             snap.adapterDeviceId = Utf8ToWide(parseStrField(obj, "adapter"));
+            snap.monitorDevicePath = Utf8ToWide(parseStrField(obj, "monPath"));
+            snap.adapterDevicePath = Utf8ToWide(parseStrField(obj, "adpPath"));
+            snap.targetId = parseUintField(obj, "targetId", 0);
+            snap.hasTargetId = parseBoolField(obj, "hasTargetId");
             snap.left = parseIntField(obj, "left", 0);
             snap.top = parseIntField(obj, "top", 0);
             snap.width = parseIntField(obj, "width", 1920);
@@ -2628,9 +2985,18 @@ namespace osmium
 
     std::vector<DisplayMonitorSnapshot> VirtualDisplayManager::CaptureCurrentMonitors()
     {
-        // Query active CCD paths ONCE and map GDI name -> (adapterId, sourceId) so multi-monitor
-        // DPI lookup is O(N) instead of calling QueryDisplayConfig N times (O(N^2)).
-        std::unordered_map<std::wstring, std::pair<LUID, UINT32>> sourceMap;
+        // Query active CCD paths ONCE and map GDI name -> full CCD identity (adapterId, sourceId,
+        // targetId, monitorDevicePath, adapterDevicePath) so multi-monitor DPI + hardware identity
+        // lookup is O(N) and immune to GDI \\.\DISPLAY<N> renumbering across multi-GPU hot-plugs.
+        struct ActiveCcdInfo
+        {
+            LUID adapterId{};
+            UINT32 sourceId = 0;
+            UINT32 targetId = 0;
+            std::wstring monitorDevicePath;
+            std::wstring adapterDevicePath;
+        };
+        std::unordered_map<std::wstring, ActiveCcdInfo> sourceMap;
         {
             std::vector<DISPLAYCONFIG_PATH_INFO> ccdPaths;
             std::vector<DISPLAYCONFIG_MODE_INFO> ccdModes;
@@ -2644,7 +3010,13 @@ namespace osmium
                     {
                         if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
                     }
-                    sourceMap.emplace(std::move(gdi), std::make_pair(p.sourceInfo.adapterId, p.sourceInfo.id));
+                    ActiveCcdInfo info{};
+                    info.adapterId = p.sourceInfo.adapterId;
+                    info.sourceId = p.sourceInfo.id;
+                    info.targetId = p.targetInfo.id;
+                    info.monitorDevicePath = GetCcdTargetDevicePath(p);
+                    info.adapterDevicePath = GetCcdAdapterDevicePath(p.targetInfo.adapterId);
+                    sourceMap.emplace(std::move(gdi), std::move(info));
                 }
             }
         }
@@ -2690,11 +3062,21 @@ namespace osmium
             auto it = sourceMap.find(lowGdi);
             if (it != sourceMap.end())
             {
+                snap.monitorDevicePath = it->second.monitorDevicePath;
+                snap.adapterDevicePath = it->second.adapterDevicePath;
+                snap.targetId = it->second.targetId;
+                snap.hasTargetId = true;
+                if (!snap.isVirtual)
+                {
+                    snap.isVirtual = IsVirtualDisplayAdapterString(snap.monitorDevicePath) ||
+                                     IsVirtualDisplayAdapterString(snap.adapterDevicePath);
+                }
+
                 DisplayConfigSourceDpiScaleGet req{};
                 req.header.type = static_cast<DISPLAYCONFIG_DEVICE_INFO_TYPE>(-3);
                 req.header.size = sizeof(req);
-                req.header.adapterId = it->second.first;
-                req.header.id = it->second.second;
+                req.header.adapterId = it->second.adapterId;
+                req.header.id = it->second.sourceId;
                 if (DisplayConfigGetDeviceInfo(&req.header) == ERROR_SUCCESS)
                 {
                     int recIdx = std::clamp(-req.minScaleRel, 0, kDpiScaleStepCount - 1);
@@ -2711,7 +3093,8 @@ namespace osmium
         return result;
     }
 
-    bool VirtualDisplayManager::ApplyMonitorTopology(const std::vector<DisplayMonitorSnapshot>& desiredMonitors)
+    bool VirtualDisplayManager::ApplyMonitorTopology(const std::vector<DisplayMonitorSnapshot>& desiredMonitors,
+                                                     bool updateRegistry)
     {
         if (desiredMonitors.empty()) return false;
         bool stagedAny = false;
@@ -2734,7 +3117,7 @@ namespace osmium
             dm.dmDisplayOrientation = static_cast<DWORD>(std::clamp(target.orientation, 0, 3));
             dm.dmDisplayFrequency = static_cast<DWORD>(std::max(30, target.refreshRateHz));
 
-            DWORD flags = CDS_UPDATEREGISTRY | CDS_NORESET;
+            DWORD flags = CDS_NORESET | (updateRegistry ? CDS_UPDATEREGISTRY : 0);
             if (target.isPrimary) flags |= CDS_SET_PRIMARY;
 
             LONG rc = ChangeDisplaySettingsExW(target.gdiDeviceName.c_str(), &dm, nullptr, flags, nullptr);
@@ -3214,13 +3597,12 @@ namespace osmium
         const bool unplugged = DisableMttVddCleanly();
 
         // 4. Now that Root\MttVDD is physically gone, verify physical monitors match the saved
-        // pre-session layout and persist the pure physical topology if needed.
+        // pre-session layout WITHOUT ever overwriting Windows's display database with an incomplete set.
         bool finalRestored = preRestored;
         if (restorePtr)
         {
             Sleep(120);
-            auto curMons = CaptureCurrentMonitors();
-            auto layoutMatchesSaved = [&]() -> bool
+            auto layoutMatchesSaved = [&](const std::vector<DisplayMonitorSnapshot>& curMons) -> bool
             {
                 if (curMons.size() < restorePtr->size()) return false;
                 for (const auto& orig : *restorePtr)
@@ -3229,7 +3611,7 @@ namespace osmium
                     for (const auto& cm : curMons)
                     {
                         if (!cm.isVirtual &&
-                            _wcsicmp(cm.gdiDeviceName.c_str(), orig.gdiDeviceName.c_str()) == 0 &&
+                            SnapshotsReferToSamePhysicalMonitor(cm, orig) &&
                             cm.left == orig.left && cm.top == orig.top &&
                             cm.isPrimary == orig.isPrimary)
                         {
@@ -3242,28 +3624,59 @@ namespace osmium
                 return true;
             };
 
-            if (!preRestored || !layoutMatchesSaved())
+            auto curMons = CaptureCurrentMonitors();
+            if (!preRestored || !layoutMatchesSaved(curMons))
             {
-                finalRestored = DetachVirtualDisplaysCcd(restorePtr, /*saveToDatabase=*/true);
+                // First try Windows's untouched Display Database (since CommitVirtualDisplayTopologyCcd
+                // deliberately omits SDC_SAVE_TO_DATABASE, Windows still holds the authentic multi-GPU
+                // pre-session topology with native EDID/HDR/DPI/refresh rates!).
+                LONG dbRc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
+                if (dbRc == ERROR_SUCCESS)
+                {
+                    Sleep(100);
+                    curMons = CaptureCurrentMonitors();
+                    finalRestored = layoutMatchesSaved(curMons);
+                }
+
+                // If Windows DB differed (or didn't re-enable every saved monitor), explicitly restore
+                // every saved physical monitor by hardware identity WITHOUT touching Windows DB!
                 if (!finalRestored)
                 {
-                    finalRestored = ApplyMonitorTopology(*restorePtr);
+                    finalRestored = DetachVirtualDisplaysCcd(restorePtr, /*saveToDatabase=*/false);
+                    if (finalRestored)
+                    {
+                        Sleep(80);
+                        curMons = CaptureCurrentMonitors();
+                    }
                 }
                 if (!finalRestored)
                 {
-                    LONG dbRc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
-                    finalRestored = (dbRc == ERROR_SUCCESS);
+                    finalRestored = ApplyMonitorTopology(*restorePtr, /*updateRegistry=*/false);
+                }
+                if (!finalRestored && dbRc == ERROR_SUCCESS)
+                {
+                    finalRestored = true;
                 }
             }
 
             Sleep(60);
+            curMons = CaptureCurrentMonitors();
             for (const auto& orig : *restorePtr)
             {
+                std::wstring liveGdi = orig.gdiDeviceName;
+                for (const auto& cm : curMons)
+                {
+                    if (!cm.isVirtual && SnapshotsReferToSamePhysicalMonitor(cm, orig))
+                    {
+                        liveGdi = cm.gdiDeviceName;
+                        break;
+                    }
+                }
                 int32_t curDpi = 0;
-                if (!QueryMonitorDpiScalePercent(orig.gdiDeviceName.c_str(), curDpi) ||
+                if (!QueryMonitorDpiScalePercent(liveGdi.c_str(), curDpi) ||
                     curDpi != orig.dpiScalePercent)
                 {
-                    ApplyMonitorDpiScalePercent(orig.gdiDeviceName.c_str(), orig.dpiScalePercent);
+                    ApplyMonitorDpiScalePercent(liveGdi.c_str(), orig.dpiScalePercent);
                 }
             }
             OSM_LOG_INFO("Unplugged virtual display (pnp=%d) and restored %zu physical displays (restored=%d)",
@@ -3322,28 +3735,65 @@ namespace osmium
         if (hasShared || hasLegacy)
         {
             OSM_LOG_WARN("Session recovery restoring %zu physical displays after interrupted session", saved.size());
-            // Try Windows Display Database first (cleanest when Root\MttVDD is already PnP-disabled),
-            // then enforce exact saved positions/primary/DPI from the journal.
-            restored = DetachVirtualDisplaysCcd(&saved, /*saveToDatabase=*/true);
+            // Try Windows's untouched Display Database first when MttVDD is already gone,
+            // then enforce exact saved monitors/positions/primary via hardware-exact CCD without
+            // overwriting the display database on partial matches.
+            LONG dbRc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
+            auto curMons = CaptureCurrentMonitors();
+            bool matchesSaved = (curMons.size() >= saved.size());
+            if (matchesSaved)
+            {
+                for (const auto& orig : saved)
+                {
+                    bool found = false;
+                    for (const auto& cm : curMons)
+                    {
+                        if (!cm.isVirtual && SnapshotsReferToSamePhysicalMonitor(cm, orig))
+                        {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found)
+                    {
+                        matchesSaved = false;
+                        break;
+                    }
+                }
+            }
+            restored = (dbRc == ERROR_SUCCESS && matchesSaved);
             if (!restored)
             {
-                restored = ApplyMonitorTopology(saved);
+                restored = DetachVirtualDisplaysCcd(&saved, /*saveToDatabase=*/false);
             }
             if (!restored)
             {
-                LONG dbRc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
-                restored = (dbRc == ERROR_SUCCESS);
+                restored = ApplyMonitorTopology(saved, /*updateRegistry=*/false);
+            }
+            if (!restored && dbRc == ERROR_SUCCESS)
+            {
+                restored = true;
             }
             if (restored)
             {
                 Sleep(80);
+                curMons = CaptureCurrentMonitors();
                 for (const auto& orig : saved)
                 {
+                    std::wstring liveGdi = orig.gdiDeviceName;
+                    for (const auto& cm : curMons)
+                    {
+                        if (!cm.isVirtual && SnapshotsReferToSamePhysicalMonitor(cm, orig))
+                        {
+                            liveGdi = cm.gdiDeviceName;
+                            break;
+                        }
+                    }
                     int32_t curDpi = 0;
-                    if (!QueryMonitorDpiScalePercent(orig.gdiDeviceName.c_str(), curDpi) ||
+                    if (!QueryMonitorDpiScalePercent(liveGdi.c_str(), curDpi) ||
                         curDpi != orig.dpiScalePercent)
                     {
-                        ApplyMonitorDpiScalePercent(orig.gdiDeviceName.c_str(), orig.dpiScalePercent);
+                        ApplyMonitorDpiScalePercent(liveGdi.c_str(), orig.dpiScalePercent);
                     }
                 }
                 DeleteFileW(sharedPath.c_str());
@@ -3406,6 +3856,170 @@ namespace osmium
         // Even with no interrupted-session journal, ensure no idle MttVDD/Osmium virtual monitor is
         // left plugged in when no remote session is active (zero flicker if already PnP-disabled).
         DetachIdleVirtualDisplays();
+    }
+
+    int VirtualDisplayManager::ScoreSnapshotCandidateMatch(
+        const DisplayMonitorSnapshot& snap,
+        const CcdTargetCandidate& cand)
+    {
+        return ScoreSnapshotCandidateMatchInternal(snap, cand);
+    }
+
+    PhysicalRestorePlan VirtualDisplayManager::PlanPhysicalMonitorRestore(
+        const std::vector<CcdTargetCandidate>& activeCandidates,
+        const std::vector<CcdTargetCandidate>& allCandidates,
+        const std::vector<DisplayMonitorSnapshot>& restorePhysical)
+    {
+        return PlanPhysicalMonitorRestoreInternal(activeCandidates, allCandidates, restorePhysical);
+    }
+
+    bool VirtualDisplayManager::RestoreAllPhysicalDisplays()
+    {
+        ClipCursor(nullptr);
+
+        // 1. Unplug any idle Osmium IDD / Root\MttVDD virtual displays first.
+        DetachIdleVirtualDisplays();
+        Sleep(100);
+
+        std::vector<DISPLAYCONFIG_PATH_INFO> activePaths;
+        std::vector<DISPLAYCONFIG_MODE_INFO> activeModes;
+        QueryCcdConfig(QDC_ONLY_ACTIVE_PATHS, activePaths, activeModes);
+
+        std::vector<DISPLAYCONFIG_PATH_INFO> allPaths;
+        std::vector<DISPLAYCONFIG_MODE_INFO> allModes;
+        if (!QueryCcdConfig(QDC_ALL_PATHS, allPaths, allModes))
+        {
+            LONG dbRc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+            return dbRc == ERROR_SUCCESS;
+        }
+
+        struct TargetKey
+        {
+            uint32_t adapterLow;
+            int32_t adapterHigh;
+            uint32_t targetId;
+            bool operator==(const TargetKey& o) const
+            {
+                return adapterLow == o.adapterLow && adapterHigh == o.adapterHigh && targetId == o.targetId;
+            }
+        };
+        struct SourceKey
+        {
+            uint32_t adapterLow;
+            int32_t adapterHigh;
+            uint32_t sourceId;
+            bool operator==(const SourceKey& o) const
+            {
+                return adapterLow == o.adapterLow && adapterHigh == o.adapterHigh && sourceId == o.sourceId;
+            }
+        };
+
+        std::vector<DISPLAYCONFIG_PATH_INFO> finalPaths;
+        std::vector<TargetKey> usedTargets;
+        std::vector<SourceKey> usedSources;
+
+        for (const auto& p : activePaths)
+        {
+            auto cand = BuildCcdTargetCandidate(p, /*isActive=*/true);
+            if (cand.isOsmiumVirtual) continue;
+            finalPaths.push_back(p);
+            usedTargets.push_back({cand.adapterLow, cand.adapterHigh, cand.targetId});
+            usedSources.push_back({cand.adapterLow, cand.adapterHigh, cand.sourceId});
+        }
+
+        size_t reactivatedCount = 0;
+        for (const auto& ap : allPaths)
+        {
+            if (!ap.targetInfo.targetAvailable) continue;
+            auto cand = BuildCcdTargetCandidate(ap, /*isActive=*/false);
+            if (cand.isOsmiumVirtual || cand.isThirdPartyVirtual) continue;
+            TargetKey tk{cand.adapterLow, cand.adapterHigh, cand.targetId};
+            SourceKey sk{cand.adapterLow, cand.adapterHigh, cand.sourceId};
+            if (std::find(usedTargets.begin(), usedTargets.end(), tk) != usedTargets.end()) continue;
+            if (std::find(usedSources.begin(), usedSources.end(), sk) != usedSources.end()) continue;
+
+            DISPLAYCONFIG_PATH_INFO rp = ap;
+            rp.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+            rp.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            rp.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            rp.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+            rp.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+            rp.targetInfo.refreshRate.Numerator = 0;
+            rp.targetInfo.refreshRate.Denominator = 0;
+            rp.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+            finalPaths.push_back(rp);
+            usedTargets.push_back(tk);
+            usedSources.push_back(sk);
+            ++reactivatedCount;
+        }
+
+        if (finalPaths.empty())
+        {
+            LONG dbRc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_TOPOLOGY_EXTEND);
+            return dbRc == ERROR_SUCCESS;
+        }
+
+        // Repack active modes for surviving paths while letting Windows negotiate native modes
+        // cleanly for any newly reactivated physical monitors (e.g. disconnected dGPU HDMI screen).
+        std::vector<DISPLAYCONFIG_MODE_INFO> newModes;
+        std::unordered_map<UINT32, UINT32> remap;
+        auto packMode = [&](UINT32 oldIdx) -> UINT32
+        {
+            if (oldIdx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID || oldIdx >= activeModes.size())
+                return DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            auto it = remap.find(oldIdx);
+            if (it != remap.end()) return it->second;
+            UINT32 ni = static_cast<UINT32>(newModes.size());
+            newModes.push_back(activeModes[oldIdx]);
+            remap[oldIdx] = ni;
+            return ni;
+        };
+        for (size_t i = 0; i < finalPaths.size() - reactivatedCount; ++i)
+        {
+            finalPaths[i].sourceInfo.modeInfoIdx = packMode(finalPaths[i].sourceInfo.modeInfoIdx);
+            finalPaths[i].targetInfo.modeInfoIdx = packMode(finalPaths[i].targetInfo.modeInfoIdx);
+        }
+
+        const UINT32 sdcFlags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE;
+        LONG rc = SetDisplayConfig(
+            static_cast<UINT32>(finalPaths.size()), finalPaths.data(),
+            static_cast<UINT32>(newModes.size()), newModes.empty() ? nullptr : newModes.data(),
+            sdcFlags);
+        if (rc != ERROR_SUCCESS && rc != ERROR_ACCESS_DENIED)
+        {
+            for (auto& p : finalPaths)
+            {
+                p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                p.targetInfo.refreshRate.Numerator = 0;
+                p.targetInfo.refreshRate.Denominator = 0;
+                p.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+            }
+            rc = SetDisplayConfig(
+                static_cast<UINT32>(finalPaths.size()), finalPaths.data(),
+                static_cast<UINT32>(newModes.size()), newModes.empty() ? nullptr : newModes.data(),
+                sdcFlags);
+        }
+        if (rc != ERROR_SUCCESS && rc != ERROR_ACCESS_DENIED)
+        {
+            for (auto& p : finalPaths)
+            {
+                p.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            }
+            rc = SetDisplayConfig(
+                static_cast<UINT32>(finalPaths.size()), finalPaths.data(),
+                0, nullptr,
+                sdcFlags);
+        }
+        OSM_LOG_INFO("RestoreAllPhysicalDisplays: total=%zu reactivated=%zu rc=%ld",
+                     finalPaths.size(), reactivatedCount, rc);
+        if (rc == ERROR_SUCCESS)
+        {
+            DeleteFileW(GetRecoveryJournalPath().c_str());
+            std::wstring leg = GetLegacyRecoveryJournalPath();
+            if (!leg.empty()) DeleteFileW(leg.c_str());
+        }
+        return rc == ERROR_SUCCESS;
     }
 
     bool VirtualDisplayManager::IsActive() const

@@ -664,6 +664,18 @@ public sealed partial class SettingsPage : Page
         RowHostDisplay.Title = LocalizationService.GetString("Host_RowDisplay");
         RowHostVirtualDisplay.Title = LocalizationService.GetString("Host_RowVirtualDisplay");
         RowHostVirtualDisplay.Description = LocalizationService.GetString("Host_RowVirtualDisplayDesc");
+        bool isZhUi = LocalizationService.ActiveLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+        if (RowHostRestorePhysicalDisplays != null)
+        {
+            RowHostRestorePhysicalDisplays.Title = isZhUi ? "修复物理显示器与多屏布局" : "Restore Physical Displays";
+            RowHostRestorePhysicalDisplays.Description = isZhUi
+                ? "关闭残留虚拟屏并重新点亮所有已插线但被断开的外接物理显示器（多显卡适用）"
+                : "Detach idle virtual displays and re-enable all connected physical monitors across all GPUs";
+        }
+        if (HostRestorePhysicalDisplaysBtn != null)
+        {
+            HostRestorePhysicalDisplaysBtn.Content = isZhUi ? "一键恢复物理屏" : "Restore Monitors";
+        }
         RowHostMaxRes.Title = LocalizationService.GetString("Host_RowMaxRes");
         RowHostLimitVideoRates.Title = LocalizationService.GetString("Host_LimitVideoRates");
         RowHostMaxFps.Title = LocalizationService.GetString("Host_RowMaxFps");
@@ -1223,6 +1235,32 @@ public sealed partial class SettingsPage : Page
 
     private void AboutRepoWebLink_Click(object sender, RoutedEventArgs e)
         => OpenExternalUrl("https://github.com/OsmiumRemote/OsmiumWeb");
+
+    private async void HostRestorePhysicalDisplaysBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (HostRestorePhysicalDisplaysBtn == null) return;
+        bool isZhUi = LocalizationService.ActiveLanguage.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+        HostRestorePhysicalDisplaysBtn.IsEnabled = false;
+        HostRestorePhysicalDisplaysBtn.Content = isZhUi ? "正在恢复..." : "Restoring...";
+        bool ok = false;
+        try
+        {
+            ok = await System.Threading.Tasks.Task.Run(
+                () => Osmium.Core.Interop.NativeMethods.Osmium_RestoreAllPhysicalDisplays() != 0);
+        }
+        catch
+        {
+            ok = false;
+        }
+        if (RowHostRestorePhysicalDisplays != null)
+        {
+            RowHostRestorePhysicalDisplays.Description = ok
+                ? (isZhUi ? "已清理虚拟屏并重新激活全部已连接的物理显示器" : "All connected physical displays restored")
+                : (isZhUi ? "未能更改显示配置（请确认未处于锁屏状态后重试）" : "Display restore failed (unlock desktop and retry)");
+        }
+        HostRestorePhysicalDisplaysBtn.Content = isZhUi ? "一键恢复物理屏" : "Restore Monitors";
+        HostRestorePhysicalDisplaysBtn.IsEnabled = true;
+    }
 
     private static void OpenExternalUrl(string url)
     {

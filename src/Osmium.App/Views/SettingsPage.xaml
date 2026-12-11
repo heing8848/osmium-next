@@ -443,6 +443,13 @@
                                                       Style="{StaticResource OsmiumCompactToggleStyle}"
                                                       Toggled="HostPermissionSwitch_Toggled" />
                                     </controls:SettingsRowCard>
+
+                                    <Border Style="{StaticResource OsmiumHorizontalDividerStyle}" />
+
+                                    <controls:SettingsRowCard x:Name="RowHostRestorePhysicalDisplays" IsGrouped="True" ShowIcon="False">
+                                        <Button x:Name="HostRestorePhysicalDisplaysBtn"
+                                                Click="HostRestorePhysicalDisplaysBtn_Click" />
+                                    </controls:SettingsRowCard>
                                 </StackPanel>
                             </Border>
 

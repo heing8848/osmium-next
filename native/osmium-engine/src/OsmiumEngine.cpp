@@ -5731,6 +5731,11 @@ OSMIUM_API int32_t Osmium_DetachIdleVirtualDisplays(void)
     return VirtualDisplayManager::DetachIdleVirtualDisplays() ? 1 : 0;
 }
 
+OSMIUM_API int32_t Osmium_RestoreAllPhysicalDisplays(void)
+{
+    return VirtualDisplayManager::RestoreAllPhysicalDisplays() ? 1 : 0;
+}
+
 OSMIUM_API int32_t Osmium_InstallVirtualDrivers(void)
 {
     bool usbOk = UsbIpVirtualDevices::EnsureDriverInstalled();

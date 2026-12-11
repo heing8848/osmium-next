@@ -435,6 +435,9 @@ public static class NativeMethods
     public static extern int Osmium_DetachIdleVirtualDisplays();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int Osmium_RestoreAllPhysicalDisplays();
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int Osmium_InstallVirtualDrivers();
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
