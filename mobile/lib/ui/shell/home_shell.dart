@@ -46,6 +46,7 @@ class _HomeShellState extends ConsumerState<HomeShell>
   bool _unreachableVisible = false;
   bool _handlingDeepLink = false;
   bool _handlingSharedFiles = false;
+  final List<List<String>> _queuedSharedBatches = <List<String>>[];
   bool _remoteSessionOpen = false;
   bool _checkingForUpdate = false;
   AndroidUpdate? _pendingUpdate;
@@ -91,7 +92,11 @@ class _HomeShellState extends ConsumerState<HomeShell>
   }
 
   Future<void> _handleSharedFiles(List<String> paths) async {
-    if (paths.isEmpty || _handlingSharedFiles || !mounted) return;
+    if (paths.isEmpty || !mounted) return;
+    if (_handlingSharedFiles) {
+      _queuedSharedBatches.add(List<String>.from(paths));
+      return;
+    }
     _handlingSharedFiles = true;
     try {
       final app = ref.read(appControllerProvider);
@@ -112,38 +117,63 @@ class _HomeShellState extends ConsumerState<HomeShell>
       }
       if (!mounted) return;
 
-      final firstName = paths.first
-          .replaceAll('\\', '/')
-          .split('/')
-          .where((s) => s.isNotEmpty)
-          .last;
-      final summary = paths.length == 1
-          ? firstName
-          : '$firstName 等 ${paths.length} 个文件';
+      // If the iOS Share Extension already let the user pick a target device,
+      // jump straight into StandaloneFileTransferPage without asking twice!
+      final bridge = ref.read(platformBridgeProvider);
+      final preselectedId = await bridge.getPendingShareTargetDeviceId();
+      if (!mounted) return;
+      AccountDeviceDto? picked;
+      if (preselectedId != null && preselectedId.isNotEmpty) {
+        final normTarget = preselectedId.replaceAll(RegExp(r'\D'), '');
+        for (final dev in app.accountDevices) {
+          final normDev = dev.deviceId.replaceAll(RegExp(r'\D'), '');
+          if (dev.deviceId == preselectedId ||
+              (normTarget.isNotEmpty && normDev == normTarget)) {
+            picked = dev;
+            break;
+          }
+        }
+      }
 
-      final picked = await showModalBottomSheet<AccountDeviceDto>(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.transparent,
-        builder: (sheetCtx) {
-          return _AirDropShareTargetSheet(
-            summary: summary,
-            fileCount: paths.length,
-          );
-        },
-      );
+      if (picked == null) {
+        final firstName = paths.first
+            .replaceAll('\\', '/')
+            .split('/')
+            .where((s) => s.isNotEmpty)
+            .last;
+        final summary = paths.length == 1
+            ? firstName
+            : '$firstName 等 ${paths.length} 个文件';
 
-      if (picked == null || !mounted) return;
+        picked = await showModalBottomSheet<AccountDeviceDto>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          builder: (sheetCtx) {
+            return _AirDropShareTargetSheet(
+              summary: summary,
+              fileCount: paths.length,
+            );
+          },
+        );
+      }
+
+      final targetDevice = picked;
+      if (targetDevice == null || !mounted) return;
       await Navigator.of(context).push<void>(
         MaterialPageRoute(
           builder: (_) => StandaloneFileTransferPage(
-            device: picked,
+            device: targetDevice,
             initialSendPaths: paths,
           ),
         ),
       );
     } finally {
       _handlingSharedFiles = false;
+      if (mounted && _queuedSharedBatches.isNotEmpty) {
+        final next = _queuedSharedBatches.removeAt(0);
+        unawaited(_handleSharedFiles(next));
+      }
     }
   }
 
@@ -290,11 +320,21 @@ class _HomeShellState extends ConsumerState<HomeShell>
       app.setAppLifecycleState(true);
       unawaited(app.onAppResumed());
       unawaited(_showPendingUpdate());
+      unawaited(_drainResumedSharedFiles());
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       app.setAppLifecycleState(false);
+    }
+  }
+
+  Future<void> _drainResumedSharedFiles() async {
+    if (!mounted || _handlingSharedFiles) return;
+    final bridge = ref.read(platformBridgeProvider);
+    final pending = await bridge.getInitialSharedFiles();
+    if (pending.isNotEmpty && mounted) {
+      await _handleSharedFiles(pending);
     }
   }
 

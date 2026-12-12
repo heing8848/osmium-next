@@ -789,10 +789,10 @@ public sealed partial class SettingsPage : Page
     private void UpdateServiceAutoStartRowVisibility()
     {
         if (RowServiceAutoStart == null || ServiceAutoStartDivider == null) return;
-        bool visible = LaunchOnStartupSwitch.IsOn || ServiceAutoStartSwitch.IsOn;
-        Visibility v = visible ? Visibility.Visible : Visibility.Collapsed;
-        RowServiceAutoStart.Visibility = v;
-        ServiceAutoStartDivider.Visibility = v;
+        // Always expose pre-login / lock-screen boot service toggle directly in General settings
+        // so users can enable remote unlock after reboot without discovering a hidden sub-row.
+        RowServiceAutoStart.Visibility = Visibility.Visible;
+        ServiceAutoStartDivider.Visibility = Visibility.Visible;
     }
 
     private async void LaunchOnStartupSwitch_Toggled(object sender, RoutedEventArgs e)
@@ -872,6 +872,10 @@ public sealed partial class SettingsPage : Page
                 ok = await StartupHelper.EnableServiceAutoStartAsync(
                     App.Engine.AccountService,
                     App.Engine.SettingsService);
+                if (ok && !StartupHelper.IsAutoStartEnabled())
+                {
+                    StartupHelper.SetAutoStartEnabled(true);
+                }
             }
             else
             {
@@ -882,6 +886,7 @@ public sealed partial class SettingsPage : Page
         {
             bool prev = _loading;
             _loading = true;
+            LaunchOnStartupSwitch.IsOn = StartupHelper.IsAutoStartEnabled();
             ServiceAutoStartSwitch.IsOn = StartupHelper.IsServiceAutoStartEnabled();
             UpdateServiceAutoStartRowVisibility();
             _loading = prev;

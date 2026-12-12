@@ -1,6 +1,6 @@
 ﻿#define AppName       "Osmium"
-#define AppVersion    "next-2.25"
-#define AppVersionNum "1.3.0.54"
+#define AppVersion    "next-2.26"
+#define AppVersionNum "1.3.0.55"
 #define AppPublisher  "Osmium"
 #define AppExe        "Osmium.exe"
 #define AppId         "{{D84B93F2-6C1E-4A95-8B27-5E3C1094F6A2}"
@@ -79,7 +79,7 @@ Name: "desktopicon";    Description: "创建桌面快捷方式";       GroupDesc
 Name: "startmenu";      Description: "创建开始菜单快捷方式";   GroupDescription: "附加快捷方式:"
 Name: "contextmenu";    Description: "添加右键菜单（通过 Osmium 发送文件）"; GroupDescription: "附加快捷方式:"
 Name: "installdrivers"; Description: "安装超级虚拟屏、虚拟声卡与外设驱动"; GroupDescription: "驱动与组件:"
-Name: "autostart";      Description: "开机自启动";             GroupDescription: "其他:"; Flags: unchecked
+Name: "autostart";      Description: "开机自启动（登录后自动驻留托盘，推荐）"; GroupDescription: "其他:"
 
 [Files]
 Source: "{#SrcDir}\{#AppExe}";  DestDir: "{app}";         Flags: ignoreversion

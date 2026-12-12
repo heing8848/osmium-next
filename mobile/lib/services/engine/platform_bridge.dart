@@ -143,6 +143,34 @@ class PlatformBridge {
     }
   }
 
+  Future<String?> getPendingShareTargetDeviceId() async {
+    if (!PlatformInfo.isIOS) return null;
+    try {
+      final res = await _methodChannel.invokeMethod<String>(
+        'getPendingShareTargetDeviceId',
+      );
+      final trimmed = res?.trim() ?? '';
+      return trimmed.isEmpty ? null : trimmed;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> syncShareExtensionDevices(
+    List<Map<String, dynamic>> devices,
+  ) async {
+    if (!PlatformInfo.isIOS) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'syncShareExtensionDevices',
+            {'devices': devices},
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Stream<String> get clipboardEvents {
     if (!PlatformInfo.supportsNativeVideoBridge) {
       return const Stream.empty();

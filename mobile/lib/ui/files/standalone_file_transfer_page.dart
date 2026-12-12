@@ -108,6 +108,7 @@ class _StandaloneFileTransferPageState
     if (widget.initialSendPaths != null &&
         widget.initialSendPaths!.isNotEmpty) {
       _tabIndex = 2;
+      _tabletTransfersExpanded = true;
     }
     _startConnection();
     unawaited(_initLocalDirectory());

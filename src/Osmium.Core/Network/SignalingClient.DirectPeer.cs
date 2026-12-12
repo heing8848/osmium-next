@@ -290,6 +290,18 @@ public sealed partial class SignalingClient
             string json = JsonSerializer.Serialize(_directEndpointCache, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(tmp, json);
             File.Move(tmp, _directEndpointCachePath, overwrite: true);
+
+            string serviceProfileDir = Osmium.Core.Services.ServiceAutoStartHelper.GetServiceProfileDirectory();
+            string? currentDir = Path.GetDirectoryName(_directEndpointCachePath);
+            if (!string.IsNullOrWhiteSpace(currentDir) &&
+                !string.Equals(
+                    Path.GetFullPath(currentDir).TrimEnd('\\', '/'),
+                    Path.GetFullPath(serviceProfileDir).TrimEnd('\\', '/'),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                Osmium.Core.Services.ServiceAutoStartHelper.SyncProfileFileToService(
+                    _directEndpointCachePath, "peer_direct_endpoints.json");
+            }
         }
         catch
         {

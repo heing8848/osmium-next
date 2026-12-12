@@ -199,13 +199,56 @@ private final class OsmiumIosPlatformBridge: NSObject {
   private var voiceFinalEmitted: Bool = false
   private var voiceSessionGen: Int = 0
 
-  private static let appGroupId = "group.com.osmium.osmiumMobile"
+  private static let defaultAppGroupId = "group.com.osmium.osmiumMobile"
   private static let pasteboardPayloadKey = "com.osmium.shared.batch.v1"
+
+  private static func parseEmbeddedProvisioningAppGroups() -> [String] {
+    guard let provUrl = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+          let raw = try? Data(contentsOf: provUrl),
+          let text = String(data: raw, encoding: .isoLatin1),
+          let startRange = text.range(of: "<?xml"),
+          let endRange = text.range(of: "</plist>") else {
+      return []
+    }
+    let plistString = String(text[startRange.lowerBound..<endRange.upperBound])
+    guard let plistData = plistString.data(using: .utf8),
+          let plist = try? PropertyListSerialization.propertyList(
+            from: plistData,
+            options: [],
+            format: nil
+          ) as? [String: Any],
+          let entitlements = plist["Entitlements"] as? [String: Any],
+          let groups = entitlements["com.apple.security.application-groups"] as? [String] else {
+      return []
+    }
+    return groups.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  }
+
+  private static func resolveAppGroupContainerUrl() -> URL? {
+    var candidates: [String] = []
+    for g in parseEmbeddedProvisioningAppGroups() {
+      if !candidates.contains(g) { candidates.append(g) }
+    }
+    if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
+      let derived = "group.\(bundleId)"
+      if !candidates.contains(derived) { candidates.append(derived) }
+    }
+    if !candidates.contains(defaultAppGroupId) {
+      candidates.append(defaultAppGroupId)
+    }
+    for groupId in candidates {
+      if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupId) {
+        return url
+      }
+    }
+    return nil
+  }
 
   private var activeTexture: OsmiumIosVideoTexture?
   private var lastSelfClipboardWriteMs: Int64 = 0
   private var initialDeepLink: String?
   private var pendingSharedFiles: [String] = []
+  private var pendingShareTargetDeviceId: String?
   private let sharedFilesLock = NSLock()
   private var clipboardObserver: NSObjectProtocol?
   private var lifecycleObservers: [NSObjectProtocol] = []
@@ -302,32 +345,101 @@ private final class OsmiumIosPlatformBridge: NSObject {
     return copy
   }
 
-  private func importSharedIntakeUrl(_ url: URL) {
-    let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-    let source = components?.queryItems?.first(where: { $0.name == "source" })?.value ?? ""
-    let batch = components?.queryItems?.first(where: { $0.name == "batch" })?.value ?? ""
-    let destRoot = ensureSharedIncomingDir().appendingPathComponent(
-      batch.isEmpty ? UUID().uuidString : batch,
-      isDirectory: true
-    )
-    try? FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+  private func setPendingShareTargetDeviceId(_ raw: String?) {
+    let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    sharedFilesLock.lock()
+    pendingShareTargetDeviceId = trimmed
+    sharedFilesLock.unlock()
+  }
 
+  private func consumePendingShareTargetDeviceId() -> String? {
+    sharedFilesLock.lock()
+    let target = pendingShareTargetDeviceId
+    pendingShareTargetDeviceId = nil
+    sharedFilesLock.unlock()
+    return target
+  }
+
+  private func syncShareExtensionDevices(_ devices: [[String: Any]]) -> Bool {
+    guard let groupBase = Self.resolveAppGroupContainerUrl() else {
+      return false
+    }
+    let snapshotUrl = groupBase.appendingPathComponent("devices_snapshot.json")
+    guard let data = try? JSONSerialization.data(withJSONObject: devices, options: []) else {
+      return false
+    }
+    do {
+      try data.write(to: snapshotUrl, options: .atomic)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private func checkAppGroupAndPasteboardInbox() {
     var imported: [String] = []
-    if source == "appgroup" || !batch.isEmpty,
-       let groupBase = FileManager.default.containerURL(
-         forSecurityApplicationGroupIdentifier: Self.appGroupId
-       ) {
-      let batchDir = groupBase
-        .appendingPathComponent("SharedIncoming", isDirectory: true)
-        .appendingPathComponent(batch, isDirectory: true)
-      if let children = try? FileManager.default.contentsOfDirectory(
-        at: batchDir,
-        includingPropertiesForKeys: nil
+    var targetDeviceId: String?
+
+    if let groupBase = Self.resolveAppGroupContainerUrl() {
+      let incomingRoot = groupBase.appendingPathComponent("SharedIncoming", isDirectory: true)
+      let readyRoot = incomingRoot.appendingPathComponent("ready", isDirectory: true)
+      let manifestUrl = readyRoot.appendingPathComponent("pending_batch.json")
+      let legacyManifestUrl = incomingRoot.appendingPathComponent("pending_batch.json")
+
+      var manifestBatch: String = ""
+      for mUrl in [manifestUrl, legacyManifestUrl] {
+        if let data = try? Data(contentsOf: mUrl),
+           let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] {
+          let b = (obj["batch"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          if manifestBatch.isEmpty && !b.isEmpty { manifestBatch = b }
+          let tid = (obj["targetDeviceId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          if (targetDeviceId ?? "").isEmpty && !tid.isEmpty { targetDeviceId = tid }
+          try? FileManager.default.removeItem(at: mUrl)
+        }
+      }
+
+      var candidateDirs: [URL] = []
+      if !manifestBatch.isEmpty {
+        let readyDir = readyRoot.appendingPathComponent(manifestBatch, isDirectory: true)
+        if FileManager.default.fileExists(atPath: readyDir.path) {
+          candidateDirs.append(readyDir)
+        }
+        let legacyDir = incomingRoot.appendingPathComponent(manifestBatch, isDirectory: true)
+        if FileManager.default.fileExists(atPath: legacyDir.path) && !candidateDirs.contains(legacyDir) {
+          candidateDirs.append(legacyDir)
+        }
+      }
+      // Only scan committed `ready/` subdirectories (never touch `.staging/` in-progress imports!)
+      if let entries = try? FileManager.default.contentsOfDirectory(
+        at: readyRoot,
+        includingPropertiesForKeys: [.isDirectoryKey],
+        options: [.skipsHiddenFiles]
       ) {
-        for child in children {
-          let dest = uniqueDestUrl(named: child.lastPathComponent, in: destRoot)
-          if (try? FileManager.default.copyItem(at: child, to: dest)) != nil {
-            imported.append(dest.path)
+        for entry in entries {
+          let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+          if isDir && !candidateDirs.contains(entry) {
+            candidateDirs.append(entry)
+          }
+        }
+      }
+
+      for batchDir in candidateDirs {
+        let batchName = batchDir.lastPathComponent
+        let destRoot = ensureSharedIncomingDir().appendingPathComponent(
+          batchName.isEmpty ? UUID().uuidString : batchName,
+          isDirectory: true
+        )
+        try? FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+        if let children = try? FileManager.default.contentsOfDirectory(
+          at: batchDir,
+          includingPropertiesForKeys: nil
+        ) {
+          for child in children {
+            let dest = uniqueDestUrl(named: child.lastPathComponent, in: destRoot)
+            if (try? FileManager.default.copyItem(at: child, to: dest)) != nil {
+              imported.append(dest.path)
+            }
           }
         }
         try? FileManager.default.removeItem(at: batchDir)
@@ -342,6 +454,99 @@ private final class OsmiumIosPlatformBridge: NSObject {
          format: nil
        ) as? [String: Any],
        let files = plist["files"] as? [[String: Any]] {
+      let batch = (plist["batch"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let tid = (plist["targetDeviceId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !tid.isEmpty { targetDeviceId = tid }
+      let destRoot = ensureSharedIncomingDir().appendingPathComponent(
+        batch.isEmpty ? UUID().uuidString : batch,
+        isDirectory: true
+      )
+      try? FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+      for entry in files {
+        guard let name = entry["name"] as? String,
+              let data = entry["data"] as? Data else { continue }
+        let dest = uniqueDestUrl(named: name, in: destRoot)
+        if (try? data.write(to: dest, options: .atomic)) != nil {
+          imported.append(dest.path)
+        }
+      }
+      UIPasteboard.general.items = UIPasteboard.general.items.filter {
+        $0[Self.pasteboardPayloadKey] == nil
+      }
+    }
+
+    if let tid = targetDeviceId, !tid.isEmpty {
+      setPendingShareTargetDeviceId(tid)
+    }
+    if !imported.isEmpty {
+      deliverSharedFiles(imported)
+    }
+  }
+
+  private func importSharedIntakeUrl(_ url: URL) {
+    let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    let source = components?.queryItems?.first(where: { $0.name == "source" })?.value ?? ""
+    let batch = components?.queryItems?.first(where: { $0.name == "batch" })?.value ?? ""
+    let target = components?.queryItems?.first(where: { $0.name == "target" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !target.isEmpty {
+      setPendingShareTargetDeviceId(target)
+    }
+
+    let destRoot = ensureSharedIncomingDir().appendingPathComponent(
+      batch.isEmpty ? UUID().uuidString : batch,
+      isDirectory: true
+    )
+    try? FileManager.default.createDirectory(at: destRoot, withIntermediateDirectories: true)
+
+    var imported: [String] = []
+    if source == "appgroup" || !batch.isEmpty,
+       let groupBase = Self.resolveAppGroupContainerUrl() {
+      let incomingRoot = groupBase.appendingPathComponent("SharedIncoming", isDirectory: true)
+      let readyRoot = incomingRoot.appendingPathComponent("ready", isDirectory: true)
+      for mUrl in [
+        readyRoot.appendingPathComponent("pending_batch.json"),
+        incomingRoot.appendingPathComponent("pending_batch.json"),
+      ] {
+        if target.isEmpty,
+           let data = try? Data(contentsOf: mUrl),
+           let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any],
+           let tid = obj["targetDeviceId"] as? String, !tid.isEmpty {
+          setPendingShareTargetDeviceId(tid)
+        }
+        try? FileManager.default.removeItem(at: mUrl)
+      }
+
+      let candidateBatchDirs = [
+        readyRoot.appendingPathComponent(batch, isDirectory: true),
+        incomingRoot.appendingPathComponent(batch, isDirectory: true),
+      ]
+      for batchDir in candidateBatchDirs where FileManager.default.fileExists(atPath: batchDir.path) {
+        if let children = try? FileManager.default.contentsOfDirectory(
+          at: batchDir,
+          includingPropertiesForKeys: nil
+        ) {
+          for child in children {
+            let dest = uniqueDestUrl(named: child.lastPathComponent, in: destRoot)
+            if (try? FileManager.default.copyItem(at: child, to: dest)) != nil {
+              imported.append(dest.path)
+            }
+          }
+          try? FileManager.default.removeItem(at: batchDir)
+        }
+      }
+    }
+
+    if imported.isEmpty,
+       let rawData = UIPasteboard.general.data(forPasteboardType: Self.pasteboardPayloadKey),
+       let plist = try? PropertyListSerialization.propertyList(
+         from: rawData,
+         options: [],
+         format: nil
+       ) as? [String: Any],
+       let files = plist["files"] as? [[String: Any]] {
+      if target.isEmpty, let tid = plist["targetDeviceId"] as? String, !tid.isEmpty {
+        setPendingShareTargetDeviceId(tid)
+      }
       for entry in files {
         guard let name = entry["name"] as? String,
               let data = entry["data"] as? Data else { continue }
@@ -358,6 +563,8 @@ private final class OsmiumIosPlatformBridge: NSObject {
 
     if !imported.isEmpty {
       deliverSharedFiles(imported)
+    } else {
+      checkAppGroupAndPasteboardInbox()
     }
   }
 
@@ -416,6 +623,12 @@ private final class OsmiumIosPlatformBridge: NSObject {
       nc.addObserver(forName: UIScene.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
         self?.endBackgroundGraceTask()
         self?.lifecycleHandler.emit("app_foregrounded")
+        self?.checkAppGroupAndPasteboardInbox()
+      }
+    )
+    lifecycleObservers.append(
+      nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        self?.checkAppGroupAndPasteboardInbox()
       }
     )
     lifecycleObservers.append(
@@ -463,7 +676,13 @@ private final class OsmiumIosPlatformBridge: NSObject {
       initialDeepLink = nil
       result(link)
     case "getInitialSharedFiles":
+      checkAppGroupAndPasteboardInbox()
       result(drainPendingSharedFiles())
+    case "getPendingShareTargetDeviceId":
+      result(consumePendingShareTargetDeviceId())
+    case "syncShareExtensionDevices":
+      let devices = args?["devices"] as? [[String: Any]] ?? []
+      result(syncShareExtensionDevices(devices))
     case "pickPhotosMedia":
       pickPhotosMediaOnMain(result: result)
     case "markSelfClipboardWrite":

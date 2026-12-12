@@ -17,6 +17,93 @@ public sealed partial class P2PCoordinator : IDisposable
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool LockWorkStation();
 
+    private const uint PowerRequestContextVersion = 0;
+    private const uint PowerRequestContextSimpleString = 0x00000001;
+    private const int PowerRequestDisplayRequired = 0;
+    private const int PowerRequestSystemRequired = 1;
+    private const uint EsSystemRequired = 0x00000001;
+    private const uint EsDisplayRequired = 0x00000002;
+    private static readonly IntPtr InvalidHandleValue = new(-1);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ReasonContext
+    {
+        public uint Version;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.LPWStr)]
+        public string SimpleReasonString;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr PowerCreateRequest(ref ReasonContext context);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool PowerSetRequest(IntPtr powerRequest, int requestType);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool PowerClearRequest(IntPtr powerRequest, int requestType);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint SetThreadExecutionState(uint esFlags);
+
+    private readonly object _hostWakeLock = new();
+    private IntPtr _hostPowerRequestHandle = IntPtr.Zero;
+
+    private void AcquireHostSessionWakeLock()
+    {
+        try
+        {
+            // One-shot pulse wakes a turned-off monitor immediately before DXGI capture attaches.
+            SetThreadExecutionState(EsSystemRequired | EsDisplayRequired);
+        }
+        catch
+        {
+        }
+
+        lock (_hostWakeLock)
+        {
+            if (_hostPowerRequestHandle != IntPtr.Zero) return;
+            try
+            {
+                var ctx = new ReasonContext
+                {
+                    Version = PowerRequestContextVersion,
+                    Flags = PowerRequestContextSimpleString,
+                    SimpleReasonString = "Osmium Next active remote desktop host session"
+                };
+                IntPtr h = PowerCreateRequest(ref ctx);
+                if (h == IntPtr.Zero || h == InvalidHandleValue) return;
+
+                PowerSetRequest(h, PowerRequestSystemRequired);
+                PowerSetRequest(h, PowerRequestDisplayRequired);
+                _hostPowerRequestHandle = h;
+                _log.Info("Acquired host kernel power wake lock (prevents display-off / Modern Standby during remote session)");
+            }
+            catch (Exception ex)
+            {
+                _log.Warn($"AcquireHostSessionWakeLock failed: {ex.Message}");
+            }
+        }
+    }
+
+    private void ReleaseHostSessionWakeLock()
+    {
+        IntPtr h;
+        lock (_hostWakeLock)
+        {
+            h = _hostPowerRequestHandle;
+            _hostPowerRequestHandle = IntPtr.Zero;
+        }
+        if (h == IntPtr.Zero || h == InvalidHandleValue) return;
+
+        try { PowerClearRequest(h, PowerRequestDisplayRequired); } catch { }
+        try { PowerClearRequest(h, PowerRequestSystemRequired); } catch { }
+        try { CloseHandle(h); } catch { }
+    }
+
     private byte[]? _lastHostSyncedClipboardHash;
     private RemoteUsbDriveHost? _hostRemoteUsbDrive;
     private RemoteUsbIpHost? _hostRemoteUsbIp;
@@ -2001,6 +2088,11 @@ public sealed partial class P2PCoordinator : IDisposable
                 return;
             }
 
+            if (!confirmedHostInfo.IsFileTransferOnly)
+            {
+                AcquireHostSessionWakeLock();
+            }
+
             if (auxCh != null)
             {
                 if (!confirmedHostInfo.IsFileTransferOnly)
@@ -2025,6 +2117,7 @@ public sealed partial class P2PCoordinator : IDisposable
             }
             if (!stillCurrentSession)
             {
+                ReleaseHostSessionWakeLock();
                 StopHostClipboardWatcher();
                 StopHostForegroundWatcher();
                 return;
@@ -2843,6 +2936,8 @@ public sealed partial class P2PCoordinator : IDisposable
         {
             _ = _signaling.SendSessionEndAsync(sid, peerId, notifyEndedReason, role: "host", failed: !wasEstablished);
         }
+
+        ReleaseHostSessionWakeLock();
 
         if (wasEstablished)
         {

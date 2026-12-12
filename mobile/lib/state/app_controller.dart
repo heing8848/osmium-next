@@ -950,6 +950,7 @@ class AppController extends ChangeNotifier {
           .toList();
       if (parsed.isNotEmpty) {
         _accountDevices = parsed;
+        unawaited(_syncShareExtensionDevices());
       }
     } catch (_) {}
   }
@@ -998,7 +999,22 @@ class AppController extends ChangeNotifier {
     }
     if (seeded.isNotEmpty) {
       _accountDevices = seeded;
+      unawaited(_syncShareExtensionDevices());
     }
+  }
+
+  Future<void> _syncShareExtensionDevices() async {
+    final snapshot = _accountDevices
+        .map(
+          (d) => <String, dynamic>{
+            'deviceId': d.deviceId,
+            'deviceName': d.deviceName,
+            'osVersion': d.osVersion,
+            'isOnline': d.isOnline,
+          },
+        )
+        .toList(growable: false);
+    await platformBridge.syncShareExtensionDevices(snapshot);
   }
 
   void _applyCloudAccountDevices(List<AccountDeviceDto> devices) {
@@ -1021,6 +1037,7 @@ class AppController extends ChangeNotifier {
     });
     _accountDevices = mapped;
     unawaited(_saveCachedAccountDevices());
+    unawaited(_syncShareExtensionDevices());
     notifyListeners();
   }
 
@@ -1085,6 +1102,7 @@ class AppController extends ChangeNotifier {
     });
     _accountDevices = list;
     unawaited(_saveCachedAccountDevices());
+    unawaited(_syncShareExtensionDevices());
     notifyListeners();
   }
 

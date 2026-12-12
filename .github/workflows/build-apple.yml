@@ -219,12 +219,20 @@ jobs:
           rm -rf "${EXT_APPEX}"
           mkdir -p "${EXT_APPEX}"
 
-          # Sync version & build number with Runner.app so iOS / TrollStore / AltStore accept the extension.
+          # Sync version, build number & platform SDK metadata with Runner.app so
+          # iOS / iPadOS / TrollStore / AltStore / SideStore accept the extension cleanly.
           SHORT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${APP_PATH}/Info.plist")
           BUILD_NUM=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "${APP_PATH}/Info.plist")
           cp "${EXT_SRC}/Info.plist" "${EXT_APPEX}/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${SHORT_VER}" "${EXT_APPEX}/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUM}" "${EXT_APPEX}/Info.plist"
+          for key in DTPlatformName DTPlatformVersion DTSDKName DTSDKBuild DTXcode DTXcodeBuild; do
+            VAL=$(/usr/libexec/PlistBuddy -c "Print :${key}" "${APP_PATH}/Info.plist" 2>/dev/null || true)
+            if [ -n "${VAL}" ]; then
+              /usr/libexec/PlistBuddy -c "Add :${key} string ${VAL}" "${EXT_APPEX}/Info.plist" 2>/dev/null || \
+                /usr/libexec/PlistBuddy -c "Set :${key} ${VAL}" "${EXT_APPEX}/Info.plist"
+            fi
+          done
           printf 'XPC!????' > "${EXT_APPEX}/PkgInfo"
 
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
@@ -239,6 +247,8 @@ jobs:
             -framework Foundation \
             -framework UIKit \
             -framework UniformTypeIdentifiers \
+            -framework ImageIO \
+            -framework CoreGraphics \
             "${EXT_SRC}/ShareViewController.swift" \
             -o "${EXT_APPEX}/OsmiumShareExtension"
 
@@ -246,7 +256,31 @@ jobs:
           plutil -lint "${EXT_APPEX}/Info.plist"
           file "${EXT_APPEX}/OsmiumShareExtension"
           lipo -info "${EXT_APPEX}/OsmiumShareExtension"
-          echo "Successfully embedded OsmiumShareExtension.appex (${SHORT_VER}+${BUILD_NUM})"
+
+          # Bottom-up ad-hoc signing so codesign on Runner.app never fails on unsigned
+          # embedded frameworks (e.g. Flutter.framework / App.framework), and so BOTH
+          # OsmiumShareExtension.appex and Runner.app carry group.com.osmium.osmiumMobile.
+          if [ -d "${APP_PATH}/Frameworks" ]; then
+            find "${APP_PATH}/Frameworks" -maxdepth 1 \( -name "*.framework" -o -name "*.dylib" \) -print0 | \
+              while IFS= read -r -d '' fw; do
+                codesign --force --sign - "${fw}"
+              done
+          fi
+          codesign --force --sign - \
+            --entitlements "${EXT_SRC}/OsmiumShareExtension.entitlements" \
+            "${EXT_APPEX}"
+          codesign --force --sign - \
+            --entitlements "mobile/ios/Runner/Runner.entitlements" \
+            "${APP_PATH}"
+
+          # Hard gate: verify valid code signatures AND App Group entitlement in BOTH binaries.
+          codesign --verify --strict "${EXT_APPEX}"
+          codesign --verify --strict "${APP_PATH}"
+          EXT_ENT=$(codesign -d --entitlements :- "${EXT_APPEX}" 2>&1 || true)
+          APP_ENT=$(codesign -d --entitlements :- "${APP_PATH}" 2>&1 || true)
+          echo "${EXT_ENT}" | grep -q "group.com.osmium.osmiumMobile"
+          echo "${APP_ENT}" | grep -q "group.com.osmium.osmiumMobile"
+          echo "Successfully embedded & verified OsmiumShareExtension.appex (${SHORT_VER}+${BUILD_NUM}) with App Group entitlements"
 
       - name: Verify FFI symbols, iPhone+iPad support, and package IPA
         shell: bash

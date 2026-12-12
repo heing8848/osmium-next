@@ -20,6 +20,7 @@ public static partial class ServiceAutoStartHelper
     public const string ServiceHostForceYieldEventName = @"Global\OsmiumServiceHostForceYield";
     public const string ServiceHostStopEventName = @"Global\OsmiumServiceHostStop";
     public const string ServiceHostStreamingEventName = @"Global\OsmiumServiceHostStreaming";
+    public const string ServiceHostAliveEventName = @"Global\OsmiumServiceHostAlive";
 
     private const string SharedSyncSddl = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;AU)";
     private const uint TokenQuery = 0x0008;
@@ -201,6 +202,8 @@ public static partial class ServiceAutoStartHelper
             {
                 CopyFileAtomicSafe(Path.Combine(sourceDataDir, "settings.json"),
                     Path.Combine(profileDir, "settings.json"));
+                CopyFileAtomicSafe(Path.Combine(sourceDataDir, "peer_direct_endpoints.json"),
+                    Path.Combine(profileDir, "peer_direct_endpoints.json"));
                 string wallpaper = WindowsWallpaperHelper.PrivacyWallpaperFileName;
                 CopyFileAtomicSafe(Path.Combine(sourceDataDir, wallpaper), Path.Combine(profileDir, wallpaper));
 
@@ -408,6 +411,33 @@ public static partial class ServiceAutoStartHelper
         finally
         {
             CloseHandle(h);
+        }
+    }
+
+    public static bool IsServiceHostAlive()
+    {
+        IntPtr h = OpenEventW(Synchronize, false, ServiceHostAliveEventName);
+        if (h == IntPtr.Zero) return false;
+        try
+        {
+            return WaitForSingleObject(h, 0) == WaitObject0;
+        }
+        finally
+        {
+            CloseHandle(h);
+        }
+    }
+
+    public static void WaitForServiceHostExit(int timeoutMs = 4000)
+    {
+        long deadline = Environment.TickCount64 + Math.Max(200, timeoutMs);
+        while (Environment.TickCount64 < deadline)
+        {
+            if (!IsServiceHostAlive())
+            {
+                return;
+            }
+            Thread.Sleep(100);
         }
     }
 

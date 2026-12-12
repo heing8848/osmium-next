@@ -222,7 +222,7 @@ public static class Program
             if (ServiceAutoStartHelper.IsServiceAutoStartEnabled())
             {
                 ServiceAutoStartHelper.SignalServiceHostYield(force: !LaunchedAtStartup);
-                Thread.Sleep(600);
+                ServiceAutoStartHelper.WaitForServiceHostExit(4000);
             }
 
             Application.Start(_ =>
@@ -408,45 +408,52 @@ public static class Program
             ServiceAutoStartHelper.ServiceHostStreamingEventName,
             manualReset: true,
             initialState: false);
+        IntPtr aliveEvt = ServiceAutoStartHelper.CreateSharedEvent(
+            ServiceAutoStartHelper.ServiceHostAliveEventName,
+            manualReset: true,
+            initialState: true);
 
         try
         {
+            ServiceAutoStartHelper.SetNativeEventState(aliveEvt, true);
             ServiceAutoStartHelper.SetNativeEventState(streamingEvt, false);
 
-            using var engine = new EngineService(dataDir, isServiceHostMode: true);
-            engine.Coordinator.HostSessionStarted += _ =>
-                ServiceAutoStartHelper.SetNativeEventState(streamingEvt, true);
-            engine.Coordinator.HostSessionEnded += _ =>
-                ServiceAutoStartHelper.SetNativeEventState(streamingEvt, false);
-
-            if (!engine.Initialize())
+            using (var engine = new EngineService(dataDir, isServiceHostMode: true))
             {
-                return 1;
-            }
+                engine.Coordinator.HostSessionStarted += _ =>
+                    ServiceAutoStartHelper.SetNativeEventState(streamingEvt, true);
+                engine.Coordinator.HostSessionEnded += _ =>
+                    ServiceAutoStartHelper.SetNativeEventState(streamingEvt, false);
 
-            _ = engine.AccountService.InitializeOnStartupAsync();
-
-            while (true)
-            {
-                if (ServiceAutoStartHelper.IsNativeEventSignaled(stopEvt) ||
-                    ServiceAutoStartHelper.IsNativeEventSignaled(forceYieldEvt))
+                if (!engine.Initialize())
                 {
-                    break;
+                    return 1;
                 }
 
-                if (ServiceAutoStartHelper.IsNativeEventSignaled(yieldEvt) &&
-                    !engine.Coordinator.IsHostStreaming)
-                {
-                    break;
-                }
+                _ = engine.AccountService.InitializeOnStartupAsync();
 
-                if (!ServiceAutoStartHelper.IsServiceAutoStartEnabled() &&
-                    !engine.Coordinator.IsHostStreaming)
+                while (true)
                 {
-                    break;
-                }
+                    if (ServiceAutoStartHelper.IsNativeEventSignaled(stopEvt) ||
+                        ServiceAutoStartHelper.IsNativeEventSignaled(forceYieldEvt))
+                    {
+                        break;
+                    }
 
-                Thread.Sleep(250);
+                    if (ServiceAutoStartHelper.IsNativeEventSignaled(yieldEvt) &&
+                        !engine.Coordinator.IsHostStreaming)
+                    {
+                        break;
+                    }
+
+                    if (!ServiceAutoStartHelper.IsServiceAutoStartEnabled() &&
+                        !engine.Coordinator.IsHostStreaming)
+                    {
+                        break;
+                    }
+
+                    Thread.Sleep(250);
+                }
             }
 
             ServiceAutoStartHelper.SetNativeEventState(streamingEvt, false);
@@ -455,10 +462,12 @@ public static class Program
         finally
         {
             ServiceAutoStartHelper.SetNativeEventState(streamingEvt, false);
+            ServiceAutoStartHelper.SetNativeEventState(aliveEvt, false);
             ServiceAutoStartHelper.CloseNativeHandle(stopEvt);
             ServiceAutoStartHelper.CloseNativeHandle(yieldEvt);
             ServiceAutoStartHelper.CloseNativeHandle(forceYieldEvt);
             ServiceAutoStartHelper.CloseNativeHandle(streamingEvt);
+            ServiceAutoStartHelper.CloseNativeHandle(aliveEvt);
         }
     }
 

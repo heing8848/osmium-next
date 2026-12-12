@@ -1,29 +1,29 @@
 {
-  "version": "next-2.25",
-  "buildNumber": 54,
-  "releasedAt": "2026-12-12",
-  "notes": "Osmium Next next-2.25 重大体验与稳定性更新（涵盖 11 项全平台核心优化）：\n1. iOS-iPhone&iPad 原生相册分享与上传：新增原生 Share Extension（OsmiumShareExtension.appex）与系统文件关联，苹果相册/文件分享菜单直接显示 Osmium Next；文件传输窗口与会话抽屉均新增「相册」按钮（iOS/iPadOS 原生 PHPickerViewController 多选照片/视频，Android/macOS 媒体多选）；\n2. 并发文件传输绝不踢掉远程桌面：服务端文件通道校验后移并彻底隔离 _activeFileClientSessions，支持被控电脑被 A 操控的同时，其余设备并发传输文件互不干扰；\n3. Windows 文件传输窗口修复与资源管理器式多列排序：按显示 DPI 智能缩放居中（解决 200%/250% 缩放下窗口过小且列表压扁为空格的问题）；Windows 与移动端/平板端全面支持点击「名称 / 修改日期 / 类型 / 大小」首次升序、再次点击降序并显示 ▲/▼ 箭头（文件夹置顶+自然数字排序）；\n4. 全平台断连一键重连：Windows 远程窗口/文件传输窗口、移动端与鸿蒙 NEXT 断连界面全面补齐醒目「重新连接」按钮；\n5. AI Agent 控制台全面打通：新增 Antigravity 原生会话解析与 Hermes 状态检测，支持 LAN/Tailscale DirectPeer TCP 47991 直连 RPC（绕过云端路径过滤）并显示各工具实时「● 运行中」徽章，Codex / Antigravity / Claude / Hermes / OpenCode 全部直连可用；\n6. 快速启动「自动扫描程序 ⇄ 自定义路径」切换：Windows 与移动端/平板端添加程序均支持一键自动扫描目标电脑已安装软件（带真实图标与实时搜索）或切换手动浏览自定义路径；\n7. 跨设备通知全面重构（防回音+真实 Logo+补全漏收+跨移动同步）：Windows 与 Android 均提取并透传真实应用图标；新增 4 层防回音去重（osmium_mirror 组标/XML 头识别/eventId 全局去重/跨发送者内容去重）彻底杜绝 PC-A→PC-B→设备C 双份回音；补齐 Hermes/Antigravity 后台完成监控与 900ms 轮询；新增 Peer-IP Gossip 与后台/唤醒离线补同步（direct_notify_sync），退后台断开远程控制时跨设备通知保持常驻不断连。",
+  "version": "next-2.26",
+  "buildNumber": 55,
+  "releasedAt": "2026-12-13",
+  "notes": "Osmium Next next-2.26 iOS/iPadOS 分享扩展彻底重构与 Windows 开机登录直连/防黑屏加固：\n1. iOS-iPhone&iPad 原生交互式系统分享界面（彻底解决“点击分享闪一下就关闭”）：全新自适应明暗原生分享弹窗，实时展示缩略图、文件名、数量与总大小，直接列出同步自共享容器的在线设备并可一键点击「发送到目标设备」直达传输；同时支持动态解析 App Group（完美兼容 TrollStore / AltStore / SideStore / Sideloadly / Xcode 重签）与全类型内容提取（相册照片/视频/实况、文件 App、微信/Telegram、Safari 网页链接与纯文本）；\n2. 120MB Jetsam 内存安全与两阶段原子提交：改用 ImageIO 原生降采样缩略图（<100KB 内存，4800 万像素照片绝不 OOM 闪退）+ 256KB 流式拷贝 + 最多 2 并发导入；取消分享立即清理临时文件，仅点击发送后才原子提交到 ready 队列；主程序回到前台自动扫描收件箱并支持并发队列，iPad 自动展开传输进度抽屉；\n3. Windows 开机登录界面远控与防半夜黑屏死锁加固：安装包默认勾选开机自启动；设置页常显「开机登录界面服务自启」开关并自动联动桌面自启；同步 peer_direct_endpoints.json 到登录前服务目录，新增 Global\\OsmiumServiceHostAlive 事件实现 47991 端口零竞态交接；远程受控会话期间启用内核级 PowerSetRequest 防熄屏与防 Modern Standby 唤醒锁，彻底杜绝远程过程中显示器超时熄屏引发黑屏失联。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 54,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-Android.apk"
+    "versionCode": 55,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-Android.apk"
   },
   "macos": {
-    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-macOS-arm64.dmg",
-    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-macOS-arm64.dmg",
-    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-macOS-x86_64.dmg",
-    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-macOS-x86_64.dmg"
+    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-macOS-arm64.dmg",
+    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-macOS-arm64.dmg",
+    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-macOS-x86_64.dmg",
+    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-macOS-x86_64.dmg"
   },
   "ios": {
-    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-iOS-iPhone-iPad.ipa",
-    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-iOS-iPhone-iPad.ipa"
+    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-iOS-iPhone-iPad.ipa",
+    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-iOS-iPhone-iPad.ipa"
   },
   "harmonyos": {
-    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-HarmonyOS-NEXT-unsigned.hap",
-    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.25/Osmium-next-2.25-HarmonyOS-NEXT-unsigned.hap"
+    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-HarmonyOS-NEXT-unsigned.hap",
+    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.26/Osmium-next-2.26-HarmonyOS-NEXT-unsigned.hap"
   }
 }
