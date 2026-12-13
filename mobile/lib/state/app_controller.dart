@@ -23,6 +23,7 @@ import '../services/signaling/signaling_client.dart';
 import '../services/storage/device_wallpaper_store.dart';
 import '../services/storage/secure_storage_service.dart';
 import '../services/storage/settings_repository.dart';
+import '../services/storage/storage_manager_service.dart';
 
 final secureStorageProvider = Provider<SecureStorageService>(
   (ref) => SecureStorageService(),
@@ -335,6 +336,10 @@ class AppController extends ChangeNotifier {
     if (nativeProfile != null && nativeProfile.isNotEmpty) {
       PlatformInfo.applyNativeProfile(nativeProfile);
     }
+    unawaited(
+      StorageManagerService(platformBridge: platformBridge)
+          .autoSweepStaleOnStartup(),
+    );
 
     _identity = await settingsRepo.loadOrCreateIdentity();
     final currentDevName = _identity.deviceName.trim();
@@ -2747,6 +2752,12 @@ class _PendingMobileNotifyRetry {
   final int enqueuedAtMs;
   int attempts = 0;
 }
+
+final storageManagerProvider = Provider<StorageManagerService>((ref) {
+  return StorageManagerService(
+    platformBridge: ref.read(platformBridgeProvider),
+  );
+});
 
 final appControllerProvider = ChangeNotifierProvider<AppController>((ref) {
   return AppController(

@@ -19,8 +19,10 @@ import '../../core/theme/osmium_theme.dart';
 import '../../core/utils/platform_info.dart';
 import '../../services/session/aux_channel.dart';
 import '../../services/session/remote_session_controller.dart';
+import '../../services/storage/storage_manager_service.dart';
 import '../../state/app_controller.dart';
 import '../shared/home_widgets.dart';
+import '../storage/storage_manager_page.dart';
 
 /// Standalone multi-threaded file & folder transfer window for Mobile,
 /// mirroring the Windows dual-pane `FileTransferWindow` experience.
@@ -878,6 +880,67 @@ class _StandaloneFileTransferPageState
     if (!mounted) return;
     if (gid != null) {
       setState(() => _tabIndex = 2);
+    }
+  }
+
+  Future<void> _openStorageManager() async {
+    OsmiumHaptics.selection();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const StorageManagerPage()),
+    );
+    if (mounted && _localPath.isNotEmpty) {
+      unawaited(_loadLocalDirectory(_localPath, persistPath: false));
+    }
+  }
+
+  Future<void> _deleteSelectedLocal() async {
+    if (_selectedLocalPaths.isEmpty) return;
+    final targets = _selectedLocalPaths.toList(growable: false);
+    OsmiumHaptics.confirm();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('删除选中的 ${targets.length} 项本地文件？'),
+        content: const Text('此操作将从本机永久删除所选文件或文件夹，不可撤销。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFD93025),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    final entries = targets
+        .map(
+          (p) => StorageEntry(
+            path: p,
+            name: p.replaceAll('\\', '/').split('/').last,
+            sizeBytes: 0,
+            modifiedUtcMs: 0,
+            isDirectory: Directory(p).existsSync(),
+            category: StorageEntryCategory.received,
+            locationLabel: '本地文件',
+          ),
+        )
+        .toList(growable: false);
+    final res = await ref.read(storageManagerProvider).deleteEntries(entries);
+    if (!mounted) return;
+    setState(() => _selectedLocalPaths.clear());
+    _showBannerToast(
+      '已删除 ${res.deletedCount} 项，释放 ${StorageManagerService.formatBytes(res.freedBytes)}',
+    );
+    if (_localPath.isNotEmpty) {
+      unawaited(_loadLocalDirectory(_localPath, persistPath: false));
     }
   }
 
@@ -2020,6 +2083,14 @@ class _StandaloneFileTransferPageState
                   ),
                 ),
               ],
+              const SizedBox(width: 6),
+              _SmallPillBtn(
+                key: const ValueKey<String>('standalone_storage_manager_btn'),
+                icon: Icons.cleaning_services_rounded,
+                label: '清理空间',
+                colors: colors,
+                onTap: _openStorageManager,
+              ),
               const SizedBox(width: 8),
               for (final q in quickDirs) ...[
                 _SmallPillBtn(
@@ -2290,6 +2361,18 @@ class _StandaloneFileTransferPageState
                   '取消选择',
                   onPressed: () =>
                       setState(() => _selectedLocalPaths.clear()),
+                ),
+                const SizedBox(width: 8),
+                MiuixTextButton(
+                  '删除',
+                  key: const ValueKey<String>('standalone_local_delete_btn'),
+                  onPressed: _deleteSelectedLocal,
+                  colors: MiuixButtonColors(
+                    color: OsmiumColors.dangerBg(isDark),
+                    disabledColor: colors.disabledSecondaryVariant,
+                    contentColor: OsmiumColors.dangerFg(isDark),
+                    disabledContentColor: colors.disabledOnSecondaryVariant,
+                  ),
                 ),
                 const SizedBox(width: 8),
                 MiuixTextButton(

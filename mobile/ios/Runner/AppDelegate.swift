@@ -295,12 +295,199 @@ private final class OsmiumIosPlatformBridge: NSObject {
   }
 
   private func ensureSharedIncomingDir() -> URL {
-    let dirs = ensureVisibleDownloadDirectory()
-    let incoming = dirs.docs.appendingPathComponent("OsmiumSharedIncoming", isDirectory: true)
+    // Stage shared/picked uploads under tmp/ instead of Documents/ so they never
+    // bloat the Apple Files "Osmium Next" folder, never sync to iCloud, and can be
+    // reclaimed automatically after upload or by iOS under storage pressure.
+    let incoming = FileManager.default.temporaryDirectory
+      .appendingPathComponent("OsmiumShareStaging", isDirectory: true)
     if !FileManager.default.fileExists(atPath: incoming.path) {
       try? FileManager.default.createDirectory(at: incoming, withIntermediateDirectories: true)
     }
     return incoming
+  }
+
+  private func getStorageLocations() -> [String: String] {
+    let dirs = ensureVisibleDownloadDirectory()
+    let legacyStaging = dirs.docs.appendingPathComponent("OsmiumSharedIncoming", isDirectory: true)
+    let inboxDir = dirs.docs.appendingPathComponent("Inbox", isDirectory: true)
+    let tempRoot = FileManager.default.temporaryDirectory
+    let tempStaging = tempRoot.appendingPathComponent("OsmiumShareStaging", isDirectory: true)
+    let appGroupIncoming = Self.resolveAppGroupContainerUrl()?
+      .appendingPathComponent("SharedIncoming", isDirectory: true).path ?? ""
+    return [
+      "documentsDir": dirs.docs.path,
+      "receivedDir": dirs.received.path,
+      "legacyStagingDir": legacyStaging.path,
+      "inboxDir": inboxDir.path,
+      "tempStagingDir": tempStaging.path,
+      "tempDir": tempRoot.path,
+      "appGroupIncomingDir": appGroupIncoming,
+    ]
+  }
+
+  private func measureEntrySize(_ url: URL) -> Int64 {
+    let fm = FileManager.default
+    var isDir: ObjCBool = false
+    guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
+    if !isDir.boolValue {
+      let attrs = try? fm.attributesOfItem(atPath: url.path)
+      return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+    var total: Int64 = 0
+    if let enumerator = fm.enumerator(
+      at: url,
+      includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+      options: []
+    ) {
+      for case let fileUrl as URL in enumerator {
+        if let vals = try? fileUrl.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+           vals.isRegularFile == true {
+          total += Int64(vals.fileSize ?? 0)
+        }
+      }
+    }
+    return total
+  }
+
+  private func cleanupNativeStorageAsync(
+    mode: String,
+    minAgeSeconds: Int,
+    result: @escaping FlutterResult
+  ) {
+    DispatchQueue.global(qos: .utility).async { [weak self] in
+      guard let self = self else {
+        DispatchQueue.main.async { result(["freedBytes": Int64(0), "deletedCount": 0]) }
+        return
+      }
+      let fm = FileManager.default
+      let cutoff = minAgeSeconds > 0 ? Date().addingTimeInterval(-Double(minAgeSeconds)) : nil
+      var freed: Int64 = 0
+      var deleted = 0
+
+      func shouldDelete(_ url: URL) -> Bool {
+        guard let cutoff = cutoff else { return true }
+        let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+          ?? (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
+        guard let modDate = mod else { return true }
+        return modDate < cutoff
+      }
+
+      func removeChildren(of dir: URL, removeSelfIfEmpty: Bool = false) {
+        guard fm.fileExists(atPath: dir.path),
+              let children = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else {
+          return
+        }
+        for child in children {
+          guard shouldDelete(child) else { continue }
+          let sz = self.measureEntrySize(child)
+          if (try? fm.removeItem(at: child)) != nil {
+            freed += sz
+            deleted += 1
+          }
+        }
+        if removeSelfIfEmpty {
+          let remaining = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+          if remaining.isEmpty {
+            try? fm.removeItem(at: dir)
+          }
+        }
+      }
+
+      let dirs = self.ensureVisibleDownloadDirectory()
+
+      // 1. Legacy Documents/OsmiumSharedIncoming (major leak in <= next-2.26!)
+      removeChildren(
+        of: dirs.docs.appendingPathComponent("OsmiumSharedIncoming", isDirectory: true),
+        removeSelfIfEmpty: true
+      )
+
+      // 2. Documents/Inbox (system "Open in Osmium Next" copies)
+      removeChildren(
+        of: dirs.docs.appendingPathComponent("Inbox", isDirectory: true),
+        removeSelfIfEmpty: false
+      )
+
+      // 3. tmp/OsmiumShareStaging + tmp/OsmiumShare_* + file_picker temp copies
+      let tempRoot = fm.temporaryDirectory
+      removeChildren(
+        of: tempRoot.appendingPathComponent("OsmiumShareStaging", isDirectory: true),
+        removeSelfIfEmpty: false
+      )
+      if let tempEntries = try? fm.contentsOfDirectory(at: tempRoot, includingPropertiesForKeys: [.contentModificationDateKey]) {
+        for entry in tempEntries {
+          let name = entry.lastPathComponent
+          if name == "OsmiumShareStaging" { continue }
+          let isManagedTemp =
+            name.hasPrefix("OsmiumShare_") ||
+            name.hasPrefix("OsmiumDownloads") ||
+            name.lowercased().contains("file_picker") ||
+            mode == "cache" ||
+            mode == "all"
+          if isManagedTemp && shouldDelete(entry) {
+            let sz = self.measureEntrySize(entry)
+            if (try? fm.removeItem(at: entry)) != nil {
+              freed += sz
+              deleted += 1
+            }
+          }
+        }
+      }
+
+      // 4. App Group SharedIncoming (.staging always; ready/legacy if old or explicit clean)
+      if let groupBase = Self.resolveAppGroupContainerUrl() {
+        let incomingRoot = groupBase.appendingPathComponent("SharedIncoming", isDirectory: true)
+        removeChildren(of: incomingRoot.appendingPathComponent(".staging", isDirectory: true))
+        if mode == "all" || cutoff != nil {
+          removeChildren(of: incomingRoot.appendingPathComponent("ready", isDirectory: true))
+        }
+        if let rootEntries = try? fm.contentsOfDirectory(at: incomingRoot, includingPropertiesForKeys: [.contentModificationDateKey]) {
+          for entry in rootEntries {
+            let name = entry.lastPathComponent
+            if name == ".staging" || name == "ready" { continue }
+            if shouldDelete(entry) {
+              let sz = self.measureEntrySize(entry)
+              if (try? fm.removeItem(at: entry)) != nil {
+                freed += sz
+                deleted += 1
+              }
+            }
+          }
+        }
+      }
+
+      // 5. Orphaned pre-allocated .osmium.part download fragments inside Documents/OsmiumReceived
+      if let enumerator = fm.enumerator(
+        at: dirs.received,
+        includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+        options: []
+      ) {
+        var partUrls: [URL] = []
+        for case let fileUrl as URL in enumerator {
+          if fileUrl.lastPathComponent.hasSuffix(".osmium.part") && shouldDelete(fileUrl) {
+            partUrls.append(fileUrl)
+          }
+        }
+        for p in partUrls {
+          let sz = self.measureEntrySize(p)
+          if (try? fm.removeItem(at: p)) != nil {
+            freed += sz
+            deleted += 1
+          }
+        }
+      }
+
+      // 6. Full "清空并删除" mode: also remove all user received files inside Documents/OsmiumReceived
+      if mode == "all" {
+        removeChildren(of: dirs.received, removeSelfIfEmpty: false)
+      }
+
+      DispatchQueue.main.async {
+        result([
+          "freedBytes": freed,
+          "deletedCount": deleted,
+        ])
+      }
+    }
   }
 
   private func uniqueDestUrl(named rawName: String, in dir: URL) -> URL {
@@ -683,6 +870,12 @@ private final class OsmiumIosPlatformBridge: NSObject {
     case "syncShareExtensionDevices":
       let devices = args?["devices"] as? [[String: Any]] ?? []
       result(syncShareExtensionDevices(devices))
+    case "getStorageLocations":
+      result(getStorageLocations())
+    case "cleanupNativeStorage":
+      let mode = (args?["mode"] as? String ?? "cache").trimmingCharacters(in: .whitespacesAndNewlines)
+      let minAgeSeconds = (args?["minAgeSeconds"] as? Int) ?? 0
+      cleanupNativeStorageAsync(mode: mode, minAgeSeconds: minAgeSeconds, result: result)
     case "pickPhotosMedia":
       pickPhotosMediaOnMain(result: result)
     case "markSelfClipboardWrite":

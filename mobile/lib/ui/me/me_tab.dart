@@ -15,11 +15,13 @@ import '../../core/models/osmium_settings.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
 import '../../core/utils/platform_info.dart';
+import '../../services/storage/storage_manager_service.dart';
 import '../../state/app_controller.dart';
 import '../auth/captcha_webview_page.dart';
 import '../auth/login_page.dart';
 import '../auth/qr_scanner_page.dart';
 import '../shared/home_widgets.dart';
+import '../storage/storage_manager_page.dart';
 import '../widgets/osmium_dock_scope.dart';
 import '../widgets/osmium_motion_widgets.dart';
 import '../widgets/social_brand_icons.dart';
@@ -140,18 +142,39 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   bool _accessibilityEnabled = false;
   bool _screenCaptureReady = false;
   String? _notifyTestFeedback;
+  StorageAuditSnapshot? _storageSnapshot;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_refreshNativePermissionStates());
+    unawaited(_refreshStorageSummary());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshNativePermissionStates());
+      unawaited(_refreshStorageSummary());
+    }
+  }
+
+  Future<void> _refreshStorageSummary() async {
+    try {
+      final snap = await ref.read(storageManagerProvider).scan();
+      if (!mounted) return;
+      setState(() => _storageSnapshot = snap);
+    } catch (_) {}
+  }
+
+  Future<void> _openStorageManager() async {
+    OsmiumHaptics.selection();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const StorageManagerPage()),
+    );
+    if (mounted) {
+      unawaited(_refreshStorageSummary());
     }
   }
 
@@ -599,6 +622,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
       if (mounted) setState(() => _accountError = '头像上传失败');
     } finally {
       if (mounted) setState(() => _avatarBusy = false);
+      unawaited(FilePicker.platform.clearTemporaryFiles().catchError((_) => null));
     }
   }
 
@@ -627,6 +651,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
       }
     } finally {
       if (mounted) setState(() => _avatarBusy = false);
+      unawaited(FilePicker.platform.clearTemporaryFiles().catchError((_) => null));
     }
   }
 
@@ -2114,6 +2139,27 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                   const vals = [0, 500, 2048, 10240];
                   _update(s.copyWith(fileTransferMaxSizeMb: vals[i]));
                 },
+              ),
+              const OsmiumCardDivider(),
+              MiuixArrowPreference(
+                key: const ValueKey<String>('settingsStorageManagerPref'),
+                title: '存储空间管理与清理',
+                summary: _storageSnapshot == null
+                    ? '查看删除列表、一键清理暂存/残片或清空并删除'
+                    : '已接收 ${StorageManagerService.formatBytes(_storageSnapshot!.receivedBytes)} · 暂存/缓存 ${StorageManagerService.formatBytes(_storageSnapshot!.cacheAndTempBytes)}',
+                startAction: const OsmiumPrefIcon(Icons.cleaning_services_rounded),
+                endActions: [
+                  MiuixText(
+                    _storageSnapshot == null
+                        ? '管理'
+                        : StorageManagerService.formatBytes(
+                            _storageSnapshot!.totalBytes,
+                          ),
+                    style: theme.textStyles.body2,
+                    color: colors.primary,
+                  ),
+                ],
+                onClick: _openStorageManager,
               ),
             ],
           ),

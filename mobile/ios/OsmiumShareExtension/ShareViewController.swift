@@ -392,17 +392,32 @@ public final class ShareViewController: UIViewController, UITableViewDataSource,
   // MARK: - Two-Phase Atomic Attachment Import (Jetsam-Safe Bounded Concurrency)
 
   private func pruneStaleStagingDirs(in incomingRoot: URL) {
+    let cutoff = Date().addingTimeInterval(-600)
     let stagingRoot = incomingRoot.appendingPathComponent(".staging", isDirectory: true)
-    guard let entries = try? FileManager.default.contentsOfDirectory(
+    if let entries = try? FileManager.default.contentsOfDirectory(
       at: stagingRoot,
       includingPropertiesForKeys: [.contentModificationDateKey],
       options: [.skipsHiddenFiles]
-    ) else { return }
-    let cutoff = Date().addingTimeInterval(-600)
-    for entry in entries {
-      if let mod = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-         mod < cutoff {
-        try? FileManager.default.removeItem(at: entry)
+    ) {
+      for entry in entries {
+        if let mod = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+           mod < cutoff {
+          try? FileManager.default.removeItem(at: entry)
+        }
+      }
+    }
+    // Also prune stale extension tmp/OsmiumShare_* folders from earlier cancelled/killed runs.
+    let tmpRoot = FileManager.default.temporaryDirectory
+    if let tmpEntries = try? FileManager.default.contentsOfDirectory(
+      at: tmpRoot,
+      includingPropertiesForKeys: [.contentModificationDateKey],
+      options: [.skipsHiddenFiles]
+    ) {
+      for entry in tmpEntries where entry.lastPathComponent.hasPrefix("OsmiumShare_") {
+        if let mod = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+           mod < cutoff {
+          try? FileManager.default.removeItem(at: entry)
+        }
       }
     }
   }

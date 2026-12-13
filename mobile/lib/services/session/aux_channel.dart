@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/utils/platform_info.dart';
+import '../storage/storage_manager_service.dart';
 
 enum AuxTransferType {
   clipboardText(1),
@@ -1512,6 +1513,10 @@ class AuxTransferChannel {
 
   Future<void> _runOutgoingDirectGroup(_OutgoingDirectGroup group) async {
     final lanes = math.min(group.maxThreads, math.max(1, group.jobs.length));
+    final transientStagingPaths = group.jobs
+        .map((j) => j.sourcePath)
+        .where(StorageManagerService.isTransientUploadStagingPath)
+        .toSet();
 
     Future<void> workerLoop() async {
       while (!_disposed && !group.isCancelled && !group.hasError) {
@@ -1536,7 +1541,17 @@ class AuxTransferChannel {
       }
     }
 
-    await Future.wait(List.generate(lanes, (_) => workerLoop()));
+    try {
+      await Future.wait(List.generate(lanes, (_) => workerLoop()));
+    } finally {
+      if (transientStagingPaths.isNotEmpty) {
+        unawaited(
+          StorageManagerService.cleanupTransientUploadPaths(
+            transientStagingPaths,
+          ),
+        );
+      }
+    }
 
     if (_disposed) return;
     if (!group.isCancelled && !group.hasError) {

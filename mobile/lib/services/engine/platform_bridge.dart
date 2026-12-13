@@ -171,6 +171,38 @@ class PlatformBridge {
     }
   }
 
+  Future<Map<String, String>?> getNativeStorageLocations() async {
+    if (!PlatformInfo.isIOS) return null;
+    try {
+      final raw = await _methodChannel.invokeMapMethod<dynamic, dynamic>(
+        'getStorageLocations',
+      );
+      if (raw == null) return null;
+      return raw.map((k, v) => MapEntry(k.toString(), v?.toString() ?? ''));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<({int freedBytes, int deletedCount})> cleanupNativeStorage({
+    required String mode,
+    int minAgeSeconds = 0,
+  }) async {
+    if (!PlatformInfo.isIOS) return (freedBytes: 0, deletedCount: 0);
+    try {
+      final raw = await _methodChannel.invokeMapMethod<dynamic, dynamic>(
+        'cleanupNativeStorage',
+        {'mode': mode, 'minAgeSeconds': minAgeSeconds},
+      );
+      if (raw == null) return (freedBytes: 0, deletedCount: 0);
+      final freed = (raw['freedBytes'] as num?)?.toInt() ?? 0;
+      final count = (raw['deletedCount'] as num?)?.toInt() ?? 0;
+      return (freedBytes: freed, deletedCount: count);
+    } catch (_) {
+      return (freedBytes: 0, deletedCount: 0);
+    }
+  }
+
   Stream<String> get clipboardEvents {
     if (!PlatformInfo.supportsNativeVideoBridge) {
       return const Stream.empty();
