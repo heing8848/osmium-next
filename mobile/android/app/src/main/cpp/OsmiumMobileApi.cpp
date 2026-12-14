@@ -258,7 +258,7 @@ namespace
                             continue;
                         }
                         toSend.push_back(*it);
-                        const int offsetIdx = std::min(it->copiesSent, kMaxRetxCopies - 1);
+                        const int offsetIdx = std::min<int>(static_cast<int>(it->copiesSent), kMaxRetxCopies - 1);
                         it->copiesSent++;
                         if (it->copiesSent < kMaxRetxCopies)
                         {
