@@ -76,6 +76,17 @@ class _FoldableWorkspaceDockState extends State<FoldableWorkspaceDock> {
   Timer? _scrollRepeatTimer;
 
   @override
+  void didUpdateWidget(covariant FoldableWorkspaceDock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeTab != widget.activeTab) {
+      _releaseAllMouseButtons();
+      if (oldWidget.activeTab == FoldDockTab.keyboard) {
+        _releaseAllModifiers();
+      }
+    }
+  }
+
+  @override
   void dispose() {
     _scrollRepeatTimer?.cancel();
     _releaseAllModifiers();

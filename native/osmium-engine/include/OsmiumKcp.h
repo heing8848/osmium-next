@@ -318,12 +318,27 @@ namespace osmium::kcp
                 m_TsFlush = m_Current;
                 slap = 0;
             }
-            if (slap >= 0)
+            bool hasExpiredRetransmit = false;
+            if (slap < 0)
             {
-                m_TsFlush += m_Interval;
-                if (TimeDiff(m_Current, m_TsFlush) >= 0)
+                for (const auto& seg : m_SndBuf)
                 {
-                    m_TsFlush = m_Current + m_Interval;
+                    if (TimeDiff(seg.resendts, m_Current) <= 0)
+                    {
+                        hasExpiredRetransmit = true;
+                        break;
+                    }
+                }
+            }
+            if (slap >= 0 || hasExpiredRetransmit)
+            {
+                if (slap >= 0)
+                {
+                    m_TsFlush += m_Interval;
+                    if (TimeDiff(m_Current, m_TsFlush) >= 0)
+                    {
+                        m_TsFlush = m_Current + m_Interval;
+                    }
                 }
                 Flush(nowMs, outDatagrams, maxDataSegments);
             }

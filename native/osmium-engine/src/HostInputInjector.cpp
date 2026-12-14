@@ -73,10 +73,17 @@ namespace osmium
         {
             return false;
         }
-        // Always route default-desktop mouse clicks & wheel through permanent kernel USB/IP HID
+        // On non-primary / extended displays in desktop (absolute) mode, InputMouseMove(abs=1)
+        // cannot use single-screen Col02 HID and routes through the SYSTEM Agent pipe / SendInput.
+        // Mouse buttons MUST stay on the same backend so ButtonDown never overtakes an in-flight
+        // Named Pipe absolute move (which otherwise turns single clicks into cross-screen drags!).
+        if (!m_UseVirtualMouse.load(std::memory_order_relaxed) && !IsTargetDisplayPrimary())
+        {
+            return false;
+        }
+        // Always route primary-display & 3D relative mouse clicks/wheel through kernel USB/IP HID
         // Mouse (1-1 Col01) once active so anti-cheat / DirectInput / RawInput games receive real
-        // hardware mouse clicks with hDevice != NULL and zero LLMHF_INJECTED flag in both 3D look
-        // and menu/UI/direct-touch modes.
+        // hardware mouse clicks with hDevice != NULL and zero LLMHF_INJECTED flag.
         return true;
     }
 
@@ -472,16 +479,24 @@ namespace osmium
         {
             return HeldInputRoute::Local;
         }
+        // Release safety net: if a click focused an elevated window (UIPI blocking local SendInput UP)
+        // or the Agent pipe stalled on button-up, ALWAYS escalate release through Agent and/or Virtual HID
+        // so a single click can NEVER leave a mouse button permanently stuck down!
+        if (!pkt.isDown && forced == HeldInputRoute::Local && m_AllowAgentForwarding &&
+            TryForwardPacketToAgent(reinterpret_cast<const uint8_t*>(&pkt), sizeof(pkt)))
+        {
+            return HeldInputRoute::Agent;
+        }
         // UU-style fallback: if user-mode SendInput returned 0 (elevated / protected game window),
-        // transparently promote to hardware Virtual HID Mouse when active.
-        if (forced == HeldInputRoute::None && hidBit != 0 && m_VirtualDevices &&
+        // transparently promote to hardware Virtual HID Mouse when active (always allowed for releases).
+        if ((forced == HeldInputRoute::None || !pkt.isDown) && hidBit != 0 && m_VirtualDevices &&
             m_VirtualDevices->HasActiveHidConsumer())
         {
             HostPrivacyScreen::NotifyRemoteHidMouseActivity(true);
             m_VirtualDevices->PushMouseButton(hidBit, pkt.isDown != 0);
             return HeldInputRoute::VirtualHid;
         }
-        return HeldInputRoute::Local;
+        return HeldInputRoute::None;
     }
 
     HeldInputRoute HostInputInjector::RouteKey(const proto::InputKeyPayload& pkt, HeldInputRoute forced)
@@ -513,26 +528,45 @@ namespace osmium
         }
         if (pkt.isDown)
         {
+            HeldInputRoute prevHeld = HeldInputRoute::None;
+            {
+                std::lock_guard<std::mutex> lock(m_HeldMutex);
+                prevHeld = m_HeldButtons[idx];
+            }
             const HeldInputRoute route = RouteMouseButton(pkt, HeldInputRoute::None);
             if (!m_LoggedFirstButton)
             {
                 m_LoggedFirstButton = true;
                 OSM_LOG_INFO("Host mouse button active (btn=%u, route=%d)", pkt.button, static_cast<int>(route));
             }
+            if (prevHeld != HeldInputRoute::None && prevHeld != route)
+            {
+                proto::InputMouseButtonPayload rel{};
+                rel.button = pkt.button;
+                rel.isDown = 0;
+                RouteMouseButton(rel, prevHeld);
+            }
             std::lock_guard<std::mutex> lock(m_HeldMutex);
-            m_HeldButtons[idx] = route;
+            m_HeldButtons[idx] = (route != HeldInputRoute::None) ? route : HeldInputRoute::Local;
             return;
         }
         HeldInputRoute held = HeldInputRoute::None;
         {
             std::lock_guard<std::mutex> lock(m_HeldMutex);
             held = m_HeldButtons[idx];
-            m_HeldButtons[idx] = HeldInputRoute::None;
         }
         // Nothing we pressed: a duplicate/late release (already reconciled) or a button the local
         // host user is holding; injecting it would only produce a stray button-up.
         if (held == HeldInputRoute::None) return;
-        RouteMouseButton(pkt, held);
+        const HeldInputRoute releasedVia = RouteMouseButton(pkt, held);
+        if (releasedVia != HeldInputRoute::None)
+        {
+            std::lock_guard<std::mutex> lock(m_HeldMutex);
+            if (m_HeldButtons[idx] == held)
+            {
+                m_HeldButtons[idx] = HeldInputRoute::None;
+            }
+        }
     }
 
     void HostInputInjector::InjectKey(const proto::InputKeyPayload& pkt)

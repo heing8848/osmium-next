@@ -2793,6 +2793,7 @@ namespace
         constexpr uint64_t kInputSyncSilenceReleaseMs = 3000;
         uint64_t lastInputSyncMs = lastPeerRxMs;
         bool hasAppliedSync = false;
+        uint64_t appliedSyncMs = 0;
         proto::InputStateSyncPayload appliedSync{};
         bool hasLastAbsMouse = false;
         float lastAbsMouseX = 0.5f;
@@ -2814,7 +2815,9 @@ namespace
                 if (!b->isDown && b->button >= 1 && b->button <= 8)
                 {
                     const int idx = static_cast<int>(b->button) - 1;
-                    if (lastMouseUpMs[idx] == 0 || static_cast<int16_t>(h->reserved - lastMouseUpSeq[idx]) > 0)
+                    if (lastMouseUpMs[idx] == 0 ||
+                        (tsMs >= lastMouseUpMs[idx] && (tsMs - lastMouseUpMs[idx]) > 1500ULL) ||
+                        static_cast<int16_t>(h->reserved - lastMouseUpSeq[idx]) > 0)
                     {
                         lastMouseUpSeq[idx] = h->reserved;
                         lastMouseUpMs[idx] = tsMs;
@@ -2826,7 +2829,9 @@ namespace
                 const auto* k = reinterpret_cast<const proto::InputKeyPayload*>(pkt.data());
                 if (!k->isDown && k->vkCode < 256)
                 {
-                    if (lastKeyUpMs[k->vkCode] == 0 || static_cast<int16_t>(h->reserved - lastKeyUpSeq[k->vkCode]) > 0)
+                    if (lastKeyUpMs[k->vkCode] == 0 ||
+                        (tsMs >= lastKeyUpMs[k->vkCode] && (tsMs - lastKeyUpMs[k->vkCode]) > 1500ULL) ||
+                        static_cast<int16_t>(h->reserved - lastKeyUpSeq[k->vkCode]) > 0)
                     {
                         lastKeyUpSeq[k->vkCode] = h->reserved;
                         lastKeyUpMs[k->vkCode] = tsMs;
@@ -2893,6 +2898,7 @@ namespace
             }
 
             if (!hasAppliedSync) return false;
+            if (appliedSyncMs != 0 && tsMs >= appliedSyncMs && (tsMs - appliedSyncMs) > 2500ULL) return false;
             if (static_cast<int16_t>(h->reserved - appliedSync.lastActionSeq) > 0) return false;
             // A press the applied snapshot already reported as released arrived late (e.g. KCP
             // retransmit after the snapshot); replaying it as a plain press would re-stick it.
@@ -3280,10 +3286,11 @@ namespace
                     plain.size() >= sizeof(proto::InputStateSyncPayload))
                 {
                     const auto* sync = reinterpret_cast<const proto::InputStateSyncPayload*>(plain.data());
-                    lastInputSyncMs = nowMs;
                     if (ctx->actionDedup.IsNotNewerThan(sync->lastActionSeq))
                     {
+                        lastInputSyncMs = nowMs;
                         appliedSync = *sync;
+                        appliedSyncMs = nowMs;
                         hasAppliedSync = true;
                         ctx->injector.ReconcileHeldInput(sync->mouseButtons, sync->heldKeys);
                     }
@@ -4193,6 +4200,9 @@ namespace
         std::atomic<bool> cursorCaptured{false};
         std::atomic<float> lastAbsMouseX{0.5f};
         std::atomic<float> lastAbsMouseY{0.5f};
+        bool hasLastDownKcpAbs = false;
+        float lastDownKcpAbsX = 0.5f;
+        float lastDownKcpAbsY = 0.5f;
 
         std::atomic<uint32_t> receivedFrames{0};
         std::atomic<uint32_t> droppedFrames{0};
@@ -5112,12 +5122,13 @@ namespace
         return hasMore;
     }
 
-    // Caller holds inputStateMutex. Two quick snapshots follow every release so a lost or
-    // KCP-delayed up is repaired within ~40-150 ms.
+    // Caller holds inputStateMutex. Quick snapshots follow every release (+14ms, +55ms, +120ms)
+    // so a dropped or KCP-delayed mouse/key up is repaired before Windows turns a single click
+    // into a long-press or drag!
     void ScheduleInputSyncBurstLocked(EmbeddedClientContext* ctx)
     {
-        ctx->inputSyncBurst = 2;
-        ctx->nextInputSyncMs = std::min(ctx->nextInputSyncMs, NowMillis() + 40ULL);
+        ctx->inputSyncBurst = 3;
+        ctx->nextInputSyncMs = std::min(ctx->nextInputSyncMs, NowMillis() + 14ULL);
     }
 
     void MaybeSendInputStateSync(EmbeddedClientContext* ctx, uint64_t nowMs)
@@ -5130,7 +5141,10 @@ namespace
             bool anyHeld = ctx->heldMouseButtons != 0;
             for (uint8_t b : ctx->heldKeys) anyHeld = anyHeld || b != 0;
             uint64_t intervalMs = anyHeld ? 250ULL : 1000ULL;
-            if (ctx->inputSyncBurst > 0 && --ctx->inputSyncBurst > 0) intervalMs = 110ULL;
+            if (ctx->inputSyncBurst > 0 && --ctx->inputSyncBurst > 0)
+            {
+                intervalMs = (ctx->inputSyncBurst >= 2) ? 41ULL : 65ULL;
+            }
             ctx->nextInputSyncMs = nowMs + intervalMs;
 
             // Every key/button action allocates its sequence under inputStateMutex, so the held
@@ -7220,14 +7234,32 @@ OSMIUM_API void Osmium_ClientSendMouseButton(void* clientHandle, uint8_t button,
     if (!ctx->cursorCaptured.load(std::memory_order_acquire) &&
         ctx->hasLastAbsMouse.load(std::memory_order_acquire))
     {
-        // Ride the reliable KCP control channel (kAppFlagHasActionSeq) in strict FIFO order
-        // right ahead of BOTH button-down and drag-release button-up on ALL routes so clicks
-        // and drag drops never land at stale cursor coordinates under UDP loss or reordering.
-        proto::InputMouseMovePayload mv{};
-        mv.isAbsolute = 1;
-        mv.xOrDeltaX = ctx->lastAbsMouseX.load(std::memory_order_relaxed);
-        mv.yOrDeltaY = ctx->lastAbsMouseY.load(std::memory_order_relaxed);
-        SendMustExecuteAction(ctx, proto::AppPacketType::InputMouseMove, &mv, sizeof(mv));
+        const float curX = ctx->lastAbsMouseX.load(std::memory_order_relaxed);
+        const float curY = ctx->lastAbsMouseY.load(std::memory_order_relaxed);
+        // On stationary single clicks (button-up at identical coordinates to button-down), skip the
+        // redundant pre-up KCP move so button-up travels as 1 single KCP packet with zero HoL risk!
+        // On real drags (cursor moved since down), send the exact final move right ahead of button-up.
+        const bool needPreMove = isDown || !ctx->hasLastDownKcpAbs ||
+            std::fabs(curX - ctx->lastDownKcpAbsX) > 1e-5f ||
+            std::fabs(curY - ctx->lastDownKcpAbsY) > 1e-5f;
+        if (needPreMove)
+        {
+            proto::InputMouseMovePayload mv{};
+            mv.isAbsolute = 1;
+            mv.xOrDeltaX = curX;
+            mv.yOrDeltaY = curY;
+            SendMustExecuteAction(ctx, proto::AppPacketType::InputMouseMove, &mv, sizeof(mv));
+        }
+        if (isDown)
+        {
+            ctx->hasLastDownKcpAbs = true;
+            ctx->lastDownKcpAbsX = curX;
+            ctx->lastDownKcpAbsY = curY;
+        }
+        else if (ctx->heldMouseButtons == 0)
+        {
+            ctx->hasLastDownKcpAbs = false;
+        }
     }
     proto::InputMouseButtonPayload pkt{};
     pkt.button = button;

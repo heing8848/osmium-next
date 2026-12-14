@@ -146,9 +146,27 @@ namespace osmium
         m_WindowFocused = focused;
         m_IsFullscreen = isFullscreen;
         UpdateKeyboardHook();
-        if (!focused && m_MouseCaptured)
+        if (!focused)
         {
-            UpdateMouseGrab(false);
+            if (m_MouseCaptured)
+            {
+                UpdateMouseGrab(false);
+            }
+            if (m_Transport && m_HeldButtonsMask != 0)
+            {
+                const uint8_t held = m_HeldButtonsMask;
+                m_HeldButtonsMask = 0;
+                for (uint8_t btn = 1; btn <= 8; ++btn)
+                {
+                    if ((held & (1U << (btn - 1))) != 0)
+                    {
+                        proto::InputMouseButtonPayload pkt{};
+                        pkt.button = btn;
+                        pkt.isDown = 0;
+                        m_Transport->SendEncrypted(proto::AppPacketType::InputMouseButton, &pkt, sizeof(pkt));
+                    }
+                }
+            }
         }
         else if (focused && !m_Config.absoluteMouseMode)
         {
@@ -377,9 +395,12 @@ namespace osmium
             }
             if (btn != 0)
             {
+                const bool down = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+                if (down) m_HeldButtonsMask |= static_cast<uint8_t>(1U << (btn - 1));
+                else m_HeldButtonsMask &= static_cast<uint8_t>(~(1U << (btn - 1)));
                 proto::InputMouseButtonPayload pkt{};
                 pkt.button = btn;
-                pkt.isDown = (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) ? 1 : 0;
+                pkt.isDown = down ? 1 : 0;
                 m_Transport->SendEncrypted(proto::AppPacketType::InputMouseButton, &pkt, sizeof(pkt));
             }
             return;

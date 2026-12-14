@@ -92,9 +92,15 @@ class _FloatingSessionBubbleState extends State<FloatingSessionBubble> {
   @override
   void didUpdateWidget(covariant FloatingSessionBubble oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.visible && _expanded) {
-      _expanded = false;
-      _customizing = false;
+    if (!widget.visible) {
+      if (_expanded) {
+        _expanded = false;
+        _customizing = false;
+      }
+      if (_dragLocked) {
+        widget.controller.sendMouseButton(1, false);
+        _dragLocked = false;
+      }
     }
     if ((widget.panelOpen && !oldWidget.panelOpen) ||
         (widget.filePanelOpen && !oldWidget.filePanelOpen)) {

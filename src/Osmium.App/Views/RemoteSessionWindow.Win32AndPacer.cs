@@ -282,15 +282,37 @@ public sealed partial class RemoteSessionWindow : Window
         }
     }
 
+    private unsafe void ProcessRawButtonReleasesOnly(IntPtr hRawInput)
+    {
+        if (_clientHandle == IntPtr.Zero || _remoteSessionEnded) return;
+        if ((_xamlPressedButtonsMask | _rawPressedButtonsMask) == 0) return;
+
+        uint size = 0;
+        uint hdrSize = (uint)Marshal.SizeOf<RawInputHeader>();
+        if (GetRawInputData(hRawInput, RidInput, IntPtr.Zero, ref size, hdrSize) != 0 ||
+            size < Marshal.SizeOf<RawInputMousePacket>() || size > 512)
+        {
+            return;
+        }
+
+        byte* buf = stackalloc byte[(int)size];
+        if (GetRawInputData(hRawInput, RidInput, (IntPtr)buf, ref size, hdrSize) != size) return;
+
+        RawInputMousePacket* pkt = (RawInputMousePacket*)buf;
+        if (pkt->Header.Type != RimTypeMouse) return;
+
+        ForwardRawButtonReleases(pkt->Mouse.ButtonFlags);
+    }
+
     // Uncaptured mode takes presses from XAML, but releases also come through raw input: a drag
-    // that ends outside the window, or after XAML pointer capture was lost, never raises
-    // PointerReleased. Only forward a raw release for buttons that XAML has ALREADY sent down
-    // (avoiding a race on fast clicks where WM_INPUT UP arrives ahead of XAML PointerPressed).
+    // that ends outside the window, after XAML pointer capture was lost, or right after exiting
+    // 3D cursor capture mid-click never raises PointerReleased cleanly. Forward raw releases for
+    // ANY button tracked in either _xamlPressedButtonsMask or _rawPressedButtonsMask.
     private void ForwardRawButtonReleases(ushort bf)
     {
         const ushort upFlags = 0x0002 | 0x0008 | 0x0020 | 0x0080 | 0x0200;
         if ((bf & upFlags) == 0) return;
-        int heldMask = _xamlPressedButtonsMask;
+        int heldMask = _xamlPressedButtonsMask | _rawPressedButtonsMask;
         if (heldMask == 0) return;
         IntPtr handle = Volatile.Read(ref _clientHandle);
         if (handle == IntPtr.Zero || _isClosed || _remoteSessionEnded) return;
@@ -303,23 +325,44 @@ public sealed partial class RemoteSessionWindow : Window
             ((bf & 0x0200) != 0 && (heldMask & (1 << 4)) != 0);
         if (!anyToRelease) return;
 
-        lock (_mousePacerLock)
+        if (!_isCursorCaptured)
         {
-            if (TrySampleCurrentCursorNorm(out float nx, out float ny))
+            lock (_mousePacerLock)
             {
-                _lastSentNormX = nx;
-                _lastSentNormY = ny;
-                _hasPendingAbsMove = false;
-                _lastMouseSendTicks = Stopwatch.GetTimestamp();
-                NativeMethods.Osmium_ClientSendMouseMove(handle, 1, nx, ny);
+                if (IsDesktopSensitivityScaledNow && _virtualDesktopSeeded)
+                {
+                    float nx = _virtualDesktopNormX;
+                    float ny = _virtualDesktopNormY;
+                    if (MathF.Abs(nx - _lastSentNormX) > 0.002f || MathF.Abs(ny - _lastSentNormY) > 0.002f)
+                    {
+                        _lastSentNormX = nx;
+                        _lastSentNormY = ny;
+                        _hasPendingAbsMove = false;
+                        _lastMouseSendTicks = Stopwatch.GetTimestamp();
+                        NativeMethods.Osmium_ClientSendMouseMove(handle, 1, nx, ny);
+                    }
+                }
+                else if (TrySampleCurrentCursorNorm(out float nx, out float ny))
+                {
+                    // Only emit a pre-up absolute move on real drag displacement (>0.2% of viewport),
+                    // preventing DIP-vs-physical-px rounding from turning a stationary click into a micro-drag.
+                    if (MathF.Abs(nx - _lastSentNormX) > 0.002f || MathF.Abs(ny - _lastSentNormY) > 0.002f)
+                    {
+                        _lastSentNormX = nx;
+                        _lastSentNormY = ny;
+                        _hasPendingAbsMove = false;
+                        _lastMouseSendTicks = Stopwatch.GetTimestamp();
+                        NativeMethods.Osmium_ClientSendMouseMove(handle, 1, nx, ny);
+                    }
+                }
             }
         }
 
-        if ((bf & 0x0002) != 0 && (heldMask & (1 << 0)) != 0) { _xamlPressedButtonsMask &= ~(1 << 0); _rawPressedButtonsMask &= ~(1 << 0); NativeMethods.Osmium_ClientSendMouseButton(handle, 1, 0); }
-        if ((bf & 0x0008) != 0 && (heldMask & (1 << 2)) != 0) { _xamlPressedButtonsMask &= ~(1 << 2); _rawPressedButtonsMask &= ~(1 << 2); NativeMethods.Osmium_ClientSendMouseButton(handle, 3, 0); }
-        if ((bf & 0x0020) != 0 && (heldMask & (1 << 1)) != 0) { _xamlPressedButtonsMask &= ~(1 << 1); _rawPressedButtonsMask &= ~(1 << 1); NativeMethods.Osmium_ClientSendMouseButton(handle, 2, 0); }
-        if ((bf & 0x0080) != 0 && (heldMask & (1 << 3)) != 0) { _xamlPressedButtonsMask &= ~(1 << 3); _rawPressedButtonsMask &= ~(1 << 3); NativeMethods.Osmium_ClientSendMouseButton(handle, 4, 0); }
-        if ((bf & 0x0200) != 0 && (heldMask & (1 << 4)) != 0) { _xamlPressedButtonsMask &= ~(1 << 4); _rawPressedButtonsMask &= ~(1 << 4); NativeMethods.Osmium_ClientSendMouseButton(handle, 5, 0); }
+        if ((bf & 0x0002) != 0 && (heldMask & (1 << 0)) != 0) SendClientMouseButtonUnified(1, isDown: false, fromRawInput: true);
+        if ((bf & 0x0008) != 0 && (heldMask & (1 << 2)) != 0) SendClientMouseButtonUnified(3, isDown: false, fromRawInput: true);
+        if ((bf & 0x0020) != 0 && (heldMask & (1 << 1)) != 0) SendClientMouseButtonUnified(2, isDown: false, fromRawInput: true);
+        if ((bf & 0x0080) != 0 && (heldMask & (1 << 3)) != 0) SendClientMouseButtonUnified(4, isDown: false, fromRawInput: true);
+        if ((bf & 0x0200) != 0 && (heldMask & (1 << 4)) != 0) SendClientMouseButtonUnified(5, isDown: false, fromRawInput: true);
     }
 
     private void ReleaseAllSwallowedRemoteKeys(bool keepSwallowUp = false)

@@ -67,6 +67,9 @@ class InputCaptureBridge : EventChannel.StreamHandler {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP -> {
                 emitButtonDiff(event.buttonState)
             }
+            MotionEvent.ACTION_CANCEL -> {
+                releaseAllButtons()
+            }
             MotionEvent.ACTION_SCROLL -> {
                 val v = (event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120f).roundToInt()
                 val h = (event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120f).roundToInt()
@@ -82,6 +85,12 @@ class InputCaptureBridge : EventChannel.StreamHandler {
             }
         }
         return true
+    }
+
+    fun releaseAllButtons() {
+        if (lastMouseButtons != 0) {
+            emitButtonDiff(0)
+        }
     }
 
     private fun emitButtonDiff(newState: Int) {

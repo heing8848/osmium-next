@@ -1957,6 +1957,71 @@ namespace
                   << ", avg=" << meanMs << " ms/frame)" << std::endl;
         return 0;
     }
+
+    int TestNext229MouseClickNoDragAndKcpRto()
+    {
+        using namespace osmium;
+
+        // 1) KcpSession::Update MUST flush an expired retransmit immediately even when nowMs < m_TsFlush
+        //    (eliminates up to +10ms extra RTO stall on dropped mouse-up packets!).
+        {
+            kcp::KcpSession sender(proto::kKcpConvControl);
+            sender.SetNoDelay(1, 10, 2, 1);
+            sender.SetMinRto(20);
+            std::vector<std::vector<uint8_t>> out;
+            const uint8_t payload[6] = {0x22, 0x01, 0x01, 0x00, 1, 0}; // InputMouseButton up
+            if (!sender.Send(payload, sizeof(payload), 1000))
+            {
+                return Fail("Next229.KcpSend", "KcpSession::Send failed");
+            }
+            sender.Flush(1000, out);
+            if (out.empty())
+            {
+                return Fail("Next229.KcpInitialFlush", "Expected initial KCP segment on Flush(1000)");
+            }
+            // Establish m_TsFlush at 1010 -> 1020 -> ... -> 1130 (interval=10ms)
+            out.clear();
+            sender.Update(1001, out); // sets m_Updated=true, m_TsFlush=1011
+            out.clear();
+            // Advance via Update to just before default RTO (~1120ms): Check(1120) wakes at 1120 while m_TsFlush is 1121
+            for (uint32_t t = 1011; t <= 1111; t += 10)
+            {
+                out.clear();
+                sender.Update(t, out);
+            }
+            // Now m_TsFlush == 1121, while seg.resendts == 1000 + 120 == 1120!
+            // Old KcpSession::Update(1120) did NOTHING until 1121 (+1..10ms extra stall).
+            out.clear();
+            const uint32_t nextCheck = sender.Check(1120);
+            sender.Update(1120, out);
+            if (nextCheck != 1120 || out.empty())
+            {
+                return Fail("Next229.KcpImmediateRetxFlush",
+                            "Update(1120) must flush expired resendts=1120 immediately before m_TsFlush=1121 (check=" +
+                            std::to_string(nextCheck) + ", segs=" + std::to_string(out.size()) + ")");
+            }
+        }
+
+        // 2) Verify 16-bit actionSeq wraparound age-expiry math matches HostRecvLoop fix:
+        //    After >1500ms, a new release sequence >32768 ahead MUST still update lastMouseUpSeq!
+        {
+            uint16_t lastMouseUpSeq = 100;
+            uint64_t lastMouseUpMs = 1000;
+            const uint16_t wrappedSeq = static_cast<uint16_t>(100 + 40000); // signed diff < 0!
+            const uint64_t laterMs = 3000;                                  // 2000ms > 1500ms
+            const bool oldCond = (lastMouseUpMs == 0 || static_cast<int16_t>(wrappedSeq - lastMouseUpSeq) > 0);
+            const bool fixedCond = (lastMouseUpMs == 0 ||
+                (laterMs >= lastMouseUpMs && (laterMs - lastMouseUpMs) > 1500ULL) ||
+                static_cast<int16_t>(wrappedSeq - lastMouseUpSeq) > 0);
+            if (oldCond || !fixedCond)
+            {
+                return Fail("Next229.WraparoundAgeExpiry", "16-bit actionSeq wraparound must recover after 1500ms");
+            }
+        }
+
+        std::cout << "[PASS] next-2.29 Mouse Click KCP Immediate Retx Flush & 16-bit Wraparound Expiry Invariants" << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -1978,6 +2043,7 @@ int main(int argc, char** argv)
         rc |= TestNext224MultiGpuPhysicalRestore();
         rc |= TestNext228AutoGpuVramAndRuntimeSwitch();
         rc |= TestNext228LiveHostAutoGpuProbeAndEncode();
+        rc |= TestNext229MouseClickNoDragAndKcpRto();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {

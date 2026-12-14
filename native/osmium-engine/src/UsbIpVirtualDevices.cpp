@@ -725,7 +725,20 @@ namespace osmium
                 }
                 while (m_Reports.size() >= 256)
                 {
-                    m_Reports.pop_front();
+                    // Prefer evicting pure motion reports over button-transition reports so a mouse-up is never lost.
+                    auto evictIt = m_Reports.end();
+                    for (auto candidate = m_Reports.begin(); candidate != m_Reports.end(); ++candidate)
+                    {
+                        if (candidate->reportId == 2 ||
+                            (candidate->reportId == 1 && candidate->wheel == 0 && candidate->hwheel == 0 &&
+                             (candidate->dx != 0 || candidate->dy != 0)))
+                        {
+                            evictIt = candidate;
+                            break;
+                        }
+                    }
+                    if (evictIt != m_Reports.end()) m_Reports.erase(evictIt);
+                    else m_Reports.pop_front();
                 }
             }
             const bool wasEmpty = m_Reports.empty();
@@ -744,15 +757,18 @@ namespace osmium
             std::lock_guard<std::mutex> lock(m_QueueMutex);
             m_Reports.clear();
             if (m_OldestReportMs) m_OldestReportMs->store(0, std::memory_order_relaxed);
+            if (m_ButtonsState) m_ButtonsState->store(0, std::memory_order_relaxed);
         }
 
         void SetHealthTrackers(std::atomic<bool>* readyFlag,
                                std::atomic<uint32_t>* pendingUrbs,
-                               std::atomic<uint64_t>* oldestReportMs)
+                               std::atomic<uint64_t>* oldestReportMs,
+                               std::atomic<uint8_t>* buttonsState = nullptr)
         {
             m_ReadyFlag = readyFlag;
             m_PendingUrbs = pendingUrbs;
             m_OldestReportMs = oldestReportMs;
+            m_ButtonsState = buttonsState;
         }
 
         void ServeConnection(SOCKET sock, std::atomic<bool>& serverStop) override
@@ -977,6 +993,9 @@ namespace osmium
                     {
                         if (m_ReadyFlag) m_ReadyFlag->store(true);
                         {
+                            // Lock m_QueueMutex -> pendingMutex (exact same order as intWorker)
+                            // to prevent CV lost-wakeup 20ms stalls between Col02 AbsMove and Col01 ButtonDown!
+                            std::lock_guard<std::mutex> ql(m_QueueMutex);
                             std::lock_guard<std::mutex> pl(pendingMutex);
                             pendingIntIn.push_back(hdr);
                             if (m_PendingUrbs)
@@ -1039,6 +1058,7 @@ namespace osmium
         std::atomic<bool>* m_ReadyFlag = nullptr;
         std::atomic<uint32_t>* m_PendingUrbs = nullptr;
         std::atomic<uint64_t>* m_OldestReportMs = nullptr;
+        std::atomic<uint8_t>* m_ButtonsState = nullptr;
         std::mutex m_QueueMutex;
         std::condition_variable m_QueueCv;
         std::deque<VirtualMouseReport> m_Reports;
@@ -1144,15 +1164,18 @@ namespace osmium
             std::lock_guard<std::mutex> lock(m_QueueMutex);
             m_Reports.clear();
             if (m_OldestReportMs) m_OldestReportMs->store(0, std::memory_order_relaxed);
+            if (m_ButtonsState) m_ButtonsState->store(0, std::memory_order_relaxed);
         }
 
         void SetHealthTrackers(std::atomic<bool>* readyFlag,
                                std::atomic<uint32_t>* pendingUrbs,
-                               std::atomic<uint64_t>* oldestReportMs)
+                               std::atomic<uint64_t>* oldestReportMs,
+                               std::atomic<uint8_t>* buttonsState = nullptr)
         {
             m_ReadyFlag = readyFlag;
             m_PendingUrbs = pendingUrbs;
             m_OldestReportMs = oldestReportMs;
+            m_ButtonsState = buttonsState;
         }
 
         void ServeConnection(SOCKET sock, std::atomic<bool>& serverStop) override
@@ -1353,6 +1376,9 @@ namespace osmium
                     {
                         if (m_ReadyFlag) m_ReadyFlag->store(true);
                         {
+                            // Lock m_QueueMutex -> pendingMutex (exact same order as intWorker)
+                            // to prevent CV lost-wakeup 20ms stalls between Col02 AbsMove and Col01 ButtonDown!
+                            std::lock_guard<std::mutex> ql(m_QueueMutex);
                             std::lock_guard<std::mutex> pl(pendingMutex);
                             pendingIntIn.push_back(hdr);
                             if (m_PendingUrbs)
@@ -1415,6 +1441,7 @@ namespace osmium
         std::atomic<bool>* m_ReadyFlag = nullptr;
         std::atomic<uint32_t>* m_PendingUrbs = nullptr;
         std::atomic<uint64_t>* m_OldestReportMs = nullptr;
+        std::atomic<uint8_t>* m_ButtonsState = nullptr;
         std::mutex m_QueueMutex;
         std::condition_variable m_QueueCv;
         std::deque<VirtualKeyboardReport> m_Reports;
@@ -2757,7 +2784,8 @@ namespace osmium
             std::lock_guard<std::mutex> dl(m_DeviceMutex);
             if (m_MouseDev)
             {
-                m_MouseDev->SetHealthTrackers(&m_MouseHidReady, &m_MousePendingUrbs, &m_MouseOldestReportMs);
+                m_MouseDev->SetHealthTrackers(&m_MouseHidReady, &m_MousePendingUrbs, &m_MouseOldestReportMs,
+                                              &m_MouseButtons);
             }
         }
         m_MouseButtons.store(0);

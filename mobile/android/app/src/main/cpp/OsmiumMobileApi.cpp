@@ -258,10 +258,11 @@ namespace
                             continue;
                         }
                         toSend.push_back(*it);
+                        const int offsetIdx = std::min(it->copiesSent, kMaxRetxCopies - 1);
                         it->copiesSent++;
                         if (it->copiesSent < kMaxRetxCopies)
                         {
-                            it->nextSendMs = it->firstSendMs + retxOffsetsMs[it->copiesSent];
+                            it->nextSendMs = it->firstSendMs + retxOffsetsMs[offsetIdx];
                         }
                     }
                     ++it;
@@ -274,11 +275,12 @@ namespace
             return waitMs;
         }
 
-        // Caller holds inputStateMutex.
+        // Caller holds inputStateMutex. Quick snapshots (+14ms, +55ms, +120ms) follow every
+        // release so a dropped/delayed mouse-up is repaired before Windows registers a long-press or drag.
         void ScheduleInputSyncBurstLocked()
         {
-            inputSyncBurst = 2;
-            nextInputSyncMs = std::min<uint64_t>(nextInputSyncMs, MobileTransport::NowMillis() + 40ULL);
+            inputSyncBurst = 3;
+            nextInputSyncMs = std::min<uint64_t>(nextInputSyncMs, MobileTransport::NowMillis() + 14ULL);
         }
 
         void MaybeSendInputStateSync(uint64_t nowMs)
@@ -292,7 +294,10 @@ namespace
                 bool anyHeld = heldMouseButtons != 0;
                 for (uint8_t b : heldKeys) anyHeld = anyHeld || b != 0;
                 uint64_t intervalMs = anyHeld ? 250ULL : 1000ULL;
-                if (inputSyncBurst > 0 && --inputSyncBurst > 0) intervalMs = 110ULL;
+                if (inputSyncBurst > 0 && --inputSyncBurst > 0)
+                {
+                    intervalMs = (inputSyncBurst >= 2) ? 41ULL : 65ULL;
+                }
                 nextInputSyncMs = nowMs + intervalMs;
                 sync.lastActionSeq = static_cast<uint16_t>(
                     (actionSeqCounter.load(std::memory_order_relaxed) - 1U) & 0xFFFFU);
@@ -1602,6 +1607,7 @@ extern "C"
             const uint8_t bit = static_cast<uint8_t>(1U << (button - 1));
             if (isDown)
             {
+                if ((ctx->heldMouseButtons & bit) != 0) return;
                 ctx->heldMouseButtons |= bit;
             }
             else

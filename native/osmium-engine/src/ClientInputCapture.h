@@ -45,6 +45,7 @@ namespace osmium
 
         bool m_MouseCaptured = false;
         bool m_WindowFocused = true;
+        uint8_t m_HeldButtonsMask = 0;
         int m_VideoWidth = 1920;
         int m_VideoHeight = 1080;
 

@@ -2993,6 +2993,17 @@ namespace osmium
                             }
                             sent = true;
                         }
+                        else if (conv == proto::kKcpConvControl)
+                        {
+                            // Drain pending control segments first and retry once before ever falling
+                            // back to raw UDP so mouse/key release events stay strictly ordered in KCP.
+                            sess->Flush(nowMs, outSegs, 0U);
+                            if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
+                            {
+                                sess->Flush(nowMs, outSegs, 0U);
+                                sent = true;
+                            }
+                        }
                         else if (conv == proto::kKcpConvAux)
                         {
                             // NEVER fall back to unreliable raw UDP when KCP aux queue is full:

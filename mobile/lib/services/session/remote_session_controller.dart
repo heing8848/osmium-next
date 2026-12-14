@@ -2837,8 +2837,23 @@ class RemoteSessionController extends ChangeNotifier {
   // Input & Control Actions (called from UI)
   // ---------------------------------------------------------------------------
 
+  void _flushPendingClickUps() {
+    if (_pendingClickUpTimers.isEmpty) return;
+    final session = _sessionHandle;
+    final pendingButtons = _pendingClickUpTimers.keys.toList(growable: false);
+    for (final btn in pendingButtons) {
+      _pendingClickUpTimers.remove(btn)?.cancel();
+      if (!_disposed && session != null) {
+        engine.sendMouseButton(session, button: btn, isDown: false);
+      }
+    }
+  }
+
   void sendAbsoluteMouse(double normX, double normY) {
     if (_viewOnly || _sessionHandle == null) return;
+    // Always complete any pending synthetic click-up BEFORE moving the cursor so
+    // tapping then moving (or rapid tap A -> tap B) can never turn into a drag!
+    _flushPendingClickUps();
     engine.sendMouseMove(
       _sessionHandle,
       absolute: true,
@@ -2857,6 +2872,7 @@ class RemoteSessionController extends ChangeNotifier {
       sendAbsoluteMouse(normX, normY);
       return;
     }
+    _flushPendingClickUps();
     engine.sendMouseMove(
       _sessionHandle,
       absolute: true,
@@ -2868,6 +2884,7 @@ class RemoteSessionController extends ChangeNotifier {
 
   void sendRelativeMouse(double dx, double dy) {
     if (_viewOnly || _sessionHandle == null) return;
+    _flushPendingClickUps();
     engine.sendMouseMove(_sessionHandle, absolute: false, x: dx, y: dy);
   }
 
@@ -2902,7 +2919,7 @@ class RemoteSessionController extends ChangeNotifier {
 
   void sendMouseClick(
     int button, {
-    Duration holdDuration = const Duration(milliseconds: 56),
+    Duration holdDuration = const Duration(milliseconds: 24),
   }) {
     final session = _sessionHandle;
     if (_viewOnly || session == null) return;

@@ -1986,6 +1986,17 @@ namespace osmium::mobile
                             sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? EffectiveAuxFlushCap() : 0U);
                             sent = true;
                         }
+                        else if (conv == proto::kKcpConvControl)
+                        {
+                            // Drain pending control segments and retry once so mouse/key releases
+                            // stay strictly ordered inside KCP instead of falling back to raw UDP.
+                            sess->Flush(nowMs, outSegs, 0U);
+                            if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
+                            {
+                                sess->Flush(nowMs, outSegs, 0U);
+                                sent = true;
+                            }
+                        }
                         else if (conv == proto::kKcpConvAux)
                         {
                             // NEVER fall back to unreliable raw UDP when KCP aux queue is full:

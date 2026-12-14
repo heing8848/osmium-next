@@ -164,9 +164,13 @@ public sealed partial class RemoteSessionWindow : Window
             _xamlPressedButtonsMask &= ~bit;
             if ((_rawPressedButtonsMask & bit) != 0)
             {
-                // RawInput still owns the down state; let RawInput UP release unless this was a
-                // mismatched Win32/touchpad release.
-                return;
+                if (_isCursorCaptured)
+                {
+                    // In captured mode RawInput owns down/up; let RawInput UP release.
+                    return;
+                }
+                // Captured -> uncaptured transition mid-click: clear raw mask too and release!
+                _rawPressedButtonsMask &= ~bit;
             }
             NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 0);
         }
@@ -251,7 +255,7 @@ public sealed partial class RemoteSessionWindow : Window
         if (_clientHandle == IntPtr.Zero || _remoteSessionEnded) return;
 
         var pt = e.GetCurrentPoint(VideoInputSurface);
-        if (!_isCursorCaptured)
+        if (!_isCursorCaptured && (_xamlPressedButtonsMask | _rawPressedButtonsMask) != 0)
         {
             float nx, ny;
             if (IsDesktopSensitivityScaledNow && _virtualDesktopSeeded)
@@ -266,23 +270,43 @@ public sealed partial class RemoteSessionWindow : Window
             {
                 (nx, ny) = ComputeNormalizedVideoCoords(pt.Position);
             }
-            SendAbsoluteMouseImmediate(nx, ny, force: true);
+            if (MathF.Abs(nx - _lastSentNormX) > 0.002f || MathF.Abs(ny - _lastSentNormY) > 0.002f)
+            {
+                SendAbsoluteMouseImmediate(nx, ny, force: true);
+            }
         }
 
         byte btn = ReleasedButtonOf(pt.Properties.PointerUpdateKind);
         if (btn != 0)
         {
             SendClientMouseButtonUnified(btn, isDown: false, fromRawInput: false);
-            try
-            {
-                VideoInputSurface.ReleasePointerCapture(e.Pointer);
-            }
-            catch
-            {
-            }
+        }
+        else
+        {
+            // PointerUpdateKind.Other on touch/pen/touchpad release: reconcile against live Properties
+            // so no button stays stuck held down.
+            ReconcileReleasedXamlButtons(pt.Properties);
+        }
+        try
+        {
+            VideoInputSurface.ReleasePointerCapture(e.Pointer);
+        }
+        catch
+        {
         }
 
         e.Handled = true;
+    }
+
+    private void ReconcileReleasedXamlButtons(Microsoft.UI.Input.PointerPointProperties props)
+    {
+        int held = _xamlPressedButtonsMask;
+        if (held == 0) return;
+        if ((held & (1 << 0)) != 0 && !props.IsLeftButtonPressed) SendClientMouseButtonUnified(1, isDown: false, fromRawInput: false);
+        if ((held & (1 << 1)) != 0 && !props.IsMiddleButtonPressed) SendClientMouseButtonUnified(2, isDown: false, fromRawInput: false);
+        if ((held & (1 << 2)) != 0 && !props.IsRightButtonPressed) SendClientMouseButtonUnified(3, isDown: false, fromRawInput: false);
+        if ((held & (1 << 3)) != 0 && !props.IsXButton1Pressed) SendClientMouseButtonUnified(4, isDown: false, fromRawInput: false);
+        if ((held & (1 << 4)) != 0 && !props.IsXButton2Pressed) SendClientMouseButtonUnified(5, isDown: false, fromRawInput: false);
     }
 
     private void VideoInputSurface_PointerCanceled(object sender, PointerRoutedEventArgs e)
@@ -304,7 +328,7 @@ public sealed partial class RemoteSessionWindow : Window
 
     private void ReleaseStuckXamlMouseButtons()
     {
-        int held = _xamlPressedButtonsMask;
+        int held = _isCursorCaptured ? _xamlPressedButtonsMask : (_xamlPressedButtonsMask | _rawPressedButtonsMask);
         if (held == 0) return;
         for (byte btn = 1; btn <= 5; btn++)
         {
@@ -343,7 +367,8 @@ public sealed partial class RemoteSessionWindow : Window
         // arrives as PointerMoved — handle in BOTH captured 3D mode and uncaptured desktop mode!
         if (_clientHandle != IntPtr.Zero && !_isClosed && !_remoteSessionEnded)
         {
-            var kind = e.GetCurrentPoint(VideoInputSurface).Properties.PointerUpdateKind;
+            var ptBtn = e.GetCurrentPoint(VideoInputSurface);
+            var kind = ptBtn.Properties.PointerUpdateKind;
             byte released = ReleasedButtonOf(kind);
             byte pressed = PressedButtonOf(kind);
             if (released != 0)
@@ -353,6 +378,11 @@ public sealed partial class RemoteSessionWindow : Window
             else if (pressed != 0 && _openFlyoutCount == 0)
             {
                 SendClientMouseButtonUnified(pressed, isDown: true, fromRawInput: false);
+            }
+            if (!_isCursorCaptured && _xamlPressedButtonsMask != 0)
+            {
+                // Catch coalesced multi-button releases or missed PointerReleased on non-RawInput devices.
+                ReconcileReleasedXamlButtons(ptBtn.Properties);
             }
         }
 
@@ -1089,11 +1119,17 @@ public sealed partial class RemoteSessionWindow : Window
                     win.DispatcherQueue.TryEnqueue(win.HandleClientDisplayChanged);
                 }
 
-                if (msg == WmInput && hwnd == win._hwnd &&
-                    win._isWindowFocused && !win._remoteSessionEnded && win._openFlyoutCount == 0 &&
-                    !win.IsWindowMinimizedOrHidden())
+                if (msg == WmInput && hwnd == win._hwnd && !win._remoteSessionEnded)
                 {
-                    win.ProcessRawMouseInput(lParam);
+                    if (win._isWindowFocused && win._openFlyoutCount == 0 && !win.IsWindowMinimizedOrHidden())
+                    {
+                        win.ProcessRawMouseInput(lParam);
+                    }
+                    else if ((win._xamlPressedButtonsMask | win._rawPressedButtonsMask) != 0)
+                    {
+                        // Never block button-UP events if a flyout opened or focus changed mid-click!
+                        win.ProcessRawButtonReleasesOnly(lParam);
+                    }
                 }
 
                 if (msg == WmMouseMove && win._isFullscreen && !win._isCursorCaptured &&

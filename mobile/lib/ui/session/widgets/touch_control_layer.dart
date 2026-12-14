@@ -554,6 +554,8 @@ class TouchControlLayerState extends State<TouchControlLayer>
       _dragging = false;
       _precisionDragging = false;
     }
+    _syncDesktopMouseButtons(0);
+    _desktopMouseDownNorm = null;
     _releaseAllDockButtons();
     _cancelSingleFingerPending();
     _resetSingle();
@@ -626,6 +628,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
     if (_dragging || _precisionDragging) {
       widget.controller.sendMouseButton(_leftButton, false);
     }
+    _syncDesktopMouseButtons(0);
     _releaseAllDockButtons(notifyUi: false);
     _longPressTimer?.cancel();
     _gameLookLongTimer?.cancel();
@@ -1156,6 +1159,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
 
   // Desktop mouse button bitmask for macOS / iPadOS pointer / OTG mouse input.
   int _desktopMouseButtonsMask = 0;
+  Offset? _desktopMouseDownNorm;
   bool _desktopPointerHovering = false;
   double _panZoomWheelAccumX = 0;
   double _panZoomWheelAccumY = 0;
@@ -1319,6 +1323,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
       final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
       _cursorNorm.value = norm;
       _lastInteractionNorm = norm;
+      _desktopMouseDownNorm = norm;
       if (!_isGameRelativeActive) {
         widget.controller.sendAbsoluteMouseReliable(norm.dx, norm.dy);
       }
@@ -1574,7 +1579,14 @@ class TouchControlLayerState extends State<TouchControlLayer>
       } else {
         widget.controller.sendAbsoluteMouse(norm.dx, norm.dy);
       }
-      _syncDesktopMouseButtons(e.buttons);
+      final isStylus = e.kind == PointerDeviceKind.stylus ||
+          e.kind == PointerDeviceKind.invertedStylus;
+      final nextMask = (isStylus && e.buttons == 0)
+          ? (_desktopMouseButtonsMask != 0
+              ? _desktopMouseButtonsMask
+              : kPrimaryMouseButton)
+          : e.buttons;
+      _syncDesktopMouseButtons(nextMask);
       return;
     }
     _pointerLastSeenMs[e.pointer] = DateTime.now().millisecondsSinceEpoch;
@@ -1851,10 +1863,20 @@ class TouchControlLayerState extends State<TouchControlLayer>
     if (_isDesktopPointerKind(e.kind)) {
       final norm = _viewportToNorm(e.localPosition, _computeVideoRect(viewport));
       _cursorNorm.value = norm;
-      if (!_isGameRelativeActive) {
+      final downNorm = _desktopMouseDownNorm;
+      _desktopMouseDownNorm = null;
+      // Only send a pre-up reliable move on real drag displacement (>0.2% of viewport)
+      // so stationary physical mouse clicks never trigger accidental micro-drags.
+      if (!_isGameRelativeActive &&
+          (downNorm == null || (norm - downNorm).distance > 0.002)) {
         widget.controller.sendAbsoluteMouseReliable(norm.dx, norm.dy);
       }
-      _syncDesktopMouseButtons(e.buttons);
+      final isStylus = e.kind == PointerDeviceKind.stylus ||
+          e.kind == PointerDeviceKind.invertedStylus;
+      final nextMask = (isStylus || e.buttons == _desktopMouseButtonsMask)
+          ? 0
+          : e.buttons;
+      _syncDesktopMouseButtons(nextMask);
       return;
     }
     _pointerLastSeenMs.remove(e.pointer);
@@ -2408,7 +2430,13 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _onDockButtonDown(int button) {
-    _dockBtnReleaseTimers.remove(button)?.cancel();
+    final pendingRelease = _dockBtnReleaseTimers.remove(button);
+    if (pendingRelease != null) {
+      pendingRelease.cancel();
+      // Always finish the prior quick-tap release before starting a new press so
+      // rapid double-taps on the mouse dock never merge into a single long-press!
+      widget.controller.sendMouseButton(button, false);
+    }
     _longPressTimer?.cancel();
     _precisionTapCommitTimer?.cancel();
     _precisionTapCommitTimer = null;
@@ -2435,10 +2463,10 @@ class TouchControlLayerState extends State<TouchControlLayer>
     final elapsed = DateTime.now().millisecondsSinceEpoch - downMs;
     _setLoupe(_heldDockButtons.isNotEmpty || _precisionDragging || _isFineMoving);
     if (mounted) setState(() {});
-    if (!cancelled && elapsed >= 0 && elapsed < 40) {
+    if (!cancelled && elapsed >= 0 && elapsed < 24) {
       _dockBtnReleaseTimers[button]?.cancel();
       _dockBtnReleaseTimers[button] = Timer(
-        Duration(milliseconds: 40 - elapsed),
+        Duration(milliseconds: 24 - elapsed),
         () {
           _dockBtnReleaseTimers.remove(button);
           widget.controller.sendAbsoluteMouseReliable(
@@ -2458,15 +2486,15 @@ class TouchControlLayerState extends State<TouchControlLayer>
   }
 
   void _releaseAllDockButtons({bool notifyUi = true}) {
+    final toRelease = <int>{..._heldDockButtons, ..._dockBtnReleaseTimers.keys};
     for (final timer in _dockBtnReleaseTimers.values) {
       timer.cancel();
     }
     _dockBtnReleaseTimers.clear();
-    if (_heldDockButtons.isEmpty) return;
-    final held = _heldDockButtons.toList(growable: false);
     _heldDockButtons.clear();
     _dockBtnDownMs.clear();
-    for (final btn in held) {
+    if (toRelease.isEmpty) return;
+    for (final btn in toRelease) {
       widget.controller.sendMouseButton(btn, false);
     }
     if (notifyUi && mounted) {

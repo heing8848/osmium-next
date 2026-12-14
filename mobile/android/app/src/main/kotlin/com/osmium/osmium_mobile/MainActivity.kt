@@ -133,6 +133,15 @@ class MainActivity : FlutterActivity() {
         if (hasFocus) {
             val sink = clipboardSink ?: return
             runOnUiThread { sink.success("focus") }
+        } else if (pointerCaptureActive) {
+            inputBridge.releaseAllButtons()
+        }
+    }
+
+    override fun onPointerCaptureChanged(hasCapture: Boolean) {
+        super.onPointerCaptureChanged(hasCapture)
+        if (!hasCapture) {
+            inputBridge.releaseAllButtons()
         }
     }
 
@@ -723,6 +732,7 @@ class MainActivity : FlutterActivity() {
             decor.requestPointerCapture()
             pointerCaptureActive = true
         } else {
+            inputBridge.releaseAllButtons()
             decor.releasePointerCapture()
             decor.setOnCapturedPointerListener(null)
             pointerCaptureActive = false
