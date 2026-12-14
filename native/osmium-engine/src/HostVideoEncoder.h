@@ -2,6 +2,7 @@
 
 #include "OsmiumCommon.h"
 #include "OsmiumProtocol.h"
+#include "GpuAdapterHelper.h"
 
 #include <atomic>
 #include <string>
@@ -67,6 +68,17 @@ namespace osmium
         int GetActiveBitrateKbps() const { return m_ActiveBitrateKbps; }
         void ExcludeEncoderForSession(const std::string& ffmpegName);
         void ClearExcludedEncoders() { m_ExcludedEncoders.clear(); }
+        void ExcludeGpuForSession(const std::string& gpuId);
+        void ClearExcludedGpus() { m_ExcludedGpuIds.clear(); }
+        bool IsGpuExcludedForSession(const std::string& gpuId) const
+        {
+            return std::find(m_ExcludedGpuIds.begin(), m_ExcludedGpuIds.end(), gpuId) != m_ExcludedGpuIds.end();
+        }
+        bool QueryActiveGpuMemoryUsage(GpuMemoryUsageInfo& outInfo, bool& outVramPressured) const;
+        bool FindAlternateHealthyHardwareGpu(
+            std::string* outGpuId = nullptr,
+            std::string* outGpuName = nullptr,
+            bool allowRecoverExcluded = false) const;
 
         bool EncodeFrame(
             const uint8_t* pixels,
@@ -155,6 +167,9 @@ namespace osmium
         std::string m_CodecName;
         std::string m_ActiveGpuName;
         std::string m_ActiveGpuId;
+        GpuAdapterRecord m_ActiveGpuRecord{};
+        bool m_HasActiveGpuRecord = false;
+        std::vector<GpuAdapterRecord> m_SessionHwGpus;
         proto::VideoCodecId m_CodecId = proto::VideoCodecId::H264;
         bool m_IsHardware = false;
         bool m_IsNvenc = false;
@@ -169,5 +184,6 @@ namespace osmium
         std::atomic<bool> m_ForceIdr{true};
         std::vector<uint8_t> m_CachedParamSets;
         std::vector<std::string> m_ExcludedEncoders;
+        std::vector<std::string> m_ExcludedGpuIds;
     };
 }

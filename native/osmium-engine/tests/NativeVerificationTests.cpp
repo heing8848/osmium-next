@@ -2,8 +2,10 @@
 #include "../include/OsmiumProtocol.h"
 #include "../include/OsmiumKcp.h"
 #include "../src/DriverSetupHelper.h"
+#include "../src/GpuAdapterHelper.h"
 #include "../src/HostPrivacyScreen.h"
 #include "../src/HostSystemAgent.h"
+#include "../src/HostVideoEncoder.h"
 #include "../src/VirtualDisplayManager.h"
 #include "../../drivers/osmium_idd/OsmiumIddIoctl.h"
 
@@ -1643,6 +1645,318 @@ namespace
         std::cout << "[PASS] next-2.24 Multi-GPU Hardware-Exact Physical Monitor Restore, GUID-JSON & DB-Safety Invariants" << std::endl;
         return 0;
     }
+
+    int TestNext228AutoGpuVramAndRuntimeSwitch()
+    {
+        using namespace osmium;
+
+        auto makeGpu = [](uint32_t vendor, uint32_t luidLo, const char* id, const char* name,
+                          uint32_t dedMb, uint32_t shrMb, bool isDisc, bool isInt,
+                          uint64_t locUsed, uint64_t locLim, uint64_t shrUsed, uint64_t shrLim)
+        {
+            GpuAdapterRecord g{};
+            g.vendorId = vendor;
+            g.luid.LowPart = luidLo;
+            g.luid.HighPart = 0;
+            g.id = id;
+            g.name = name;
+            g.dedicatedVideoMemoryMb = dedMb;
+            g.sharedSystemMemoryMb = shrMb;
+            g.isDiscrete = isDisc;
+            g.isIntegrated = isInt;
+            g.supportsHardwareEncode = true;
+            g.memoryUsage.valid = true;
+            g.memoryUsage.localUsedMb = locUsed;
+            g.memoryUsage.localLimitMb = locLim;
+            g.memoryUsage.sharedUsedMb = shrUsed;
+            g.memoryUsage.sharedLimitMb = shrLim;
+            return g;
+        };
+
+        // 1) Healthy dual-GPU laptop (RTX 5090 4/24 GB + Intel iGPU 4/48 GB): dGPU NVENC ranks #1.
+        {
+            const auto rtxHealthy = makeGpu(0x10DE, 10, "pci:10de:2c18:00000001:a1:0", "NVIDIA RTX 5090",
+                                            24137, 48605, true, false, 4096, 24137, 128, 48605);
+            const auto intelHealthy = makeGpu(0x8086, 20, "pci:8086:7d67:00000002:06:0", "Intel(R) Graphics",
+                                              128, 48605, false, true, 0, 128, 4200, 48605);
+            if (IsGpuUnderVramPressure(rtxHealthy) || IsGpuUnderVramPressure(intelHealthy))
+            {
+                return Fail("Next228.HealthyDualGpu", "Healthy GPUs must not be flagged as VRAM pressured");
+            }
+            const auto ordered = OrderEncoderGpusForAuto({intelHealthy, rtxHealthy}, true, intelHealthy.luid, {});
+            if (ordered.size() != 2 || ordered[0].id != rtxHealthy.id || ordered[1].id != intelHealthy.id)
+            {
+                return Fail("Next228.HealthyOrder", "Expected healthy RTX 5090 ahead of Intel iGPU");
+            }
+        }
+
+        // 2) VRAM-starved RTX 5090 (23.3/24.1 GB, e.g. llama-server) + healthy Intel iGPU -> MUST pick Intel iGPU #1!
+        {
+            const auto rtxFull = makeGpu(0x10DE, 10, "pci:10de:2c18:00000001:a1:0", "NVIDIA RTX 5090",
+                                         24137, 48605, true, false, 23333, 24137, 228, 48605);
+            const auto intelHealthy = makeGpu(0x8086, 20, "pci:8086:7d67:00000002:06:0", "Intel(R) Graphics",
+                                              128, 48605, false, true, 0, 128, 4262, 48605);
+            if (!IsGpuUnderVramPressure(rtxFull))
+            {
+                return Fail("Next228.RtxFullPressure", "96.7% full RTX 5090 MUST be flagged under VRAM pressure");
+            }
+            const auto ordered = OrderEncoderGpusForAuto({rtxFull, intelHealthy}, true, rtxFull.luid, {});
+            if (ordered.size() != 2 || ordered[0].id != intelHealthy.id || ordered[1].id != rtxFull.id)
+            {
+                return Fail("Next228.VramStarvedShiftToIgpu",
+                            "VRAM-starved RTX 5090 must yield to healthy Intel iGPU automatically");
+            }
+        }
+
+        // 3) VRAM spill into shared RAM (80% local + 1536 MB shared) -> flagged as pressured -> picks AMD iGPU #1!
+        {
+            const auto rtxSpilling = makeGpu(0x10DE, 10, "pci:10de:2c18:00000001:a1:0", "NVIDIA RTX 4070",
+                                             8192, 32768, true, false, 6560, 8192, 1536, 32768);
+            const auto amdIgpu = makeGpu(0x1002, 21, "pci:1002:15bf:00000003:c1:0", "AMD Radeon 780M",
+                                         512, 32768, false, true, 120, 512, 3200, 32768);
+            if (!IsGpuUnderVramPressure(rtxSpilling) || IsGpuUnderVramPressure(amdIgpu))
+            {
+                return Fail("Next228.SpillPressure", "dGPU at 80% + 1.5 GB shared spill must be flagged pressured");
+            }
+            const auto ordered = OrderEncoderGpusForAuto({rtxSpilling, amdIgpu}, true, rtxSpilling.luid, {});
+            if (ordered.size() != 2 || ordered[0].id != amdIgpu.id)
+            {
+                return Fail("Next228.SpillShiftToAmdIgpu", "Spilling dGPU must yield to healthy AMD iGPU");
+            }
+        }
+
+        // 4) Session-excluded dGPU (after runtime slow-encode) moves to Tier 2 behind healthy iGPU!
+        {
+            const auto rtxHealthy = makeGpu(0x10DE, 10, "pci:10de:2c18:00000001:a1:0", "NVIDIA RTX 5090",
+                                            24137, 48605, true, false, 8000, 24137, 100, 48605);
+            const auto intelHealthy = makeGpu(0x8086, 20, "pci:8086:7d67:00000002:06:0", "Intel(R) Graphics",
+                                              128, 48605, false, true, 0, 128, 3000, 48605);
+            const auto ordered = OrderEncoderGpusForAuto({rtxHealthy, intelHealthy}, true, rtxHealthy.luid,
+                                                         {rtxHealthy.id});
+            if (ordered.size() != 2 || ordered[0].id != intelHealthy.id || ordered[1].id != rtxHealthy.id)
+            {
+                return Fail("Next228.SessionExcludedDemotion", "Session-excluded GPU must move behind healthy iGPU");
+            }
+        }
+
+        // 5) Single-GPU desktop under 97% VRAM pressure must STILL keep its sole GPU available!
+        {
+            const auto soleRtx = makeGpu(0x10DE, 10, "pci:10de:2c18:00000001:a1:0", "NVIDIA RTX 5090",
+                                         24137, 48605, true, false, 23500, 24137, 500, 48605);
+            const auto ordered = OrderEncoderGpusForAuto({soleRtx}, true, soleRtx.luid, {});
+            if (ordered.size() != 1 || ordered[0].id != soleRtx.id)
+            {
+                return Fail("Next228.SingleGpuFallback", "Single-GPU desktop must still return its sole GPU");
+            }
+        }
+
+        // 6) Runtime auto-switch state machine matrix
+        {
+            uint32_t slowStreak = 0;
+            AutoGpuRuntimeInput base{};
+            base.autoMode = true;
+            base.isHardwareEncoder = true;
+            base.hasAlternateHealthyGpu = true;
+            base.activeGpuVramPressured = false;
+            base.targetFps = 90;
+            base.encodedSamples = 300;
+            base.encodedFps = 88.0;
+            base.meanEncodeMs = 5.5;
+            base.meanCaptureMs = 4.2;
+            base.nowMs = 100000;
+
+            // 6a) Healthy stream never switches
+            auto d = EvaluateAutoGpuRuntimeSwitch(base, slowStreak);
+            if (d.shouldSwitch || slowStreak != 0)
+                return Fail("Next228.RtHealthy", "Healthy stream must not trigger switch");
+
+            // 6b) Exact live incident: RTX 5090 VRAM pressured + 514 ms encode -> IMMEDIATE switch on window 1!
+            AutoGpuRuntimeInput liveIncident = base;
+            liveIncident.activeGpuVramPressured = true;
+            liveIncident.encodedSamples = 10;
+            liveIncident.encodedFps = 2.0;
+            liveIncident.meanEncodeMs = 514.4;
+            liveIncident.meanCaptureMs = 8.8;
+            d = EvaluateAutoGpuRuntimeSwitch(liveIncident, slowStreak);
+            if (!d.shouldSwitch || std::string(d.reason) != "vram-pressure-slow-encode")
+                return Fail("Next228.RtLiveIncident", "VRAM-pressured 514ms encode must trigger immediate switch");
+
+            // 6c) User-pinned GPU NEVER auto-switches even at 514 ms!
+            AutoGpuRuntimeInput pinned = liveIncident;
+            pinned.autoMode = false;
+            d = EvaluateAutoGpuRuntimeSwitch(pinned, slowStreak);
+            if (d.shouldSwitch)
+                return Fail("Next228.RtPinnedGuard", "User-pinned GPU must never auto-switch");
+
+            // 6d) Idle desktop (1-2 frames in 5s) never false-triggers
+            AutoGpuRuntimeInput idle = liveIncident;
+            idle.encodedSamples = 2;
+            d = EvaluateAutoGpuRuntimeSwitch(idle, slowStreak);
+            if (d.shouldSwitch)
+                return Fail("Next228.RtIdleGuard", "Idle desktop must not false-trigger switch");
+
+            // 6e) Capture-bottlenecked (capture=85ms, encode=42ms) does not blame encoder
+            AutoGpuRuntimeInput capBound = base;
+            capBound.targetFps = 60;
+            capBound.encodedSamples = 40;
+            capBound.encodedFps = 8.0;
+            capBound.meanCaptureMs = 85.0;
+            capBound.meanEncodeMs = 42.0;
+            d = EvaluateAutoGpuRuntimeSwitch(capBound, slowStreak);
+            if (d.shouldSwitch || d.isSlowWindow)
+                return Fail("Next228.RtCaptureBoundGuard", "Capture-bottlenecked stream must not trigger GPU switch");
+
+            // 6f) Sustained slow encode (no VRAM pressure, 48ms/frame @ 60fps): window 1 warns, window 2 switches!
+            AutoGpuRuntimeInput sustained = base;
+            sustained.targetFps = 60;
+            sustained.encodedSamples = 100;
+            sustained.encodedFps = 20.0;
+            sustained.meanCaptureMs = 5.0;
+            sustained.meanEncodeMs = 48.0;
+            slowStreak = 0;
+            auto d1 = EvaluateAutoGpuRuntimeSwitch(sustained, slowStreak);
+            auto d2 = EvaluateAutoGpuRuntimeSwitch(sustained, slowStreak);
+            if (d1.shouldSwitch || !d1.isSlowWindow || !d2.shouldSwitch ||
+                std::string(d2.reason) != "sustained-slow-encode")
+            {
+                return Fail("Next228.RtSustained2Win", "Sustained slow encode must switch on 2nd consecutive 5s window");
+            }
+
+            // 6g) Severe compute stall (180ms, 5fps/90fps, no VRAM pressure) -> immediate switch!
+            AutoGpuRuntimeInput computeStall = base;
+            computeStall.encodedSamples = 25;
+            computeStall.encodedFps = 5.0;
+            computeStall.meanCaptureMs = 6.0;
+            computeStall.meanEncodeMs = 180.0;
+            d = EvaluateAutoGpuRuntimeSwitch(computeStall, slowStreak);
+            if (!d.shouldSwitch || std::string(d.reason) != "severe-encode-stall")
+                return Fail("Next228.RtSevereComputeStall", "Severe 180ms stall must switch immediately");
+
+            // 6h) Cooldown & switch-cap guards prevent flapping
+            AutoGpuRuntimeInput cooling = liveIncident;
+            cooling.lastSwitchMs = 90000; // only 10s ago
+            d = EvaluateAutoGpuRuntimeSwitch(cooling, slowStreak);
+            if (d.shouldSwitch)
+                return Fail("Next228.RtCooldown", "Cooldown (<25s) must block rapid switching");
+
+            AutoGpuRuntimeInput capped = liveIncident;
+            capped.switchesSoFar = 3;
+            d = EvaluateAutoGpuRuntimeSwitch(capped, slowStreak);
+            if (d.shouldSwitch)
+                return Fail("Next228.RtSwitchCap", "Switch cap (3) must prevent infinite switching");
+        }
+
+        std::cout << "[PASS] next-2.28 Auto GPU VRAM Pressure Scoring & Runtime Hot-Switch Decision Matrix" << std::endl;
+        return 0;
+    }
+
+    int TestNext228LiveHostAutoGpuProbeAndEncode()
+    {
+        using namespace osmium;
+        const auto gpus = EnumerateCompliantGpus();
+        if (gpus.empty())
+        {
+            std::cout << "[SKIP] next-2.28 Live GPU probe (no hardware GPUs enumerated)" << std::endl;
+            return 0;
+        }
+
+        bool anyVramPressuredDiscrete = false;
+        bool anyHealthyAltHwGpu = false;
+        for (const auto& g : gpus)
+        {
+            const bool pressured = IsGpuUnderVramPressure(g);
+            std::cout << "  [LiveGPU] " << g.name
+                      << " | id=" << g.id
+                      << " | type=" << (g.isDiscrete ? "dGPU" : (g.isIntegrated ? "iGPU" : "other"))
+                      << " | hwEnc=" << (g.supportsHardwareEncode ? 1 : 0)
+                      << " | local=" << g.memoryUsage.localUsedMb << "/" << g.memoryUsage.localLimitMb << "MB"
+                      << " | shared=" << g.memoryUsage.sharedUsedMb << "/" << g.memoryUsage.sharedLimitMb << "MB"
+                      << " | pressured=" << (pressured ? "YES" : "NO")
+                      << std::endl;
+            if (g.supportsHardwareEncode && g.isDiscrete && pressured) anyVramPressuredDiscrete = true;
+            if (g.supportsHardwareEncode && !pressured) anyHealthyAltHwGpu = true;
+        }
+
+        HostVideoEncoder enc;
+        const bool ok = enc.Initialize(
+            1920, 1080, 1920, 1080, 60, 12000,
+            0, /*codec Auto*/
+            1, /*Force HW*/
+            false, false, nullptr, "auto", true, false);
+        if (!ok)
+        {
+            return Fail("Next228.LiveAutoEncodeInit", "HostVideoEncoder::Initialize(auto) failed on live hardware");
+        }
+
+        const std::string chosenEnc = enc.GetEncoderName();
+        const std::string chosenGpu = enc.GetGpuName();
+        const std::string chosenId = enc.GetGpuId();
+
+        // If this host currently has a VRAM-pressured dGPU AND a healthy alternate GPU (like RTX 5090 full + Intel iGPU idle),
+        // Auto mode MUST have picked a healthy GPU instead of the VRAM-pressured dGPU!
+        if (anyVramPressuredDiscrete && anyHealthyAltHwGpu)
+        {
+            const GpuAdapterRecord* pickedRec = FindGpuById(gpus, chosenId);
+            if (!pickedRec || IsGpuUnderVramPressure(*pickedRec))
+            {
+                return Fail("Next228.LiveAutoAvoidedStarvedDgpu",
+                            "Auto mode picked VRAM-pressured GPU '" + chosenGpu + "' even though a healthy HW GPU was available!");
+            }
+        }
+
+        // Encode 30 real 1080p frames (NV12 if accepted, else BGRA) and verify zero errors & real latency!
+        const bool useNv12 = enc.AcceptsNv12();
+        const int w = 1920, h = 1080;
+        std::vector<uint8_t> frameBuf(useNv12 ? static_cast<size_t>(w * h * 3 / 2) : static_cast<size_t>(w * h * 4), 0x40);
+        int keyFrames = 0;
+        size_t totalPackets = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int i = 0; i < 30; ++i)
+        {
+            // Mutate frame slightly each tick so encoder actually encodes moving content
+            std::memset(frameBuf.data() + static_cast<size_t>(i * 1920), static_cast<int>(0x20 + (i * 7) % 180), 1920);
+            std::vector<EncodedPacket> pkts;
+            const bool encOk = enc.EncodeFrame(
+                frameBuf.data(),
+                useNv12 ? w : (w * 4),
+                useNv12 ? AV_PIX_FMT_NV12 : AV_PIX_FMT_BGRA,
+                pkts,
+                static_cast<uint64_t>(i + 1),
+                nullptr);
+            if (!encOk)
+            {
+                enc.Shutdown();
+                return Fail("Next228.LiveEncodeFrame", "EncodeFrame failed at frame " + std::to_string(i) + " on " + chosenEnc);
+            }
+            for (const auto& p : pkts)
+            {
+                if (!p.data.empty()) ++totalPackets;
+                if (p.isKeyFrame) ++keyFrames;
+            }
+        }
+        const double elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        const double meanMs = elapsedMs / 30.0;
+        enc.Shutdown();
+
+        if (totalPackets < 20 || keyFrames < 1)
+        {
+            return Fail("Next228.LiveEncodeOutput",
+                        "Unexpected output from " + chosenEnc + ": packets=" + std::to_string(totalPackets) +
+                        " keys=" + std::to_string(keyFrames));
+        }
+        if (anyHealthyAltHwGpu && meanMs > 60.0)
+        {
+            return Fail("Next228.LiveEncodeSpeed",
+                        "Selected healthy encoder " + chosenEnc + " (" + chosenGpu + ") too slow: " +
+                        std::to_string(meanMs) + " ms/frame");
+        }
+
+        std::cout << "[PASS] next-2.28 Live Auto-GPU Probe & 30x1080p Encode ("
+                  << chosenEnc << " @ " << chosenGpu
+                  << ", packets=" << totalPackets << ", keys=" << keyFrames
+                  << ", avg=" << meanMs << " ms/frame)" << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -1662,6 +1976,8 @@ int main(int argc, char** argv)
         rc |= TestNext221DeadZonePrivacyAndGhostOverlay();
         rc |= TestNext223HostImeStateClassifier();
         rc |= TestNext224MultiGpuPhysicalRestore();
+        rc |= TestNext228AutoGpuVramAndRuntimeSwitch();
+        rc |= TestNext228LiveHostAutoGpuProbeAndEncode();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {

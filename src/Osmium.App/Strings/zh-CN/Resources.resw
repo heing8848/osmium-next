@@ -192,7 +192,7 @@
   <data name="Set_DecHw" xml:space="preserve"><value>强制硬件解码</value></data>
   <data name="Set_DecSw" xml:space="preserve"><value>强制软件解码</value></data>
   <data name="Set_EncodeGpu" xml:space="preserve"><value>编码 GPU</value></data>
-  <data name="Set_EncodeGpuDesc" xml:space="preserve"><value>指定作为被控端时的硬件编码显卡，不可用或不满足规范时自动回退</value></data>
+  <data name="Set_EncodeGpuDesc" xml:space="preserve"><value>默认「自动」会实时检测独显显存占用与编码耗时，显存空闲时优先独显，显存吃紧或编码卡顿时自动无缝切到核显，也可手动指定显卡</value></data>
   <data name="Set_DecodeGpu" xml:space="preserve"><value>解码 GPU</value></data>
   <data name="Set_DecodeGpuDesc" xml:space="preserve"><value>指定作为控制端时的硬件解码与渲染显卡，不可用或不满足规范时自动回退</value></data>
   <data name="Set_GpuAuto" xml:space="preserve"><value>自动（推荐）</value></data>

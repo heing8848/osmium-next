@@ -192,7 +192,7 @@
   <data name="Set_DecHw" xml:space="preserve"><value>Force Hardware</value></data>
   <data name="Set_DecSw" xml:space="preserve"><value>Force Software</value></data>
   <data name="Set_EncodeGpu" xml:space="preserve"><value>Encoding GPU</value></data>
-  <data name="Set_EncodeGpuDesc" xml:space="preserve"><value>Select the GPU used for host hardware encoding; automatically falls back if unavailable or unsupported</value></data>
+  <data name="Set_EncodeGpuDesc" xml:space="preserve"><value>Auto monitors dGPU VRAM pressure and encode latency in real time—preferring dGPU when healthy and seamlessly switching to iGPU when VRAM is full or encoding stalls; or pin a specific GPU</value></data>
   <data name="Set_DecodeGpu" xml:space="preserve"><value>Decoding GPU</value></data>
   <data name="Set_DecodeGpuDesc" xml:space="preserve"><value>Select the GPU used for client hardware decoding and rendering; automatically falls back if unavailable or unsupported</value></data>
   <data name="Set_GpuAuto" xml:space="preserve"><value>Auto (Recommended)</value></data>

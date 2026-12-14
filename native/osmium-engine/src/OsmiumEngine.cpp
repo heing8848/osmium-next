@@ -1544,6 +1544,9 @@ namespace
         uint64_t lastEncoderRecoverMs = 0;
         uint32_t consecutiveEncodeErrors = 0;
         uint32_t consecutiveEmptyEncodes = 0;
+        uint32_t consecutiveSlowEncodeWindows = 0;
+        uint64_t lastAutoGpuSwitchMs = 0;
+        uint32_t autoGpuSwitchCount = 0;
         double avgEncodeMs = 0.0;
         struct StageTiming
         {
@@ -2121,12 +2124,19 @@ namespace
                 lastEncodedPacketMs = nowMs;
             }
 
-            // AMF ignores bit_rate changes after open. Reopen at the latest requested bitrate,
-            // spacing out changes that aren't urgent because every reopen costs a keyframe.
+            // AMF/QSV ignore bit_rate changes after open. Reopen at the latest requested bitrate:
+            // react quickly to congestion cuts, while spacing out upward ramps so QSV/AMF stay smooth.
             const int32_t activeKbps = ctx->encoder.GetActiveBitrateKbps();
+            const bool isBitrateDrop = effectiveBitrateKbps < activeKbps;
+            const bool urgentDrop = effectiveBitrateKbps * 10 <= activeKbps * 6;
+            const bool meaningfulUpRamp = !isBitrateDrop &&
+                (effectiveBitrateKbps == configuredBitrateKbps ||
+                 effectiveBitrateKbps * 100 >= activeKbps * 125);
+            const uint64_t reopenGapMs = isBitrateDrop ? 2500ULL : 6000ULL;
             if (!ctx->encoder.SupportsRuntimeBitrate() && effectiveBitrateKbps != activeKbps &&
-                (effectiveBitrateKbps * 10 <= activeKbps * 6 || lastBitrateReopenMs == 0 ||
-                 nowMs - lastBitrateReopenMs >= 2000ULL))
+                (urgentDrop ||
+                 ((isBitrateDrop || meaningfulUpRamp) &&
+                  (lastBitrateReopenMs == 0 || nowMs - lastBitrateReopenMs >= reopenGapMs))))
             {
                 lastBitrateReopenMs = nowMs;
                 OSM_LOG_INFO("Reopening %s for bitrate %d -> %d kbps",
@@ -2616,16 +2626,23 @@ namespace
             {
                 const double seconds = (nowMs - lastTimingMs) / 1000.0;
                 const uint32_t encoded = ctx->totalEncodedFrames.load();
+                const double encodedFpsWin = (encoded - lastTimingEncodedFrames) / std::max(0.1, seconds);
+                const double captureMeanMsWin = captureTiming.MeanMs();
+                const double encodeMeanMsWin = encodeTiming.MeanMs();
+                const uint32_t encodeSamplesWin = encodeTiming.samples;
+                const std::string activeEncLabel = !ctx->encoder.GetGpuName().empty() && ctx->encoder.IsHardwareEncoder()
+                    ? (ctx->encoder.GetEncoderName() + "@" + ctx->encoder.GetGpuName())
+                    : ctx->encoder.GetEncoderName();
                 OSM_LOG_INFO("Host video timing (%s, route=%d, eff=%dkbps, cong=%d): target=%d fps, fresh=%.1f fps, encoded=%.1f fps, "
                              "idr=%u, nackRetx=%u, fec=%d/%u (on/parity), loss=%.1f%%, maxFrame=%zuB, maxKey=%zuB, capture=%.2f/%.2f ms, convert+encode=%.2f/%.2f ms, send=%.2f/%.2f ms (avg/max)",
-                             ctx->encoder.GetEncoderName().c_str(), ctx->transport->GetTransportRoute(),
+                             activeEncLabel.c_str(), ctx->transport->GetTransportRoute(),
                              effectiveBitrateKbps, ctx->congestionLevel.load(std::memory_order_relaxed),
                              activeFps, freshCaptureCount / seconds,
-                             (encoded - lastTimingEncodedFrames) / seconds, timingIdrCount, timingKeyNackRetx,
+                             encodedFpsWin, timingIdrCount, timingKeyNackRetx,
                              ctx->clientSupportsFec.load(std::memory_order_relaxed) ? 1 : 0, timingFecParity,
                              ctx->clientFeedbackLossPermille.load(std::memory_order_relaxed) / 10.0,
-                             timingMaxFrameBytes, timingMaxKeyBytes, captureTiming.MeanMs(),
-                             captureTiming.MaxMs(), encodeTiming.MeanMs(), encodeTiming.MaxMs(),
+                             timingMaxFrameBytes, timingMaxKeyBytes, captureMeanMsWin,
+                             captureTiming.MaxMs(), encodeMeanMsWin, encodeTiming.MaxMs(),
                              sendTiming.MeanMs(), sendTiming.MaxMs());
                 lastTimingMs = nowMs;
                 lastTimingEncodedFrames = encoded;
@@ -2638,6 +2655,72 @@ namespace
                 captureTiming = {};
                 encodeTiming = {};
                 sendTiming = {};
+
+                // Auto GPU smart runtime hot-switch: if the active GPU chokes (e.g. VRAM near 100%
+                // from a local LLM / AI workload or sustained slow encoding) and another healthy HW GPU
+                // (e.g. Intel QSV iGPU) is available, seamlessly hot-switch mid-session without dropping.
+                if (IsAutoGpuId(ctx->preferredEncoderGpuId) &&
+                    ctx->encoder.IsHardwareEncoder() &&
+                    ctx->config.encoderPreference != 2 &&
+                    !ctx->encoder.GetGpuId().empty())
+                {
+                    GpuMemoryUsageInfo activeMem{};
+                    bool activeVramPressured = false;
+                    ctx->encoder.QueryActiveGpuMemoryUsage(activeMem, activeVramPressured);
+
+                    const bool allowRecoverExcluded =
+                        (lastAutoGpuSwitchMs > 0 && nowMs >= lastAutoGpuSwitchMs + 60000ULL);
+                    std::string altGpuId;
+                    std::string altGpuName;
+                    const bool hasAltHealthyGpu = ctx->encoder.FindAlternateHealthyHardwareGpu(
+                        &altGpuId, &altGpuName, allowRecoverExcluded);
+
+                    AutoGpuRuntimeInput rtIn{};
+                    rtIn.autoMode = true;
+                    rtIn.isHardwareEncoder = true;
+                    rtIn.hasAlternateHealthyGpu = hasAltHealthyGpu;
+                    rtIn.activeGpuVramPressured = activeVramPressured;
+                    rtIn.targetFps = activeFps;
+                    rtIn.encodedSamples = encodeSamplesWin;
+                    rtIn.encodedFps = encodedFpsWin;
+                    rtIn.meanEncodeMs = encodeMeanMsWin;
+                    rtIn.meanCaptureMs = captureMeanMsWin;
+                    rtIn.nowMs = nowMs;
+                    rtIn.lastSwitchMs = lastAutoGpuSwitchMs;
+                    rtIn.switchesSoFar = autoGpuSwitchCount;
+
+                    const auto switchDecision = EvaluateAutoGpuRuntimeSwitch(rtIn, consecutiveSlowEncodeWindows);
+                    if (switchDecision.shouldSwitch && !altGpuId.empty())
+                    {
+                        const std::string prevGpuId = ctx->encoder.GetGpuId();
+                        const std::string prevGpuName = ctx->encoder.GetGpuName();
+                        const std::string prevEncName = ctx->encoder.GetEncoderName();
+                        OSM_LOG_WARN(
+                            "Auto-switching host encoder GPU (%s): %s (%s, encode=%.1f ms, fps=%.1f/%d, vram=%llu/%llu MB) -> %s",
+                            switchDecision.reason,
+                            prevEncName.c_str(), prevGpuName.c_str(),
+                            encodeMeanMsWin, encodedFpsWin, activeFps,
+                            static_cast<unsigned long long>(activeMem.localUsedMb),
+                            static_cast<unsigned long long>(activeMem.localLimitMb),
+                            altGpuName.c_str());
+                        if (ctx->encoder.IsGpuExcludedForSession(altGpuId))
+                        {
+                            ctx->encoder.ClearExcludedGpus();
+                        }
+                        ctx->encoder.ExcludeGpuForSession(prevGpuId);
+                        lastAutoGpuSwitchMs = nowMs;
+                        ++autoGpuSwitchCount;
+                        consecutiveEncodeErrors = 0;
+                        consecutiveEmptyEncodes = 0;
+                        lastEncodedPacketMs = nowMs;
+                        if (!reconfigurePipeline(false, effectiveBitrateKbps))
+                        {
+                            OSM_LOG_WARN("Auto GPU switch reconfigure failed; restoring previous GPU");
+                            ctx->encoder.ClearExcludedGpus();
+                            reconfigurePipeline(false, effectiveBitrateKbps);
+                        }
+                    }
+                }
             }
             if (nowMs - lastStatsMs >= 1000)
             {

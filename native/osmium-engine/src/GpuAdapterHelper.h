@@ -13,6 +13,58 @@
 
 namespace osmium
 {
+    struct GpuMemoryUsageInfo
+    {
+        bool valid = false;
+        uint64_t localUsedMb = 0;      // System-wide resident/committed dedicated VRAM (MB)
+        uint64_t localLimitMb = 0;     // Dedicated VRAM capacity (MB)
+        uint64_t sharedUsedMb = 0;     // System-wide resident/committed shared GPU memory (MB)
+        uint64_t sharedLimitMb = 0;    // DXGI shared system memory limit (MB)
+
+        double LocalUsageRatio() const
+        {
+            return localLimitMb > 0 ? static_cast<double>(localUsedMb) / static_cast<double>(localLimitMb) : 0.0;
+        }
+
+        uint64_t LocalFreeMb() const
+        {
+            return localLimitMb > localUsedMb ? (localLimitMb - localUsedMb) : 0ULL;
+        }
+
+        double SharedUsageRatio() const
+        {
+            return sharedLimitMb > 0 ? static_cast<double>(sharedUsedMb) / static_cast<double>(sharedLimitMb) : 0.0;
+        }
+
+        uint64_t SharedFreeMb() const
+        {
+            return sharedLimitMb > sharedUsedMb ? (sharedLimitMb - sharedUsedMb) : 0ULL;
+        }
+    };
+
+    struct AutoGpuRuntimeInput
+    {
+        bool autoMode = true;
+        bool isHardwareEncoder = true;
+        bool hasAlternateHealthyGpu = false;
+        bool activeGpuVramPressured = false;
+        int targetFps = 60;
+        uint32_t encodedSamples = 0;
+        double encodedFps = 0.0;
+        double meanEncodeMs = 0.0;
+        double meanCaptureMs = 0.0;
+        uint64_t nowMs = 0;
+        uint64_t lastSwitchMs = 0;
+        uint32_t switchesSoFar = 0;
+    };
+
+    struct AutoGpuSwitchDecision
+    {
+        bool shouldSwitch = false;
+        bool isSlowWindow = false;
+        const char* reason = "ok";
+    };
+
     struct GpuAdapterRecord
     {
         int32_t adapterIndex = -1;
@@ -22,7 +74,11 @@ namespace osmium
         uint32_t revision = 0;
         LUID luid{};
         uint32_t dedicatedVideoMemoryMb = 0;
+        uint32_t sharedSystemMemoryMb = 0;
         int32_t vendorOrdinal = 0;
+        bool isIntegrated = false;
+        bool isDiscrete = false;
+        GpuMemoryUsageInfo memoryUsage{};
         bool supportsHardwareDecode = false;
         bool supportsDecodeH264 = false;
         bool supportsDecodeHevc = false;
@@ -58,6 +114,24 @@ namespace osmium
 
     std::vector<GpuAdapterRecord> EnumerateCompliantGpus();
     std::vector<OsmiumGpuInfo> EnumerateGpuInfos();
+
+    bool QueryAdapterMemoryUsage(
+        LUID adapterLuid,
+        uint32_t dedicatedVideoMemoryMb,
+        uint32_t sharedSystemMemoryMb,
+        GpuMemoryUsageInfo& outInfo);
+
+    bool IsGpuUnderVramPressure(const GpuAdapterRecord& gpu);
+
+    std::vector<GpuAdapterRecord> OrderEncoderGpusForAuto(
+        const std::vector<GpuAdapterRecord>& compliantGpus,
+        bool hasCaptureAdapter,
+        LUID captureLuid,
+        const std::vector<std::string>& excludedGpuIds = {});
+
+    AutoGpuSwitchDecision EvaluateAutoGpuRuntimeSwitch(
+        const AutoGpuRuntimeInput& input,
+        uint32_t& consecutiveSlowWindows);
 
     const GpuAdapterRecord* FindGpuById(const std::vector<GpuAdapterRecord>& gpus, const std::string& rawId);
     const GpuAdapterRecord* FindGpuByLuid(const std::vector<GpuAdapterRecord>& gpus, LUID luid);

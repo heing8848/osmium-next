@@ -1,5 +1,8 @@
 #include "GpuAdapterHelper.h"
 
+#include <winternl.h>
+#include <d3dkmthk.h>
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -92,8 +95,9 @@ namespace osmium
             };
         };
 
-        bool IsNonRenderOrVirtualAdapter(LUID adapterLuid)
+        bool QueryKmtAdapterType(LUID adapterLuid, D3dkmtAdapterType& outType)
         {
+            outType = {};
             using FnOpen = LONG(WINAPI*)(D3dkmtOpenAdapterFromLuid*);
             using FnClose = LONG(WINAPI*)(const D3dkmtCloseAdapter*);
             using FnQuery = LONG(WINAPI*)(const D3dkmtQueryAdapterInfo*);
@@ -132,6 +136,14 @@ namespace osmium
             pClose(&closeArgs);
 
             if (status != 0) return false;
+            outType = adapterType;
+            return true;
+        }
+
+        bool IsNonRenderOrVirtualAdapter(LUID adapterLuid)
+        {
+            D3dkmtAdapterType adapterType{};
+            if (!QueryKmtAdapterType(adapterLuid, adapterType)) return false;
 
             // Filter out Indirect Display Drivers (virtual monitors like Parsec VDD / ToDesk / Oray /
             // DisplayLink), software adapters (WARP), display-only devices, and compute-only devices.
@@ -496,10 +508,41 @@ namespace osmium
             rec.luid = desc.AdapterLuid;
             rec.dedicatedVideoMemoryMb = static_cast<uint32_t>(
                 std::min<uint64_t>(desc.DedicatedVideoMemory / (1024ULL * 1024ULL), UINT32_MAX));
+            rec.sharedSystemMemoryMb = static_cast<uint32_t>(
+                std::min<uint64_t>(desc.SharedSystemMemory / (1024ULL * 1024ULL), UINT32_MAX));
             rec.vendorOrdinal = vendorOrd;
             rec.isDefault = result.empty();
             rec.id = FormatGpuId(desc.VendorId, desc.DeviceId, desc.SubSysId, desc.Revision, ordinal);
             rec.name = std::move(name);
+
+            D3dkmtAdapterType kmtType{};
+            if (QueryKmtAdapterType(desc.AdapterLuid, kmtType))
+            {
+                if (kmtType.HybridDiscrete != 0)
+                {
+                    rec.isDiscrete = true;
+                    rec.isIntegrated = false;
+                }
+                else if (kmtType.HybridIntegrated != 0)
+                {
+                    rec.isIntegrated = true;
+                    rec.isDiscrete = false;
+                }
+            }
+            if (!rec.isDiscrete && !rec.isIntegrated)
+            {
+                if (rec.dedicatedVideoMemoryMb >= 1024)
+                {
+                    rec.isDiscrete = true;
+                }
+                else if (rec.vendorId == 0x8086 || rec.vendorId == 0x1002)
+                {
+                    rec.isIntegrated = true;
+                }
+            }
+
+            QueryAdapterMemoryUsage(
+                rec.luid, rec.dedicatedVideoMemoryMb, rec.sharedSystemMemoryMb, rec.memoryUsage);
 
             if (hasVideoSupport)
             {
@@ -541,6 +584,270 @@ namespace osmium
             out.push_back(info);
         }
         return out;
+    }
+
+    bool QueryAdapterMemoryUsage(
+        LUID adapterLuid,
+        uint32_t dedicatedVideoMemoryMb,
+        uint32_t sharedSystemMemoryMb,
+        GpuMemoryUsageInfo& outInfo)
+    {
+        outInfo = {};
+        outInfo.localLimitMb = dedicatedVideoMemoryMb;
+        outInfo.sharedLimitMb = sharedSystemMemoryMb;
+
+        using FnQueryStats = NTSTATUS(WINAPI*)(const D3DKMT_QUERYSTATISTICS*);
+        static const HMODULE gdi32 = GetModuleHandleW(L"gdi32.dll")
+            ? GetModuleHandleW(L"gdi32.dll")
+            : LoadLibraryW(L"gdi32.dll");
+        static const auto pQueryStats = gdi32
+            ? reinterpret_cast<FnQueryStats>(GetProcAddress(gdi32, "D3DKMTQueryStatistics"))
+            : nullptr;
+        if (!pQueryStats) return false;
+
+        D3DKMT_QUERYSTATISTICS adapterQuery{};
+        adapterQuery.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
+        adapterQuery.AdapterLuid = adapterLuid;
+        if (pQueryStats(&adapterQuery) != 0) return false;
+
+        const ULONG nbSegments = adapterQuery.QueryResult.AdapterInformation.NbSegments;
+        if (nbSegments == 0 || nbSegments > 128) return false;
+
+        uint64_t localResidentBytes = 0;
+        uint64_t localCommittedBytes = 0;
+        uint64_t localLimitBytes = 0;
+        uint64_t sharedResidentBytes = 0;
+        uint64_t sharedCommittedBytes = 0;
+        bool queriedAnySegment = false;
+
+        for (ULONG seg = 0; seg < nbSegments; ++seg)
+        {
+            D3DKMT_QUERYSTATISTICS segQuery{};
+            segQuery.Type = D3DKMT_QUERYSTATISTICS_SEGMENT;
+            segQuery.AdapterLuid = adapterLuid;
+            segQuery.QuerySegment.SegmentId = seg;
+            if (pQueryStats(&segQuery) != 0) continue;
+
+            queriedAnySegment = true;
+            const auto& si = segQuery.QueryResult.SegmentInformation;
+            const bool isShared = (si.Aperture != 0);
+            if (!isShared)
+            {
+                localResidentBytes += si.BytesResident;
+                localCommittedBytes += si.BytesCommitted;
+                if (si.CommitLimit > 0 && si.CommitLimit < (1ULL << 46))
+                {
+                    localLimitBytes += si.CommitLimit;
+                }
+            }
+            else
+            {
+                sharedResidentBytes += si.BytesResident;
+                sharedCommittedBytes += si.BytesCommitted;
+            }
+        }
+
+        if (!queriedAnySegment) return false;
+
+        constexpr uint64_t kMb = 1024ULL * 1024ULL;
+        const uint64_t segLocalLimitMb = localLimitBytes / kMb;
+        outInfo.localLimitMb = segLocalLimitMb > 0 ? segLocalLimitMb : static_cast<uint64_t>(dedicatedVideoMemoryMb);
+        // On WDDM 2.x/3.x CUDA & DX12 workloads, BytesResident reflects true system-wide occupied VRAM
+        // even when BytesCommitted stays low; take the max of resident and committed.
+        outInfo.localUsedMb = std::max(localResidentBytes, localCommittedBytes) / kMb;
+        outInfo.sharedUsedMb = std::max(sharedResidentBytes, sharedCommittedBytes) / kMb;
+        outInfo.sharedLimitMb = sharedSystemMemoryMb;
+        outInfo.valid = true;
+        return true;
+    }
+
+    bool IsGpuUnderVramPressure(const GpuAdapterRecord& gpu)
+    {
+        if (!gpu.memoryUsage.valid) return false;
+
+        const uint64_t localLimitMb = gpu.memoryUsage.localLimitMb > 0
+            ? gpu.memoryUsage.localLimitMb
+            : static_cast<uint64_t>(gpu.dedicatedVideoMemoryMb);
+        const bool treatAsDiscrete = gpu.isDiscrete || (!gpu.isIntegrated && localLimitMb >= 1024ULL);
+
+        if (treatAsDiscrete)
+        {
+            if (localLimitMb < 1024ULL) return false;
+            const uint64_t localUsedMb = gpu.memoryUsage.localUsedMb;
+            const uint64_t localFreeMb = (localLimitMb > localUsedMb) ? (localLimitMb - localUsedMb) : 0ULL;
+            const double localRatio = static_cast<double>(localUsedMb) / static_cast<double>(localLimitMb);
+
+            // Discrete VRAM pressure: >=85% occupied, OR <1280 MB free on >=4 GB cards (<512 MB on smaller cards),
+            // OR >=78% full while already spilling >=1024 MB into shared system RAM.
+            if (localRatio >= 0.85) return true;
+            if (localLimitMb >= 4096ULL && localFreeMb < 1280ULL) return true;
+            if (localLimitMb < 4096ULL && localFreeMb < 512ULL) return true;
+            if (localRatio >= 0.78 && gpu.memoryUsage.sharedUsedMb >= 1024ULL) return true;
+            return false;
+        }
+
+        // Integrated GPU uses unified system RAM: only mark pressured when shared memory is nearly exhausted.
+        const uint64_t sharedLimitMb = gpu.memoryUsage.sharedLimitMb > 0
+            ? gpu.memoryUsage.sharedLimitMb
+            : static_cast<uint64_t>(gpu.sharedSystemMemoryMb);
+        if (sharedLimitMb < 2048ULL) return false;
+        const uint64_t sharedUsedMb = gpu.memoryUsage.sharedUsedMb;
+        const uint64_t sharedFreeMb = (sharedLimitMb > sharedUsedMb) ? (sharedLimitMb - sharedUsedMb) : 0ULL;
+        const double sharedRatio = static_cast<double>(sharedUsedMb) / static_cast<double>(sharedLimitMb);
+        return (sharedRatio >= 0.90) || (sharedFreeMb < 1024ULL);
+    }
+
+    std::vector<GpuAdapterRecord> OrderEncoderGpusForAuto(
+        const std::vector<GpuAdapterRecord>& compliantGpus,
+        bool hasCaptureAdapter,
+        LUID captureLuid,
+        const std::vector<std::string>& excludedGpuIds)
+    {
+        std::vector<GpuAdapterRecord> ordered;
+        ordered.reserve(compliantGpus.size());
+
+        auto isExcluded = [&](const std::string& id) -> bool
+        {
+            if (id.empty()) return false;
+            return std::find(excludedGpuIds.begin(), excludedGpuIds.end(), id) != excludedGpuIds.end();
+        };
+
+        auto classifyTier = [&](const GpuAdapterRecord& g) -> int
+        {
+            if (isExcluded(g.id)) return 2;
+            if (IsGpuUnderVramPressure(g)) return 1;
+            return 0;
+        };
+
+        auto appendIfNew = [&](const GpuAdapterRecord& rec)
+        {
+            const bool exists = std::any_of(ordered.begin(), ordered.end(), [&](const GpuAdapterRecord& x)
+            {
+                return LuidsEqual(x.luid, rec.luid);
+            });
+            if (!exists) ordered.push_back(rec);
+        };
+
+        const GpuAdapterRecord* capGpu = hasCaptureAdapter ? FindGpuByLuid(compliantGpus, captureLuid) : nullptr;
+
+        // Tier 0: healthy non-excluded GPUs (preferring discrete NVENC/AMF when VRAM is healthy,
+        //         automatically switching to healthy Intel QSV / integrated GPU when dGPU VRAM is full!)
+        // Tier 1: VRAM-pressured non-excluded GPUs (fallback on single-GPU systems or if healthy GPUs fail)
+        // Tier 2: session-excluded GPUs (last-resort hardware fallback)
+        for (int tier = 0; tier <= 2; ++tier)
+        {
+            if (capGpu && classifyTier(*capGpu) == tier &&
+                (capGpu->vendorId == 0x10DE || capGpu->vendorId == 0x1002) && !capGpu->isIntegrated)
+            {
+                appendIfNew(*capGpu);
+            }
+            for (const auto& g : compliantGpus)
+            {
+                if (classifyTier(g) == tier && g.vendorId == 0x10DE && g.isDiscrete) appendIfNew(g);
+            }
+            for (const auto& g : compliantGpus)
+            {
+                if (classifyTier(g) == tier && g.vendorId == 0x10DE) appendIfNew(g);
+            }
+            for (const auto& g : compliantGpus)
+            {
+                if (classifyTier(g) == tier && g.vendorId == 0x1002 && g.isDiscrete) appendIfNew(g);
+            }
+            if (capGpu && classifyTier(*capGpu) == tier)
+            {
+                appendIfNew(*capGpu);
+            }
+            for (const auto& g : compliantGpus)
+            {
+                if (classifyTier(g) == tier && g.vendorId == 0x1002) appendIfNew(g);
+            }
+            for (const auto& g : compliantGpus)
+            {
+                if (classifyTier(g) == tier && g.vendorId == 0x8086) appendIfNew(g);
+            }
+            for (const auto& g : compliantGpus)
+            {
+                if (classifyTier(g) == tier) appendIfNew(g);
+            }
+        }
+
+        return ordered;
+    }
+
+    AutoGpuSwitchDecision EvaluateAutoGpuRuntimeSwitch(
+        const AutoGpuRuntimeInput& input,
+        uint32_t& consecutiveSlowWindows)
+    {
+        if (!input.autoMode)
+        {
+            consecutiveSlowWindows = 0;
+            return {false, false, "pinned-gpu"};
+        }
+        if (!input.isHardwareEncoder)
+        {
+            consecutiveSlowWindows = 0;
+            return {false, false, "non-hw"};
+        }
+        if (!input.hasAlternateHealthyGpu)
+        {
+            consecutiveSlowWindows = 0;
+            return {false, false, "no-alt-gpu"};
+        }
+        if (input.switchesSoFar >= 3)
+        {
+            consecutiveSlowWindows = 0;
+            return {false, false, "switch-cap"};
+        }
+        if (input.lastSwitchMs > 0 && input.nowMs >= input.lastSwitchMs &&
+            (input.nowMs - input.lastSwitchMs) < 25000ULL)
+        {
+            consecutiveSlowWindows = 0;
+            return {false, false, "cooldown"};
+        }
+        if (input.encodedSamples < 3)
+        {
+            consecutiveSlowWindows = 0;
+            return {false, false, "idle-window"};
+        }
+
+        const int safeTargetFps = std::max(15, input.targetFps);
+        const double frameBudgetMs = 1000.0 / static_cast<double>(safeTargetFps);
+        const bool encodeDominatesCapture =
+            (input.meanEncodeMs >= input.meanCaptureMs * 1.25) || (input.meanEncodeMs >= 60.0);
+        const bool fpsDegraded = input.encodedFps < static_cast<double>(safeTargetFps) * 0.65;
+        const bool fpsSeverelyDegraded = input.encodedFps < static_cast<double>(safeTargetFps) * 0.45;
+
+        // Immediate switch (1 window = 5s) when active GPU is VRAM-pressured AND encoding slows down badly.
+        if (input.activeGpuVramPressured &&
+            input.meanEncodeMs >= std::max(45.0, frameBudgetMs * 2.5) &&
+            encodeDominatesCapture)
+        {
+            consecutiveSlowWindows = 0;
+            return {true, true, "vram-pressure-slow-encode"};
+        }
+
+        // Immediate switch (1 window = 5s) on severe encode stall even without VRAM pressure (e.g. CUDA/3D queue stall).
+        if (input.meanEncodeMs >= 140.0 && fpsSeverelyDegraded && encodeDominatesCapture)
+        {
+            consecutiveSlowWindows = 0;
+            return {true, true, "severe-encode-stall"};
+        }
+
+        // Sustained slow-encode switch (2 consecutive 5s windows = 10s).
+        if (input.meanEncodeMs >= std::max(38.0, frameBudgetMs * 2.0) &&
+            fpsDegraded && encodeDominatesCapture)
+        {
+            ++consecutiveSlowWindows;
+            if (consecutiveSlowWindows >= 2)
+            {
+                consecutiveSlowWindows = 0;
+                return {true, true, "sustained-slow-encode"};
+            }
+            return {false, true, "slow-window-1"};
+        }
+
+        consecutiveSlowWindows = 0;
+        return {false, false, "healthy"};
     }
 
     const GpuAdapterRecord* FindGpuById(const std::vector<GpuAdapterRecord>& gpus, const std::string& rawId)

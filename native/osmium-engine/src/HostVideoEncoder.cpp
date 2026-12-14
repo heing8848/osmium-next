@@ -354,6 +354,82 @@ namespace osmium
         }
     }
 
+    void HostVideoEncoder::ExcludeGpuForSession(const std::string& gpuId)
+    {
+        const std::string trimmed = TrimAscii(gpuId);
+        if (trimmed.empty()) return;
+        if (std::find(m_ExcludedGpuIds.begin(), m_ExcludedGpuIds.end(), trimmed) == m_ExcludedGpuIds.end())
+        {
+            m_ExcludedGpuIds.push_back(trimmed);
+        }
+        std::lock_guard<std::mutex> cl(g_WorkingEncoderCacheMutex);
+        for (auto it = g_WorkingEncoderCache.begin(); it != g_WorkingEncoderCache.end();)
+        {
+            if (it->second.gpuId == trimmed) it = g_WorkingEncoderCache.erase(it);
+            else ++it;
+        }
+    }
+
+    bool HostVideoEncoder::QueryActiveGpuMemoryUsage(GpuMemoryUsageInfo& outInfo, bool& outVramPressured) const
+    {
+        outInfo = {};
+        outVramPressured = false;
+        if (!m_HasActiveGpuRecord) return false;
+        if (!QueryAdapterMemoryUsage(
+                m_ActiveGpuRecord.luid,
+                m_ActiveGpuRecord.dedicatedVideoMemoryMb,
+                m_ActiveGpuRecord.sharedSystemMemoryMb,
+                outInfo))
+        {
+            return false;
+        }
+        GpuAdapterRecord probe = m_ActiveGpuRecord;
+        probe.memoryUsage = outInfo;
+        outVramPressured = IsGpuUnderVramPressure(probe);
+        return true;
+    }
+
+    bool HostVideoEncoder::FindAlternateHealthyHardwareGpu(
+        std::string* outGpuId,
+        std::string* outGpuName,
+        bool allowRecoverExcluded) const
+    {
+        if (outGpuId) outGpuId->clear();
+        if (outGpuName) outGpuName->clear();
+        if (m_SessionHwGpus.size() < 2) return false;
+
+        auto isExcluded = [this](const std::string& id)
+        {
+            return std::find(m_ExcludedGpuIds.begin(), m_ExcludedGpuIds.end(), id) != m_ExcludedGpuIds.end();
+        };
+
+        auto scanPass = [&](bool includeExcluded) -> bool
+        {
+            for (const auto& gpu : m_SessionHwGpus)
+            {
+                if (!gpu.supportsHardwareEncode || gpu.id.empty() || gpu.id == m_ActiveGpuId) continue;
+                const bool excluded = isExcluded(gpu.id);
+                if (!includeExcluded && excluded) continue;
+                if (includeExcluded && !excluded) continue;
+
+                GpuAdapterRecord probe = gpu;
+                QueryAdapterMemoryUsage(
+                    probe.luid, probe.dedicatedVideoMemoryMb, probe.sharedSystemMemoryMb, probe.memoryUsage);
+                if (!IsGpuUnderVramPressure(probe))
+                {
+                    if (outGpuId) *outGpuId = probe.id;
+                    if (outGpuName) *outGpuName = probe.name;
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        if (scanPass(false)) return true;
+        if (allowRecoverExcluded && scanPass(true)) return true;
+        return false;
+    }
+
     void HostVideoEncoder::UpdateBitrate(int bitrateKbps)
     {
         if (!m_CodecCtx || !m_RuntimeBitrate) return;
@@ -408,6 +484,8 @@ namespace osmium
         m_ConsecutiveForcedIdrMisses = 0;
         m_ActiveGpuName.clear();
         m_ActiveGpuId.clear();
+        m_ActiveGpuRecord = {};
+        m_HasActiveGpuRecord = false;
         m_CachedParamSets.clear();
     }
 
@@ -517,7 +595,8 @@ namespace osmium
 
         auto finalizeOpenEncoder = [&](const EncoderCandidate& cand, const std::string& activeGpuId,
                                        const std::string& activeGpuName,
-                                       ID3D11Device* ownedDevice) -> bool
+                                       ID3D11Device* ownedDevice,
+                                       const GpuAdapterRecord* activeGpuRec = nullptr) -> bool
         {
             if (ownedDevice)
             {
@@ -526,7 +605,18 @@ namespace osmium
             }
             m_ActiveGpuId = activeGpuId;
             m_ActiveGpuName = activeGpuName;
+            if (activeGpuRec)
+            {
+                m_ActiveGpuRecord = *activeGpuRec;
+                m_HasActiveGpuRecord = true;
+            }
+            else
+            {
+                m_ActiveGpuRecord = {};
+                m_HasActiveGpuRecord = false;
+            }
 
+            if (m_ExcludedGpuIds.empty())
             {
                 std::lock_guard<std::mutex> cl(g_WorkingEncoderCacheMutex);
                 g_WorkingEncoderCache[encCacheKey] = {cand.ffmpegName, activeGpuId};
@@ -619,14 +709,19 @@ namespace osmium
             }
         }
 
-        // Phase 1: Hardware encoders on compliant GPUs (user-selected GPU first, then automatic fallback).
+        // Phase 1: Hardware encoders on compliant GPUs (user-selected GPU first, then VRAM-aware auto ordering).
         if (encoderPreference != 2)
         {
             const auto compliantGpus = EnumerateCompliantGpus();
+            m_SessionHwGpus.clear();
             std::unordered_map<uint32_t, int> vendorGpuCount;
             for (const auto& g : compliantGpus)
             {
                 vendorGpuCount[g.vendorId]++;
+                if (g.supportsHardwareEncode)
+                {
+                    m_SessionHwGpus.push_back(g);
+                }
             }
 
             std::vector<GpuAdapterRecord> orderedGpus;
@@ -667,28 +762,29 @@ namespace osmium
                 }
             }
 
-            // On hybrid Intel+NVIDIA / Intel+AMD laptops, Intel QSV does NOT support zero-copy D3D11
-            // input anyway and lacks runtime bitrate reconfiguration (causing mid-stream reopens and
-            // oneVPL FrameType:0 stalls). Prefer discrete NVIDIA NVENC (then AMD AMF) when the capture
-            // GPU is an Intel iGPU and the user hasn't pinned a specific GPU.
-            const GpuAdapterRecord* capGpu = hasCaptureAdapter ? FindGpuByLuid(compliantGpus, captureLuid) : nullptr;
-            if (capGpu && (capGpu->vendorId == 0x10DE || capGpu->vendorId == 0x1002))
+            // Smart auto GPU ordering: prefers healthy discrete NVENC/AMF when VRAM has headroom,
+            // and automatically shifts to healthy Intel QSV / integrated GPU when dGPU VRAM is near full
+            // (e.g. local LLM / AI workloads) or excluded after runtime slow-encode detection.
+            const auto autoOrderedGpus = OrderEncoderGpusForAuto(
+                compliantGpus, hasCaptureAdapter, captureLuid, m_ExcludedGpuIds);
+            if (!hasCustomGpuRequest && !autoOrderedGpus.empty())
             {
-                appendIfNew(*capGpu);
+                for (const auto& g : compliantGpus)
+                {
+                    if (g.supportsHardwareEncode && IsGpuUnderVramPressure(g) &&
+                        !LuidsEqual(g.luid, autoOrderedGpus.front().luid))
+                    {
+                        OSM_LOG_INFO(
+                            "HostVideoEncoder(auto): GPU '%s' under VRAM pressure (local=%llu/%llu MB, shared=%llu MB); prioritizing healthy GPU '%s'",
+                            g.name.c_str(),
+                            static_cast<unsigned long long>(g.memoryUsage.localUsedMb),
+                            static_cast<unsigned long long>(g.memoryUsage.localLimitMb),
+                            static_cast<unsigned long long>(g.memoryUsage.sharedUsedMb),
+                            autoOrderedGpus.front().name.c_str());
+                    }
+                }
             }
-            for (const auto& g : compliantGpus)
-            {
-                if (g.vendorId == 0x10DE) appendIfNew(g); // Discrete NVIDIA NVENC first (supports runtime bitrate!)
-            }
-            for (const auto& g : compliantGpus)
-            {
-                if (g.vendorId == 0x1002) appendIfNew(g); // AMD AMF second
-            }
-            if (capGpu)
-            {
-                appendIfNew(*capGpu);
-            }
-            for (const auto& g : compliantGpus)
+            for (const auto& g : autoOrderedGpus)
             {
                 appendIfNew(g);
             }
@@ -783,7 +879,7 @@ namespace osmium
                                     gpu.name.c_str(), cand.ffmpegName);
                             }
                             return finalizeOpenEncoder(cand, gpu.id, gpu.name,
-                                                       isCapGpu ? nullptr : createdDevice.Get());
+                                                       isCapGpu ? nullptr : createdDevice.Get(), &gpu);
                         }
                     }
 
