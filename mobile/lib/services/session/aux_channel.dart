@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../core/utils/platform_info.dart';
 import '../storage/storage_manager_service.dart';
+import 'aux_bulk_tcp.dart';
 
 enum AuxTransferType {
   clipboardText(1),
@@ -841,12 +842,20 @@ class AuxTransferChannel {
        _chunkRetransmitMs = reliableUnderlyingTransport ? 5000 : 120,
        _maxBurst = reliableUnderlyingTransport ? 24 : 24 {
     _sendRaw = sendRaw;
+    _bulkTcp = AuxBulkTcpAccelerator(
+      sendFileControl: _sendFileControlJson,
+      onIncomingLane: _serveIncomingBulkTcpLane,
+      isStandaloneFullSpeed: () => _standaloneFullSpeed,
+    );
     _pumpTimer = Timer.periodic(
       const Duration(milliseconds: 2),
       (_) => _pump(),
     );
     unawaited(_resolveDownloadDirectory());
   }
+
+  late final AuxBulkTcpAccelerator _bulkTcp;
+  bool get isBulkTcpActive => _bulkTcp.isActive;
 
   static const int _kindFeatureConfig = 1;
   static const int _kindFeatureConfigAck = 2;
@@ -1028,11 +1037,15 @@ class AuxTransferChannel {
         }
       } catch (_) {}
     }
-    final appDoc = await getApplicationDocumentsDirectory();
-    final fallback = Directory('${appDoc.path}/OsmiumReceived');
-    if (!fallback.existsSync()) fallback.createSync(recursive: true);
-    _downloadDirPath = fallback.path;
-    return _downloadDirPath;
+    try {
+      final appDoc = await getApplicationDocumentsDirectory();
+      final fallback = Directory('${appDoc.path}/OsmiumReceived');
+      if (!fallback.existsSync()) fallback.createSync(recursive: true);
+      _downloadDirPath = fallback.path;
+      return _downloadDirPath;
+    } catch (_) {
+      return _syncDownloadDir();
+    }
   }
 
   String _syncDownloadDir() {
@@ -1250,6 +1263,7 @@ class AuxTransferChannel {
       return;
     }
     final op = (env['op'] ?? '').toString();
+    if (_bulkTcp.handleFileControlMessage(env)) return;
     if (op == 'list_res' ||
         op == 'mkdir_res' ||
         op == 'pull_res' ||
@@ -1518,7 +1532,7 @@ class AuxTransferChannel {
         .where(StorageManagerService.isTransientUploadStagingPath)
         .toSet();
 
-    Future<void> workerLoop() async {
+    Future<void> workerLoop(int workerIdx) async {
       while (!_disposed && !group.isCancelled && !group.hasError) {
         while (group.isPaused && !group.isCancelled && !_disposed) {
           await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -1530,7 +1544,7 @@ class AuxTransferChannel {
         group.activeThreads++;
         _emitDirectTransfers();
         try {
-          final ok = await _sendDirectSegmentJob(group, job);
+          final ok = await _sendDirectSegmentJob(group, job, workerIdx);
           if (!ok) return;
           group.markSegmentCompleted(job.relPath, job.segCount);
           _emitDirectTransfers();
@@ -1542,7 +1556,7 @@ class AuxTransferChannel {
     }
 
     try {
-      await Future.wait(List.generate(lanes, (_) => workerLoop()));
+      await Future.wait(List.generate(lanes, (i) => workerLoop(i)));
     } finally {
       if (transientStagingPaths.isNotEmpty) {
         unawaited(
@@ -1570,9 +1584,287 @@ class AuxTransferChannel {
     _emitDirectTransfers();
   }
 
+  Future<bool> _trySendDirectSegmentViaBulkTcp(
+    _OutgoingDirectGroup group,
+    _DirectSegmentJob job,
+    Uint8List metaBytes,
+    int workerIdx,
+  ) async {
+    final conn = await _bulkTcp.acquireSenderLane(workerIdx);
+    if (conn == null) return false;
+
+    var laneHealthy = false;
+    RandomAccessFile? raf;
+    try {
+      final startBody = Uint8List(4 + metaBytes.length);
+      ByteData.sublistView(startBody).setUint32(0, metaBytes.length, Endian.little);
+      startBody.setAll(4, metaBytes);
+      await conn.writeFrame(AuxBulkTcpCrypto.frameSegStart, startBody);
+
+      var crcState = 0xFFFFFFFF;
+      if (!job.isDirectory && job.length > 0) {
+        raf = File(job.sourcePath).openSync(mode: FileMode.read);
+        raf.setPositionSync(job.offset);
+        final buf = Uint8List(AuxBulkTcpCrypto.bulkFramePayloadSize);
+        var remaining = job.length;
+        var lastPingMs = DateTime.now().millisecondsSinceEpoch;
+
+        while (remaining > 0) {
+          while (group.isPaused && !group.isCancelled && !_disposed) {
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            if (nowMs - lastPingMs >= 5000) {
+              lastPingMs = nowMs;
+              await conn.writeFrame(AuxBulkTcpCrypto.framePing, Uint8List(0));
+              await conn.flush();
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 80));
+          }
+          if (_disposed || group.isCancelled || group.hasError) {
+            await conn.writeFrame(AuxBulkTcpCrypto.frameSegCancel, Uint8List(0));
+            await conn.flush();
+            laneHealthy = true;
+            return true;
+          }
+
+          final want = math.min(buf.length, remaining);
+          final n = raf.readIntoSync(buf, 0, want);
+          if (n <= 0) throw const FileSystemException('Unexpected EOF');
+          final slice = n == buf.length ? buf : Uint8List.sublistView(buf, 0, n);
+          crcState = AuxBulkTcpCrypto.updateCrc32(crcState, slice);
+          await conn.writeFrame(AuxBulkTcpCrypto.frameSegData, slice);
+
+          remaining -= n;
+          if (group.addTransferredBytes(n)) {
+            _emitDirectTransfers();
+            _progressCtrl.add(
+              AuxTransferProgressEvent(
+                isOutgoing: true,
+                type: AuxTransferType.fileSegment,
+                summaryName: group.displayName,
+                transferredBytes: group.transferredBytes,
+                totalBytes: group.totalBytes,
+                completed: false,
+              ),
+            );
+          }
+        }
+      }
+
+      final endBody = Uint8List(4);
+      ByteData.sublistView(endBody).setUint32(
+        0,
+        AuxBulkTcpCrypto.finalizeCrc32(crcState),
+        Endian.little,
+      );
+      await conn.writeFrame(AuxBulkTcpCrypto.frameSegEnd, endBody);
+      await conn.flush();
+
+      while (true) {
+        final resp = await conn.readFrame(timeout: const Duration(seconds: 30));
+        if (resp == null) return false;
+        if (resp.kind == AuxBulkTcpCrypto.framePing) continue;
+        if (resp.kind == AuxBulkTcpCrypto.frameSegAck && resp.body.isNotEmpty) {
+          laneHealthy = true;
+          return resp.body[0] == 1;
+        }
+        return false;
+      }
+    } catch (_) {
+      return false;
+    } finally {
+      try {
+        raf?.closeSync();
+      } catch (_) {}
+      if (laneHealthy) {
+        _bulkTcp.returnSenderLane(conn);
+      } else {
+        conn.dispose();
+      }
+    }
+  }
+
+  Future<void> _serveIncomingBulkTcpLane(AuxBulkTcpSecureConn conn) async {
+    _IncomingDirectGroup? activeGroup;
+    _IncomingDirectFileState? activeFile;
+    _DirectSegmentMeta? activeMeta;
+    var writePos = 0;
+    var segWritten = 0;
+    var crcState = 0xFFFFFFFF;
+
+    void releaseActive() {
+      if (activeGroup != null) {
+        activeGroup!.activeSegments = math.max(0, activeGroup!.activeSegments - 1);
+      }
+      activeGroup = null;
+      activeFile = null;
+      activeMeta = null;
+      writePos = 0;
+      segWritten = 0;
+      crcState = 0xFFFFFFFF;
+    }
+
+    try {
+      while (!_disposed && conn.isAlive) {
+        final frame = await conn.readFrame();
+        if (frame == null) break;
+
+        if (frame.kind == AuxBulkTcpCrypto.framePing) {
+          await conn.writeFrame(AuxBulkTcpCrypto.framePing, Uint8List(0));
+          await conn.flush();
+          continue;
+        }
+
+        if (frame.kind == AuxBulkTcpCrypto.frameSegStart) {
+          releaseActive();
+          if (frame.body.length < 4) break;
+          final metaLen = ByteData.sublistView(frame.body).getUint32(0, Endian.little);
+          if (metaLen <= 0 || 4 + metaLen > frame.body.length) break;
+          final rawJson = utf8.decode(
+            Uint8List.sublistView(frame.body, 4, 4 + metaLen),
+            allowMalformed: true,
+          );
+          final decoded = jsonDecode(rawJson);
+          if (decoded is! Map<String, dynamic>) break;
+          final meta = _DirectSegmentMeta.fromJson(decoded);
+          if (meta == null) break;
+
+          final baseDir = _syncDownloadDir();
+          final grp = _directIncomingGroups.putIfAbsent(
+            meta.groupId,
+            () => _IncomingDirectGroup(
+              groupId: meta.groupId,
+              displayName: meta.groupDisplayName,
+              isFolder: meta.groupIsFolder,
+              totalFiles: meta.groupTotalFiles,
+              totalBytes: meta.groupTotalBytes,
+              baseDownloadDir: baseDir,
+              writeBufCap: _writeBufferBytes,
+            ),
+          );
+          activeMeta = meta;
+          activeGroup = grp;
+          grp.activeSegments++;
+          writePos = meta.offset;
+          segWritten = 0;
+          crcState = 0xFFFFFFFF;
+
+          if (meta.isDirectory) {
+            grp.ensureDirectory(meta.relPath);
+          } else {
+            activeFile = grp.getOrOpenFile(
+              meta.relPath,
+              meta.fileSize,
+              meta.segCount,
+            );
+          }
+          _emitDirectTransfers();
+          continue;
+        }
+
+        if (frame.kind == AuxBulkTcpCrypto.frameSegData) {
+          if (activeMeta == null || activeGroup == null) break;
+          if (!activeMeta!.isDirectory && activeFile != null && frame.body.isNotEmpty) {
+            activeFile!.writeAt(writePos, frame.body);
+            writePos += frame.body.length;
+            segWritten += frame.body.length;
+            crcState = AuxBulkTcpCrypto.updateCrc32(crcState, frame.body);
+            if (activeGroup!.addReceivedBytes(frame.body.length)) {
+              _emitDirectTransfers();
+              _progressCtrl.add(
+                AuxTransferProgressEvent(
+                  isOutgoing: false,
+                  type: AuxTransferType.fileSegment,
+                  summaryName: activeGroup!.displayName,
+                  transferredBytes: activeGroup!.transferredBytes,
+                  totalBytes: activeGroup!.totalBytes,
+                  completed: false,
+                ),
+              );
+            }
+          }
+          continue;
+        }
+
+        if (frame.kind == AuxBulkTcpCrypto.frameSegCancel) {
+          activeGroup?.cancel();
+          _emitDirectTransfers();
+          releaseActive();
+          continue;
+        }
+
+        if (frame.kind == AuxBulkTcpCrypto.frameSegEnd) {
+          if (activeMeta == null || activeGroup == null || frame.body.length < 4) {
+            break;
+          }
+          final expectedCrc = ByteData.sublistView(frame.body).getUint32(0, Endian.little);
+          final actualCrc = AuxBulkTcpCrypto.finalizeCrc32(crcState);
+          final crcOk = expectedCrc == actualCrc &&
+              (activeMeta!.isDirectory || segWritten == activeMeta!.length);
+
+          final ack = Uint8List(9);
+          ack[0] = crcOk ? 1 : 0;
+          final ackBd = ByteData.sublistView(ack);
+          ackBd.setUint32(1, segWritten & 0xFFFFFFFF, Endian.little);
+          ackBd.setUint32(5, (segWritten ~/ 0x100000000) & 0xFFFFFFFF, Endian.little);
+          await conn.writeFrame(AuxBulkTcpCrypto.frameSegAck, ack);
+          await conn.flush();
+
+          if (crcOk) {
+            final grp = activeGroup!;
+            final file = activeFile;
+            final isDir = activeMeta!.isDirectory;
+            releaseActive();
+            if (file != null && file.markSegmentComplete()) {
+              if (grp.onFileCompleted(file.finalPath)) {
+                _filesReceivedCtrl.add(List<String>.from(grp.completedPaths));
+                _progressCtrl.add(
+                  AuxTransferProgressEvent(
+                    isOutgoing: false,
+                    type: AuxTransferType.fileSegment,
+                    summaryName: grp.displayName,
+                    transferredBytes: grp.totalBytes,
+                    totalBytes: grp.totalBytes,
+                    completed: true,
+                  ),
+                );
+              }
+            } else if (file == null &&
+                isDir &&
+                grp.totalBytes == 0 &&
+                grp.files.isEmpty &&
+                grp.activeSegments == 0) {
+              final dirPath = grp.savedPath ?? grp.baseDownloadDir;
+              if (grp.onFileCompleted(dirPath)) {
+                _filesReceivedCtrl.add(List<String>.from(grp.completedPaths));
+                _progressCtrl.add(
+                  AuxTransferProgressEvent(
+                    isOutgoing: false,
+                    type: AuxTransferType.fileSegment,
+                    summaryName: grp.displayName,
+                    transferredBytes: 0,
+                    totalBytes: 0,
+                    completed: true,
+                  ),
+                );
+              }
+            }
+            _emitDirectTransfers();
+          } else {
+            releaseActive();
+          }
+        }
+      }
+    } catch (_) {
+    } finally {
+      releaseActive();
+      conn.dispose();
+    }
+  }
+
   Future<bool> _sendDirectSegmentJob(
     _OutgoingDirectGroup group,
     _DirectSegmentJob job,
+    int workerIdx,
   ) async {
     final meta = _DirectSegmentMeta(
       groupId: group.groupId,
@@ -1589,7 +1881,14 @@ class AuxTransferChannel {
       segCount: job.segCount,
       targetDir: group.targetDirectory,
     );
-    final metaBytes = utf8.encode(jsonEncode(meta.toJson()));
+    final metaBytes = Uint8List.fromList(utf8.encode(jsonEncode(meta.toJson())));
+
+    // FastP2P Direct Bulk TCP fast-path (64KB ChaCha20+HMAC frames over direct
+    // kernel TCP, isolated from video UDP, transparent instant fallback to KCP!)
+    if (await _trySendDirectSegmentViaBulkTcp(group, job, metaBytes, workerIdx)) {
+      return !group.isCancelled && !group.hasError;
+    }
+
     final hdr = Uint8List(4 + metaBytes.length);
     ByteData.sublistView(hdr).setUint32(0, metaBytes.length, Endian.little);
     hdr.setAll(4, metaBytes);
@@ -2645,6 +2944,7 @@ class AuxTransferChannel {
 
   void dispose() {
     _disposed = true;
+    _bulkTcp.dispose();
     _pumpTimer?.cancel();
     for (final tr in _outgoing.values) {
       tr.closeStream();

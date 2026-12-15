@@ -9,6 +9,7 @@ using System.Text;
 using System.Xml.Linq;
 using Microsoft.Win32;
 using Osmium.Core.Models;
+using Osmium.Core.Network;
 
 namespace Osmium.Core.Services;
 
@@ -104,6 +105,14 @@ public sealed class NetworkAutoConfigService : IDisposable
     private string? _activeUpnpControlUrl;
     private string? _activeUpnpServiceType;
     private int _activeUpnpExternalPort;
+    private int _activeUpnpExternalTcpPort;
+    private string? _activePcpGatewayIp;
+    private string? _activePcpLocalIp;
+    private byte[]? _activePcpNonceUdp;
+    private byte[]? _activePcpNonceTcp;
+    private int _activePcpInternalPort;
+    private bool _activeMappedViaPcp;
+    private bool _activeMappedViaNatPmp;
 
     public NetworkReadinessSnapshot CurrentSnapshot { get; private set; } = new();
     public event Action<NetworkReadinessSnapshot>? ReadinessChanged;
@@ -209,7 +218,7 @@ public sealed class NetworkAutoConfigService : IDisposable
             var net = _settings.Settings.Network;
 
             // 1. Scan local direct network channels
-            var (hasLan, hasTs, hasMesh, hasV6, channels, primaryLanIp) = ScanDirectChannels();
+            var (hasLan, hasTs, hasMesh, hasV6, channels, primaryLanIp, primaryGatewayIp) = ScanDirectChannels();
 
             // 2. Check Windows Firewall rules (and auto-add silently if already elevated)
             bool fwAllowed = CheckFirewallRulesExist();
@@ -248,19 +257,39 @@ public sealed class NetworkAutoConfigService : IDisposable
             {
                 upnpAttempted = true;
                 var upnpRes = await TryMapUpnpPortAsync(primaryLanIp, preferredPort, ct);
+                if (!upnpRes.Mapped && !string.IsNullOrEmpty(primaryGatewayIp))
+                {
+                    var pcpRes = await TryMapPcpOrNatPmpPortAsync(primaryLanIp, primaryGatewayIp, preferredPort, ct);
+                    if (pcpRes.Mapped)
+                    {
+                        upnpRes = pcpRes;
+                    }
+                }
                 upnpRouter = upnpRes.RouterName;
                 if (upnpRes.Mapped && !string.IsNullOrEmpty(upnpRes.ExternalIp))
                 {
+                    int mappedUdpPort = upnpRes.ExternalUdpPort > 0 ? upnpRes.ExternalUdpPort : preferredPort;
                     upnpBehindCgnat = !IsPublicRoutableIpv4(upnpRes.ExternalIp);
                     if (!upnpBehindCgnat)
                     {
                         upnpMapped = true;
-                        upnpEndpoint = $"{upnpRes.ExternalIp}:{preferredPort}";
+                        upnpEndpoint = $"{upnpRes.ExternalIp}:{mappedUdpPort}";
                         Environment.SetEnvironmentVariable("OSMIUM_UPNP_INTERNAL_PORT", preferredPort.ToString());
                         Environment.SetEnvironmentVariable("OSMIUM_UPNP_EXTERNAL_ENDPOINT", upnpEndpoint);
+                        if (upnpRes.ExternalTcpPort > 0)
+                        {
+                            Environment.SetEnvironmentVariable("OSMIUM_UPNP_TCP_INTERNAL_PORT", preferredPort.ToString());
+                            Environment.SetEnvironmentVariable("OSMIUM_UPNP_TCP_EXTERNAL_ENDPOINT", $"{upnpRes.ExternalIp}:{upnpRes.ExternalTcpPort}");
+                        }
+                        else
+                        {
+                            Environment.SetEnvironmentVariable("OSMIUM_UPNP_TCP_INTERNAL_PORT", null);
+                            Environment.SetEnvironmentVariable("OSMIUM_UPNP_TCP_EXTERNAL_ENDPOINT", null);
+                        }
+                        string protoTag = string.IsNullOrEmpty(upnpRes.ProtocolLabel) ? "UPnP" : upnpRes.ProtocolLabel;
                         upnpSummary = string.IsNullOrEmpty(upnpRouter)
-                            ? $"映射成功 · {upnpEndpoint}"
-                            : $"映射成功 ({upnpRouter}) · {upnpEndpoint}";
+                            ? $"{protoTag} 映射成功 · {upnpEndpoint}"
+                            : $"{protoTag} 映射成功 ({upnpRouter}) · {upnpEndpoint}";
                     }
                     else
                     {
@@ -272,7 +301,7 @@ public sealed class NetworkAutoConfigService : IDisposable
                 {
                     ClearUpnpEnv();
                     upnpSummary = string.IsNullOrEmpty(upnpRes.Detail)
-                        ? "未发现支持 UPnP 的路由器（将使用双端 STUN + 生日打洞）"
+                        ? "未发现支持 UPnP / PCP / NAT-PMP 的路由器（将使用双端 STUN + 生日打洞）"
                         : upnpRes.Detail;
                 }
             }
@@ -559,7 +588,7 @@ exit 0
         }
     }
 
-    private static (bool HasLan, bool HasTailscale, bool HasOtherMesh, bool HasGlobalV6, List<string> Channels, string PrimaryLanIp)
+    private static (bool HasLan, bool HasTailscale, bool HasOtherMesh, bool HasGlobalV6, List<string> Channels, string PrimaryLanIp, string PrimaryGatewayIp)
         ScanDirectChannels()
     {
         bool hasLan = false;
@@ -567,6 +596,7 @@ exit 0
         bool hasMesh = false;
         bool hasV6 = false;
         string primaryLanIp = string.Empty;
+        string primaryGatewayIp = string.Empty;
         var meshNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         try
@@ -584,9 +614,10 @@ exit 0
                 if (isProxyOrVirt) continue;
 
                 var ipProps = nic.GetIPProperties();
-                bool hasGateway = ipProps.GatewayAddresses.Any(g =>
-                    g.Address.AddressFamily == AddressFamily.InterNetwork &&
-                    !IPAddress.Any.Equals(g.Address));
+                var gwAddr = ipProps.GatewayAddresses
+                    .Select(g => g.Address)
+                    .FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.Any.Equals(a));
+                bool hasGateway = gwAddr != null;
 
                 foreach (var ua in ipProps.UnicastAddresses)
                 {
@@ -617,6 +648,10 @@ exit 0
                             if (string.IsNullOrEmpty(primaryLanIp) || hasGateway)
                             {
                                 primaryLanIp = ua.Address.ToString();
+                                if (gwAddr != null)
+                                {
+                                    primaryGatewayIp = gwAddr.ToString();
+                                }
                             }
                         }
                     }
@@ -646,7 +681,7 @@ exit 0
         if (hasV6) channels.Add("公网 IPv6");
         channels.Add("P2P 打洞");
 
-        return (hasLan, hasTs, hasMesh, hasV6, channels, primaryLanIp);
+        return (hasLan, hasTs, hasMesh, hasV6, channels, primaryLanIp, primaryGatewayIp);
     }
 
     private static (bool WolReady, bool FastStartupDisabled, string Summary) CheckWolReadiness()
@@ -690,7 +725,14 @@ exit 0
         return (wolReady, fastStartupDisabled, summary);
     }
 
-    private sealed record UpnpMapResult(bool Mapped, string ExternalIp, string RouterName, string Detail);
+    private sealed record UpnpMapResult(
+        bool Mapped,
+        string ExternalIp,
+        string RouterName,
+        string Detail,
+        int ExternalUdpPort = 0,
+        int ExternalTcpPort = 0,
+        string ProtocolLabel = "UPnP");
 
     private async Task<UpnpMapResult> TryMapUpnpPortAsync(string localLanIp, int port, CancellationToken ct)
     {
@@ -700,7 +742,7 @@ exit 0
             if (string.IsNullOrEmpty(locationUrl))
             {
                 return new UpnpMapResult(false, string.Empty, string.Empty,
-                    "未发现开启 UPnP 的路由器（将自动使用双端 STUN + 生日打洞）");
+                    "未发现开启 UPnP 的路由器（将自动尝试 PCP / NAT-PMP 与双端打洞）");
             }
 
             string descXml = await _upnpHttp.GetStringAsync(locationUrl, ct);
@@ -714,17 +756,22 @@ exit 0
             string extIp = await QueryUpnpExternalIpAsync(controlUrl, serviceType, ct);
 
             // Try 3600s lease first; some home routers require lease=0 (permanent until deleted)
-            bool mapped = await SendAddPortMappingAsync(controlUrl, serviceType, localLanIp, port, 3600, ct) ||
-                          await SendAddPortMappingAsync(controlUrl, serviceType, localLanIp, port, 0, ct);
-            if (!mapped)
+            bool mappedUdp = await SendAddPortMappingAsync(controlUrl, serviceType, localLanIp, port, "UDP", 3600, ct) ||
+                             await SendAddPortMappingAsync(controlUrl, serviceType, localLanIp, port, "UDP", 0, ct);
+            if (!mappedUdp)
             {
                 return new UpnpMapResult(false, extIp, friendlyName,
                     "路由器拒绝了 UPnP 映射（可能已关闭或端口冲突）");
             }
 
+            // Also map TCP on the same port best-effort for FastP2P Direct Bulk TCP file transfer!
+            bool mappedTcp = await SendAddPortMappingAsync(controlUrl, serviceType, localLanIp, port, "TCP", 3600, ct) ||
+                             await SendAddPortMappingAsync(controlUrl, serviceType, localLanIp, port, "TCP", 0, ct);
+
             _activeUpnpControlUrl = controlUrl;
             _activeUpnpServiceType = serviceType;
             _activeUpnpExternalPort = port;
+            _activeUpnpExternalTcpPort = mappedTcp ? port : 0;
 
             if (string.IsNullOrEmpty(extIp))
             {
@@ -732,7 +779,7 @@ exit 0
                     "已添加 UPnP 端口映射，但未获取到路由器公网 IP");
             }
 
-            return new UpnpMapResult(true, extIp, friendlyName, string.Empty);
+            return new UpnpMapResult(true, extIp, friendlyName, string.Empty, port, mappedTcp ? port : 0, "UPnP");
         }
         catch (OperationCanceledException)
         {
@@ -742,8 +789,112 @@ exit 0
         {
             _log.Warn($"UPnP IGD mapping failed: {ex.Message}");
             return new UpnpMapResult(false, string.Empty, string.Empty,
-                "未发现可用 UPnP 路由器（将使用双端 STUN + 生日打洞）");
+                "未发现可用 UPnP 路由器（将使用 PCP / NAT-PMP 与双端 STUN 打洞）");
         }
+    }
+
+    private async Task<UpnpMapResult> TryMapPcpOrNatPmpPortAsync(
+        string localLanIp, string gatewayIp, int port, CancellationToken ct)
+    {
+        if (!IPAddress.TryParse(localLanIp, out var localAddr) ||
+            !IPAddress.TryParse(gatewayIp, out var gwAddr) ||
+            localAddr.AddressFamily != AddressFamily.InterNetwork ||
+            gwAddr.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return new UpnpMapResult(false, string.Empty, string.Empty, string.Empty);
+        }
+
+        var gwEp = new IPEndPoint(gwAddr, PcpNatPmpCodec.GatewayPort);
+
+        async Task<byte[]?> UdpExchangeAsync(UdpClient client, byte[] payload, int timeoutMs)
+        {
+            try
+            {
+                await client.SendAsync(payload, payload.Length, gwEp);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(timeoutMs);
+                var res = await client.ReceiveAsync(cts.Token);
+                if (res.RemoteEndPoint.Address.Equals(gwAddr))
+                {
+                    return res.Buffer;
+                }
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
+        try
+        {
+            using var udp = new UdpClient(new IPEndPoint(localAddr, 0));
+
+            // 1) Try PCP (RFC 6887) first: returns both external IP and mapped port in 1 RTT!
+            byte[] nonceUdp = _activePcpNonceUdp is { Length: 12 } ? _activePcpNonceUdp : RandomNumberGenerator.GetBytes(12);
+            byte[] pcpUdpReq = PcpNatPmpCodec.BuildPcpMapRequest(localAddr, port, port, isTcp: false, lifetimeSeconds: 3600, nonceUdp);
+            byte[]? pcpUdpResp = await UdpExchangeAsync(udp, pcpUdpReq, 450);
+            if (pcpUdpResp != null &&
+                PcpNatPmpCodec.TryParsePcpMapResponse(pcpUdpResp, nonceUdp, isTcp: false, port,
+                    out var pcpExtIp, out int pcpExtUdpPort, out _))
+            {
+                byte[] nonceTcp = _activePcpNonceTcp is { Length: 12 } ? _activePcpNonceTcp : RandomNumberGenerator.GetBytes(12);
+                byte[] pcpTcpReq = PcpNatPmpCodec.BuildPcpMapRequest(localAddr, port, port, isTcp: true, lifetimeSeconds: 3600, nonceTcp);
+                byte[]? pcpTcpResp = await UdpExchangeAsync(udp, pcpTcpReq, 350);
+                int pcpExtTcpPort = 0;
+                if (pcpTcpResp != null &&
+                    PcpNatPmpCodec.TryParsePcpMapResponse(pcpTcpResp, nonceTcp, isTcp: true, port,
+                        out _, out int mappedTcp, out _))
+                {
+                    pcpExtTcpPort = mappedTcp;
+                }
+
+                _activePcpGatewayIp = gatewayIp;
+                _activePcpLocalIp = localLanIp;
+                _activePcpNonceUdp = nonceUdp;
+                _activePcpNonceTcp = pcpExtTcpPort > 0 ? nonceTcp : null;
+                _activePcpInternalPort = port;
+                _activeMappedViaPcp = true;
+                _activeMappedViaNatPmp = false;
+                _log.Info($"PCP (RFC 6887) mapped UDP={pcpExtIp}:{pcpExtUdpPort} TCP={pcpExtTcpPort} via {gatewayIp}");
+                return new UpnpMapResult(true, pcpExtIp.ToString(), $"PCP {gatewayIp}", string.Empty,
+                    pcpExtUdpPort, pcpExtTcpPort, "PCP");
+            }
+
+            // 2) Try NAT-PMP (RFC 6886) fallback
+            byte[] pmpAddrResp = await UdpExchangeAsync(udp, PcpNatPmpCodec.BuildNatPmpPublicAddressRequest(), 400) ?? [];
+            if (PcpNatPmpCodec.TryParseNatPmpPublicAddressResponse(pmpAddrResp, out var pmpExtIp))
+            {
+                byte[] pmpUdpReq = PcpNatPmpCodec.BuildNatPmpMapRequest(port, port, isTcp: false, lifetimeSeconds: 3600);
+                byte[]? pmpUdpResp = await UdpExchangeAsync(udp, pmpUdpReq, 400);
+                if (pmpUdpResp != null &&
+                    PcpNatPmpCodec.TryParseNatPmpMapResponse(pmpUdpResp, isTcp: false, port, out int pmpExtUdpPort, out _))
+                {
+                    byte[] pmpTcpReq = PcpNatPmpCodec.BuildNatPmpMapRequest(port, port, isTcp: true, lifetimeSeconds: 3600);
+                    byte[]? pmpTcpResp = await UdpExchangeAsync(udp, pmpTcpReq, 350);
+                    int pmpExtTcpPort = 0;
+                    if (pmpTcpResp != null &&
+                        PcpNatPmpCodec.TryParseNatPmpMapResponse(pmpTcpResp, isTcp: true, port, out int mappedTcp, out _))
+                    {
+                        pmpExtTcpPort = mappedTcp;
+                    }
+
+                    _activePcpGatewayIp = gatewayIp;
+                    _activePcpLocalIp = localLanIp;
+                    _activePcpInternalPort = port;
+                    _activeMappedViaPcp = false;
+                    _activeMappedViaNatPmp = true;
+                    _log.Info($"NAT-PMP (RFC 6886) mapped UDP={pmpExtIp}:{pmpExtUdpPort} TCP={pmpExtTcpPort} via {gatewayIp}");
+                    return new UpnpMapResult(true, pmpExtIp.ToString(), $"NAT-PMP {gatewayIp}", string.Empty,
+                        pmpExtUdpPort, pmpExtTcpPort, "NAT-PMP");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Info($"PCP/NAT-PMP probe via {gatewayIp} did not succeed: {ex.Message}");
+        }
+
+        return new UpnpMapResult(false, string.Empty, string.Empty, string.Empty);
     }
 
     private static async Task<string?> DiscoverIgdLocationAsync(string localLanIp, CancellationToken ct)
@@ -865,7 +1016,7 @@ exit 0
     }
 
     private async Task<bool> SendAddPortMappingAsync(
-        string controlUrl, string serviceType, string internalIp, int port, int leaseSeconds, CancellationToken ct)
+        string controlUrl, string serviceType, string internalIp, int port, string protocol, int leaseSeconds, CancellationToken ct)
     {
         string body =
             "<?xml version=\"1.0\"?>" +
@@ -874,7 +1025,7 @@ exit 0
             $"<u:AddPortMapping xmlns:u=\"{serviceType}\">" +
             "<NewRemoteHost></NewRemoteHost>" +
             $"<NewExternalPort>{port}</NewExternalPort>" +
-            "<NewProtocol>UDP</NewProtocol>" +
+            $"<NewProtocol>{protocol}</NewProtocol>" +
             $"<NewInternalPort>{port}</NewInternalPort>" +
             $"<NewInternalClient>{internalIp}</NewInternalClient>" +
             "<NewEnabled>1</NewEnabled>" +
@@ -895,28 +1046,72 @@ exit 0
         string? url = _activeUpnpControlUrl;
         string? st = _activeUpnpServiceType;
         int port = _activeUpnpExternalPort;
-        if (string.IsNullOrEmpty(url) || string.IsNullOrEmpty(st) || port <= 0) return;
-
-        try
+        int tcpPort = _activeUpnpExternalTcpPort;
+        if (!string.IsNullOrEmpty(url) && !string.IsNullOrEmpty(st) && port > 0)
         {
-            string body =
-                "<?xml version=\"1.0\"?>" +
-                "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
-                "<s:Body>" +
-                $"<u:DeletePortMapping xmlns:u=\"{st}\">" +
-                "<NewRemoteHost></NewRemoteHost>" +
-                $"<NewExternalPort>{port}</NewExternalPort>" +
-                "<NewProtocol>UDP</NewProtocol>" +
-                "</u:DeletePortMapping>" +
-                "</s:Body></s:Envelope>";
-            using var req = new HttpRequestMessage(HttpMethod.Post, url);
-            req.Headers.Add("SOAPACTION", $"\"{st}#DeletePortMapping\"");
-            req.Content = new StringContent(body, Encoding.UTF8, "text/xml");
-            using var cts = new CancellationTokenSource(800);
-            _upnpHttp.SendAsync(req, cts.Token).GetAwaiter().GetResult();
+            void DeleteProto(int extPort, string proto)
+            {
+                try
+                {
+                    string body =
+                        "<?xml version=\"1.0\"?>" +
+                        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+                        "<s:Body>" +
+                        $"<u:DeletePortMapping xmlns:u=\"{st}\">" +
+                        "<NewRemoteHost></NewRemoteHost>" +
+                        $"<NewExternalPort>{extPort}</NewExternalPort>" +
+                        $"<NewProtocol>{proto}</NewProtocol>" +
+                        "</u:DeletePortMapping>" +
+                        "</s:Body></s:Envelope>";
+                    using var req = new HttpRequestMessage(HttpMethod.Post, url);
+                    req.Headers.Add("SOAPACTION", $"\"{st}#DeletePortMapping\"");
+                    req.Content = new StringContent(body, Encoding.UTF8, "text/xml");
+                    using var cts = new CancellationTokenSource(800);
+                    _upnpHttp.SendAsync(req, cts.Token).GetAwaiter().GetResult();
+                }
+                catch
+                {
+                }
+            }
+            DeleteProto(port, "UDP");
+            if (tcpPort > 0) DeleteProto(tcpPort, "TCP");
         }
-        catch
+
+        if ((_activeMappedViaPcp || _activeMappedViaNatPmp) &&
+            !string.IsNullOrEmpty(_activePcpGatewayIp) &&
+            !string.IsNullOrEmpty(_activePcpLocalIp) &&
+            _activePcpInternalPort > 0 &&
+            IPAddress.TryParse(_activePcpGatewayIp, out var gwAddr) &&
+            IPAddress.TryParse(_activePcpLocalIp, out var localAddr))
         {
+            try
+            {
+                using var udp = new UdpClient(new IPEndPoint(localAddr, 0));
+                var gwEp = new IPEndPoint(gwAddr, PcpNatPmpCodec.GatewayPort);
+                if (_activeMappedViaPcp)
+                {
+                    if (_activePcpNonceUdp is { Length: 12 })
+                    {
+                        byte[] delUdp = PcpNatPmpCodec.BuildPcpMapRequest(localAddr, _activePcpInternalPort, 0, false, 0, _activePcpNonceUdp);
+                        udp.Send(delUdp, delUdp.Length, gwEp);
+                    }
+                    if (_activePcpNonceTcp is { Length: 12 })
+                    {
+                        byte[] delTcp = PcpNatPmpCodec.BuildPcpMapRequest(localAddr, _activePcpInternalPort, 0, true, 0, _activePcpNonceTcp);
+                        udp.Send(delTcp, delTcp.Length, gwEp);
+                    }
+                }
+                else if (_activeMappedViaNatPmp)
+                {
+                    byte[] delUdp = PcpNatPmpCodec.BuildNatPmpMapRequest(_activePcpInternalPort, 0, false, 0);
+                    udp.Send(delUdp, delUdp.Length, gwEp);
+                    byte[] delTcp = PcpNatPmpCodec.BuildNatPmpMapRequest(_activePcpInternalPort, 0, true, 0);
+                    udp.Send(delTcp, delTcp.Length, gwEp);
+                }
+            }
+            catch
+            {
+            }
         }
     }
 
@@ -924,6 +1119,8 @@ exit 0
     {
         Environment.SetEnvironmentVariable("OSMIUM_UPNP_INTERNAL_PORT", null);
         Environment.SetEnvironmentVariable("OSMIUM_UPNP_EXTERNAL_ENDPOINT", null);
+        Environment.SetEnvironmentVariable("OSMIUM_UPNP_TCP_INTERNAL_PORT", null);
+        Environment.SetEnvironmentVariable("OSMIUM_UPNP_TCP_EXTERNAL_ENDPOINT", null);
     }
 
     private static bool IsPublicRoutableIpv4(string ipStr)

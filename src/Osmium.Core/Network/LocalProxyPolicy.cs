@@ -82,10 +82,8 @@ public sealed class LocalProxyPolicy : IWebProxy
                     name.Contains("nekobox") || desc.Contains("nekobox") ||
                     name.Contains("shadowsocks") || desc.Contains("shadowsocks") ||
                     name.Contains("wintun") || desc.Contains("wintun") ||
-                    name.Contains("wireguard") || desc.Contains("wireguard") ||
                     name.Contains("openvpn") || desc.Contains("openvpn") ||
                     name.Contains("tap-windows") || desc.Contains("tap-windows") ||
-                    name.Contains("zerotier") || desc.Contains("zerotier") ||
                     name.Contains("nordlynx") || desc.Contains("nordlynx") ||
                     name.Contains("proton") || desc.Contains("proton") ||
                     name.Contains("mullvad") || desc.Contains("mullvad") ||

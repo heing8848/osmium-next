@@ -1,29 +1,29 @@
 {
-  "version": "next-2.31",
-  "buildNumber": 60,
+  "version": "next-2.32",
+  "buildNumber": 61,
   "releasedAt": "2026-12-16",
-  "notes": "Osmium Next next-2.31 远程自动切换 Windows Hello 面部识别 -> PIN/密钥与开机/锁屏自动填密专项更新：\n1. 远程操控自动切换 Windows Hello 面部识别（Face ID）-> PIN/密钥，断开自动切回 Face ID：交互式远控建立时，通过 OsmiumSvc（SYSTEM 权限）自动临时禁用 FaceCredentialProvider / WinBio 生物识别凭据提供程序并写入崩溃安全日志（AuxOnly 纯文件传输绝不触发），使 Windows 安全中心（查看密码 / 通行密钥）、UAC 与锁屏/开机登录界面直接弹出 PIN/密钥输入框而无需等待红外人脸超时；断连瞬间立即精准还原，并内置进程租约看门狗与服务启停自愈机制，即便异常闪退、强杀或断电重启后也能 100% 自动恢复原样 Face ID；\n2. 根治刚开机登录与锁屏界面自动输入密码必错（而桌面查看密码正常）的全部根因：① 修复开机未登录态（WTSConnected/空用户名）被误判为 UAC 而非锁屏；② 被控端实时上报 lockScreenPrefersPin，主控端（Windows/Android/iOS/macOS）在 Windows Hello 锁屏与 UAC 上自动优先匹配 PIN 密钥而非误填系统账户密码；③ 将锁屏唤醒键由 VK_SPACE 改为 VK_BACK（杜绝输入框已展开时误输入前置空格或误点按钮），填入前自动 Ctrl+A + Backspace 清空残留；④ 安全桌面（Winlogon/LogonUI/CredentialUIBroker）改用带 CapsLock 补偿、US 硬件扫描码的节拍逐字注入，杜绝 0ms KEYEVENTF_UNICODE 爆发丢字与重复数字粘连；⑤ 凭据与回车以单包原子发送，主机在 PIN 已自动解锁时自动跳过多余回车。",
+  "notes": "Osmium Next next-2.32 融合 FastP2P 核心 NAT4 穿透与文件传输 Direct Bulk TCP 满速引擎更新：\n1. 引入 FastP2P 级多 STUN NAT 分类、步长预测与持久化微突发打洞池（全 6 平台同步升级）：Windows (`OsmiumTransport`) 与 Android / iOS-iPhone&iPad / macOS / 鸿蒙共享内核 (`MobileTransport`) 升级为多 STUN 服务器并发探测（支持 RFC 5389 OTHER-ADDRESS / CHANGED-ADDRESS），精准识别 Cone / 递增对称（带精确端口步长 Δport）/ 随机对称 / 多出口 CGNAT（保留最多 4 个公网出口叶片）并向下兼容广播至对端；生日打洞池扩容至 Windows 192 端口 / 移动端 128 端口（Cone ↔ 随机对称穿透率从 ~7.6% 跃升至 87%~98%），且跨 Attempt 1→2 持久化保活所有 NAT 洞口，采用步长引导 + 1:1 交错 CSPRNG 随机端口 + 24 包微突发限速避免光猫流控丢包，双方皆为随机对称且无 LAN/IPv6/Tailscale 通道时 900ms 快速切入中继；\n2. 新增零依赖 PCP (RFC 6887) + NAT-PMP (RFC 6886) 路由器自动端口映射（同时映射 UDP + TCP），并在移动端/Apple/鸿蒙补齐 Fake-IP 直连 DNS A 绕过、Tailscale IPv6 (`ts6`) 识别与 RTT 感知最优路径择优，修复 Windows WebRTC 误过滤 WireGuard/ZeroTier；\n3. 面向文件传输深度善用 FastP2P 直连大块流模式（FastP2P Direct Bulk TCP 加速引擎）：Windows C# 与移动端/Apple/鸿蒙 Dart 双端实现位级互通的 E2EE Direct Bulk TCP 文件传输管道（RFC 8439 ChaCha20 + HMAC-SHA256 端到端加密、64KB 大帧、4MB 缓冲区、独立多通道并行、完全绕开视频 UDP 通道与运营商 UDP QoS 限速），支持局域网/Tailscale/IPv6/UPnP·PCP 映射端口直连与 TCP Simultaneous Open 同时打开，独立文件传输跑满内核 BBR/CUBIC 与网卡 TSO/LRO 硬件卸载，远控中传大文件对 4K 视频零卡顿；遇到老版本或严格 NAT4 时 0 报错无缝自动回退至升级后的 NAT4 KCP `conv=2` 通道。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 60,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-Android.apk"
+    "versionCode": 61,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-Android.apk"
   },
   "macos": {
-    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-macOS-arm64.dmg",
-    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-macOS-arm64.dmg",
-    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-macOS-x86_64.dmg",
-    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-macOS-x86_64.dmg"
+    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-macOS-arm64.dmg",
+    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-macOS-arm64.dmg",
+    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-macOS-x86_64.dmg",
+    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-macOS-x86_64.dmg"
   },
   "ios": {
-    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-iOS-iPhone-iPad.ipa",
-    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-iOS-iPhone-iPad.ipa"
+    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-iOS-iPhone-iPad.ipa",
+    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-iOS-iPhone-iPad.ipa"
   },
   "harmonyos": {
-    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-HarmonyOS-NEXT-unsigned.hap",
-    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-HarmonyOS-NEXT-unsigned.hap"
+    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-HarmonyOS-NEXT-unsigned.hap",
+    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-HarmonyOS-NEXT-unsigned.hap"
   }
 }

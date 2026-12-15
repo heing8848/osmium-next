@@ -290,6 +290,7 @@ public sealed partial class AuxTransferChannel : IDisposable
         _chunkRetransmitMs = reliableUnderlyingTransport ? 5000 : ChunkRetransmitMs;
         _maxBurst = reliableUnderlyingTransport ? 24 : 24;
         _nextTransferSeq = isController ? 1 : 2;
+        EnsureFileControlSubscribed();
 
         _pumpThread = new Thread(PumpLoop)
         {

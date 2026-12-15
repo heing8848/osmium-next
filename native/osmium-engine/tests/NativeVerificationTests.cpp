@@ -1,6 +1,7 @@
 #include "../include/OsmiumNative.h"
 #include "../include/OsmiumProtocol.h"
 #include "../include/OsmiumKcp.h"
+#include "../include/OsmiumNatHelper.h"
 #include "../src/DriverSetupHelper.h"
 #include "../src/GpuAdapterHelper.h"
 #include "../src/HostInputInjector.h"
@@ -2371,6 +2372,193 @@ namespace
         std::cout << "[PASS] next-2.31 Hello Face->PIN Journal Override, Pre-Login Classifier & CapsLock-Safe ASCII Keystroke Map" << std::endl;
         return 0;
     }
+
+    int TestNext232FastP2pNatStrideBirthdayAndPcp()
+    {
+        using namespace osmium::nat;
+
+        // 1) RFC 5389 STUN Binding Response parser: XOR-MAPPED + OTHER-ADDRESS (0x802C)
+        {
+            uint8_t txId[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+            uint8_t pkt[44]{};
+            pkt[0] = 0x01; pkt[1] = 0x01; // Binding Success
+            WriteBE16(pkt + 2, 24);       // 2 attributes x 12B each
+            pkt[4] = 0x21; pkt[5] = 0x12; pkt[6] = 0xA4; pkt[7] = 0x42;
+            std::memcpy(pkt + 8, txId, 12);
+
+            // Attr 1: XOR-MAPPED-ADDRESS (0x0020) for 203.0.113.42:54321
+            WriteBE16(pkt + 20, 0x0020);
+            WriteBE16(pkt + 22, 8);
+            pkt[25] = 0x01;
+            WriteBE16(pkt + 26, static_cast<uint16_t>(54321U ^ 0x2112U));
+            WriteBE32(pkt + 28, 0xCB00712AU ^ 0x2112A442U);
+
+            // Attr 2: OTHER-ADDRESS (0x802C) for 198.51.100.9:3479
+            WriteBE16(pkt + 32, 0x802C);
+            WriteBE16(pkt + 34, 8);
+            pkt[37] = 0x01;
+            WriteBE16(pkt + 38, 3479);
+            WriteBE32(pkt + 40, 0xC6336409U);
+
+            auto parsed = ParseRfcStunBindingResponse(pkt, sizeof(pkt), txId);
+            if (!parsed.valid || parsed.mappedIpHost != 0xCB00712AU || parsed.mappedPort != 54321 ||
+                !parsed.hasOtherAddress || parsed.otherIpHost != 0xC6336409U || parsed.otherPort != 3479)
+            {
+                return Fail("Next232.StunParse", "Failed to parse XOR-MAPPED + OTHER-ADDRESS attributes");
+            }
+
+            uint8_t wrongTx[12] = {9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9};
+            if (ParseRfcStunBindingResponse(pkt, sizeof(pkt), wrongTx).valid)
+            {
+                return Fail("Next232.StunTxReject", "Must reject STUN reply with mismatched transaction ID");
+            }
+        }
+
+        // 2) Multi-STUN NAT classification: Cone, SymmetricSequential (+stride / -stride), SymmetricRandom, MultiEgress
+        {
+            const uint32_t pubA = 0xCB00710AU; // 203.0.113.10
+            const uint32_t pubB = 0xCB00710BU; // 203.0.113.11
+
+            auto cone = ClassifyNatProbes({
+                {0x01010101U, 3478, pubA, 50000},
+                {0x08080808U, 3478, pubA, 50000}
+            });
+            if (cone.kind != NatMappingKind::Cone || cone.stride != 0 || cone.uniqueEndpoints.size() != 1)
+            {
+                return Fail("Next232.NatCone", "Expected Cone classification for identical mapped port across 2 servers");
+            }
+
+            auto seqPos = ClassifyNatProbes({
+                {0x01010101U, 3478, pubA, 50000},
+                {0x08080808U, 3478, pubA, 50003},
+                {0x09090909U, 3478, pubA, 50006}
+            });
+            if (seqPos.kind != NatMappingKind::SymmetricSequential || seqPos.stride != 3)
+            {
+                return Fail("Next232.NatSeqPos", "Expected SymmetricSequential stride=+3");
+            }
+
+            auto seqNeg = ClassifyNatProbes({
+                {0x01010101U, 3478, pubA, 50020},
+                {0x08080808U, 3478, pubA, 50016}
+            });
+            if (seqNeg.kind != NatMappingKind::SymmetricSequential || seqNeg.stride != -4)
+            {
+                return Fail("Next232.NatSeqNeg", "Expected SymmetricSequential stride=-4");
+            }
+
+            auto symRand = ClassifyNatProbes({
+                {0x01010101U, 3478, pubA, 41000},
+                {0x08080808U, 3478, pubA, 59123}
+            });
+            if (symRand.kind != NatMappingKind::SymmetricRandom || symRand.stride != 0)
+            {
+                return Fail("Next232.NatSymRand", "Expected SymmetricRandom for large port jump");
+            }
+
+            auto multiEg = ClassifyNatProbes({
+                {0x01010101U, 3478, pubA, 44000},
+                {0x08080808U, 3478, pubB, 44001}
+            });
+            if (multiEg.kind != NatMappingKind::MultiEgress || multiEg.uniqueEndpoints.size() != 2)
+            {
+                return Fail("Next232.NatMultiEgress", "Expected MultiEgress with both egress IPs preserved");
+            }
+        }
+
+        // 3) Stride-guided + 1:1 interleaved CSPRNG multi-egress birthday spray schedule + sym_rand fail-fast
+        {
+            std::vector<PeerNatTarget> targets = {
+                {0xCB00710AU, 40000, NatMappingKind::SymmetricSequential, 3},
+                {0xCB00710BU, 45000, NatMappingKind::MultiEgress, 0}
+            };
+            std::vector<SprayTarget> excl = {{0xCB00710AU, 40000}, {0xCB00710BU, 45000}};
+            uint16_t fakeRand[64]{};
+            for (size_t i = 0; i < 64; ++i) fakeRand[i] = static_cast<uint16_t>(20000 + i * 317);
+
+            auto sched = BuildSmartBirthdaySpraySchedule(targets, excl, fakeRand, 64, 256);
+            if (sched.size() != 256)
+            {
+                return Fail("Next232.SpraySize", "Expected full 256-entry spray schedule");
+            }
+            // First predicted entry must be stride-predicted 40000 + 3 = 40003!
+            if (sched[0].ipHost != 0xCB00710AU || sched[0].port != 40003)
+            {
+                return Fail("Next232.SprayStrideFirst", "Expected stride-guided basePort+3 as entry 0");
+            }
+            // Entry 1 must be interleaved random port (not adjacent sequential +1/+2)
+            if (sched[1].port == 40001 || sched[1].port == 40004)
+            {
+                return Fail("Next232.SprayInterleave", "Expected 1:1 interleaved random port at entry 1");
+            }
+            bool sawBladeA = false, sawBladeB = false;
+            for (const auto& s : sched)
+            {
+                if (s.ipHost == 0xCB00710AU) sawBladeA = true;
+                if (s.ipHost == 0xCB00710BU) sawBladeB = true;
+                if ((s.ipHost == 0xCB00710AU && s.port == 40000) || (s.ipHost == 0xCB00710BU && s.port == 45000))
+                {
+                    return Fail("Next232.SprayExclude", "Excluded base ports must not reappear in spray schedule");
+                }
+            }
+            if (!sawBladeA || !sawBladeB)
+            {
+                return Fail("Next232.SprayMultiEgress", "Spray schedule must cover ALL multi-egress IP blades");
+            }
+
+            if (!ShouldFastAbortSymmetricPair(NatMappingKind::SymmetricRandom, NatMappingKind::SymmetricRandom, false))
+            {
+                return Fail("Next232.SymFailFastTrue", "sym_rand<->sym_rand with no Tier 0/1/2 must trigger fast abort");
+            }
+            if (ShouldFastAbortSymmetricPair(NatMappingKind::SymmetricRandom, NatMappingKind::SymmetricRandom, true) ||
+                ShouldFastAbortSymmetricPair(NatMappingKind::Cone, NatMappingKind::SymmetricRandom, false))
+            {
+                return Fail("Next232.SymFailFastFalse", "Must NOT fast-abort when Cone or LAN/IPv6/TS path exists");
+            }
+        }
+
+        // 4) Pure C++ PCP (RFC 6887) & NAT-PMP (RFC 6886) wire packet round-trip
+        {
+            uint8_t nonce[12] = {1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23};
+            uint8_t pcpReq[60]{};
+            BuildPcpMapRequest(0xC0A8012AU, 53000, 53000, false, 1800, nonce, pcpReq);
+            if (pcpReq[0] != 2 || pcpReq[1] != 1 || pcpReq[36] != 17)
+            {
+                return Fail("Next232.PcpBuild", "Unexpected PCP MAP request header");
+            }
+            uint8_t pcpResp[60]{};
+            std::memcpy(pcpResp, pcpReq, 60);
+            pcpResp[1] = 0x81;
+            pcpResp[3] = 0;
+            WriteBE16(pcpResp + 42, 53005);
+            WriteBE32(pcpResp + 56, 0xCB007163U);
+            uint32_t extIp = 0, life = 0;
+            uint16_t extPort = 0;
+            if (!ParsePcpMapResponse(pcpResp, 60, nonce, false, 53000, extIp, extPort, life) ||
+                extIp != 0xCB007163U || extPort != 53005 || life != 1800)
+            {
+                return Fail("Next232.PcpParse", "Failed to parse valid PCP MAP response");
+            }
+
+            uint8_t pmpAddrResp[12] = {0, 0x80, 0, 0, 0, 0, 0, 1, 203, 0, 113, 88};
+            uint32_t pmpIp = 0;
+            if (!ParseNatPmpPublicAddrResponse(pmpAddrResp, 12, pmpIp) || pmpIp != 0xCB007158U)
+            {
+                return Fail("Next232.NatPmpAddr", "Failed to parse NAT-PMP public address response");
+            }
+            uint8_t pmpMapResp[16] = {0, 0x81, 0, 0, 0, 0, 0, 1, 0xCF, 0x08, 0xCF, 0x09, 0, 0, 0x07, 0x08};
+            uint16_t pmpExtPort = 0;
+            uint32_t pmpLife = 0;
+            if (!ParseNatPmpMapResponse(pmpMapResp, 16, false, 53000, pmpExtPort, pmpLife) ||
+                pmpExtPort != 53001 || pmpLife != 1800)
+            {
+                return Fail("Next232.NatPmpMap", "Failed to parse NAT-PMP port mapping response");
+            }
+        }
+
+        std::cout << "[PASS] next-2.32 FastP2P Multi-STUN NAT/Stride Classifier, Interleaved Multi-Egress Birthday Planner & PCP/NAT-PMP Codec" << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -2395,6 +2583,7 @@ int main(int argc, char** argv)
         rc |= TestNext229MouseClickNoDragAndKcpRto();
         rc |= TestNext230ActionSeqWrapAndLongDragSafety();
         rc |= TestNext231HelloFaceSwitchAndBootAutoUnlock();
+        rc |= TestNext232FastP2pNatStrideBirthdayAndPcp();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {

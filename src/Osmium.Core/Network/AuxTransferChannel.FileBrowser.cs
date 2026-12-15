@@ -58,6 +58,7 @@ public sealed partial class AuxTransferChannel
         [JsonPropertyName("action")] public string? Action { get; set; }
         [JsonPropertyName("list")] public RemoteFsListResult? List { get; set; }
         [JsonPropertyName("res")] public RemoteFsOpResult? Result { get; set; }
+        [JsonPropertyName("bulk")] public BulkTcpOfferPayload? Bulk { get; set; }
     }
 
     public void EnableFileBrowserHost(Func<bool> allowFileTransfer, Func<long> getMaxBytes)
@@ -102,6 +103,9 @@ public sealed partial class AuxTransferChannel
         }
 
         if (env == null || string.IsNullOrWhiteSpace(env.Op)) return;
+
+        // FastP2P Direct Bulk TCP negotiation (bidirectional)
+        if (HandleBulkTcpControlMessage(env)) return;
 
         // RPC response path
         if (env.Op is "list_res" or "mkdir_res" or "pull_res" or "default_dir_res")

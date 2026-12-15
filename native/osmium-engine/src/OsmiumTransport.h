@@ -2,6 +2,7 @@
 
 #include "OsmiumCommon.h"
 #include "OsmiumKcp.h"
+#include "OsmiumNatHelper.h"
 #include "OsmiumProtocol.h"
 
 #include <bcrypt.h>
@@ -35,6 +36,8 @@ namespace osmium
         int addrLen = 0;
         std::string type;
         int tier = 3;
+        nat::NatMappingKind natKind = nat::NatMappingKind::Unknown;
+        int32_t portStride = 0;
     };
 
     class OsmiumTransport
@@ -164,6 +167,7 @@ namespace osmium
         void KcpPumpLoop();
 
         bool EnsureTailscaleSocket(uint32_t ipNetOrder);
+        void ReleaseBirthdayPool(SOCKET keepSock = INVALID_SOCKET);
 
         struct ProbePathState
         {
@@ -209,6 +213,9 @@ namespace osmium
         sockaddr_in m_StunKeepaliveAddr{};
         bool m_HasStunKeepaliveAddr = false;
         int32_t m_PunchAttemptCount = 0;
+        std::vector<SOCKET> m_BirthdaySocks;
+        nat::NatMappingKind m_LocalNatKind = nat::NatMappingKind::Unknown;
+        int32_t m_LocalNatStride = 0;
 
         uint8_t m_SessionToken[16]{};
         proto::PeerRole m_LocalRole = proto::PeerRole::Client;

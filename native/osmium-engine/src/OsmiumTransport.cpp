@@ -372,9 +372,23 @@ namespace osmium
         m_ActiveSock = INVALID_SOCKET;
         m_UdpConnected.store(false, std::memory_order_release);
         m_PunchAttemptCount = 0;
+        ReleaseBirthdayPool(INVALID_SOCKET);
         if (s4 != INVALID_SOCKET) closesocket(s4);
         if (s6 != INVALID_SOCKET && s6 != s4) closesocket(s6);
         if (sTs != INVALID_SOCKET && sTs != s4 && sTs != s6) closesocket(sTs);
+    }
+
+    void OsmiumTransport::ReleaseBirthdayPool(SOCKET keepSock)
+    {
+        for (SOCKET s : m_BirthdaySocks)
+        {
+            if (s != INVALID_SOCKET && s != keepSock &&
+                s != m_Sock4 && s != m_Sock6 && s != m_SockTs)
+            {
+                closesocket(s);
+            }
+        }
+        m_BirthdaySocks.clear();
     }
 
     namespace
@@ -870,14 +884,47 @@ namespace osmium
             }
         };
 
-        bool stunResolved = false;
-        auto waitStunReply = [&](uint64_t waitDeadlineMs)
+        // Multi-STUN NAT classification + port-stride + multi-egress CGNAT probing
+        // (collects >=2 distinct STUN server replies within a tight 180ms grace window after the 1st reply).
+        std::vector<nat::StunObservation> stunObservations;
+        stunObservations.reserve(6);
+        bool sentOtherAddrProbe = false;
+        uint64_t firstStunReplyMs = 0;
+
+        auto countDistinctStunServers = [&]() -> size_t
         {
-            while (!stunResolved)
+            std::vector<std::pair<uint32_t, uint16_t>> seen;
+            for (const auto& ob : stunObservations)
+            {
+                auto key = std::make_pair(ob.serverIpHost, ob.serverPort);
+                if (std::find(seen.begin(), seen.end(), key) == seen.end())
+                {
+                    seen.push_back(key);
+                }
+            }
+            return seen.size();
+        };
+
+        auto waitStunReplies = [&](uint64_t waitDeadlineMs, size_t desiredServers)
+        {
+            while (countDistinctStunServers() < desiredServers)
             {
                 uint64_t nowMs = NowMillis();
                 if (nowMs >= waitDeadlineMs) break;
+                if (firstStunReplyMs > 0 && nowMs >= firstStunReplyMs + 180ULL) break;
                 uint64_t remMs = waitDeadlineMs - nowMs;
+                if (firstStunReplyMs > 0)
+                {
+                    uint64_t graceEnd = firstStunReplyMs + 180ULL;
+                    if (graceEnd > nowMs)
+                    {
+                        remMs = (std::min)(remMs, graceEnd - nowMs);
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
 
                 fd_set rfds;
                 FD_ZERO(&rfds);
@@ -888,110 +935,120 @@ namespace osmium
                 int sel = select(0, &rfds, nullptr, nullptr, &tv);
                 if (sel <= 0) break;
 
-                uint8_t resp[256]{};
+                uint8_t resp[512]{};
                 sockaddr_in from{};
                 int fromLen = sizeof(from);
                 int n = recvfrom(m_Sock4, reinterpret_cast<char*>(resp), sizeof(resp), 0,
                                  reinterpret_cast<sockaddr*>(&from), &fromLen);
                 if (n <= 0) continue;
 
+                uint32_t mappedHostIp = 0;
                 uint16_t mappedPort = 0;
-                uint8_t mappedIpBytes[4]{};
+                bool hasOtherAddr = false;
+                uint32_t otherIpHost = 0;
+                uint16_t otherPort = 0;
 
                 if (n >= 24 && memcmp(resp, proto::kMagic, 4) == 0 &&
                     resp[5] == static_cast<uint8_t>(proto::WireMsgType::StunResp) &&
                     memcmp(resp + 8, &reqId, 8) == 0)
                 {
                     mappedPort = ReadBE16(resp + 20);
-                    memcpy(mappedIpBytes, resp + 16, 4);
+                    mappedHostIp = nat::ReadBE32(resp + 16);
                 }
-                else if (n >= 20 && resp[0] == 0x01 && resp[1] == 0x01 &&
-                    resp[4] == 0x21 && resp[5] == 0x12 && resp[6] == 0xA4 && resp[7] == 0x42 &&
-                    memcmp(resp + 8, rfcReq + 8, 12) == 0)
+                else
                 {
-                    uint16_t attrTotalLen = ReadBE16(resp + 2);
-                    int pos = 20;
-                    int limit = (std::min)(n, 20 + static_cast<int>(attrTotalLen));
-                    while (pos + 4 <= limit)
+                    auto parsed = nat::ParseRfcStunBindingResponse(resp, static_cast<size_t>(n), rfcReq + 8);
+                    if (parsed.valid)
                     {
-                        uint16_t attrType = ReadBE16(resp + pos);
-                        uint16_t attrLen = ReadBE16(resp + pos + 2);
-                        const uint8_t* val = resp + pos + 4;
-                        if (pos + 4 + attrLen > limit) break;
-
-                        if (attrType == 0x0020 && attrLen >= 8 && val[1] == 0x01)
-                        {
-                            mappedPort = static_cast<uint16_t>(ReadBE16(val + 2) ^ 0x2112U);
-                            mappedIpBytes[0] = val[4] ^ 0x21;
-                            mappedIpBytes[1] = val[5] ^ 0x12;
-                            mappedIpBytes[2] = val[6] ^ 0xA4;
-                            mappedIpBytes[3] = val[7] ^ 0x42;
-                            break;
-                        }
-                        else if (attrType == 0x0001 && attrLen >= 8 && val[1] == 0x01 && mappedPort == 0)
-                        {
-                            mappedPort = ReadBE16(val + 2);
-                            memcpy(mappedIpBytes, val + 4, 4);
-                        }
-                        pos += 4 + ((attrLen + 3) & ~3);
+                        mappedHostIp = parsed.mappedIpHost;
+                        mappedPort = parsed.mappedPort;
+                        hasOtherAddr = parsed.hasOtherAddress;
+                        otherIpHost = parsed.otherIpHost;
+                        otherPort = parsed.otherPort;
                     }
                 }
 
-                if (mappedPort > 0)
+                if (mappedPort > 0 && mappedHostIp != 0)
                 {
-                    sockaddr_in mapped4{};
-                    mapped4.sin_family = AF_INET;
-                    memcpy(&mapped4.sin_addr, mappedIpBytes, 4);
-                    mapped4.sin_port = htons(mappedPort);
-                    uint32_t mappedHostIp = ntohl(mapped4.sin_addr.s_addr);
-
                     if (ClassifyIPv4(mappedHostIp) != IPv4Class::Invalid)
                     {
-                        CandidateEndpoint srflx;
-                        memcpy(&srflx.addr, &mapped4, sizeof(sockaddr_in));
-                        srflx.addrLen = sizeof(sockaddr_in);
-                        srflx.type = "srflx";
-                        srflx.tier = 3;
+                        if (firstStunReplyMs == 0)
+                        {
+                            firstStunReplyMs = NowMillis();
+                        }
+                        const uint32_t srvIp = ntohl(from.sin_addr.s_addr);
+                        const uint16_t srvPort = ntohs(from.sin_port);
+                        stunObservations.push_back({srvIp, srvPort, mappedHostIp, mappedPort});
+                        if (!m_HasStunKeepaliveAddr)
+                        {
+                            m_StunKeepaliveAddr = from;
+                            m_HasStunKeepaliveAddr = true;
+                        }
 
-                        bool dup = false;
-                        for (const auto& c : candidates)
+                        // RFC 5389 OTHER-ADDRESS / CHANGED-ADDRESS probe gives a 2nd independent
+                        // STUN server immediately without extra DNS lookup!
+                        if (hasOtherAddr && !sentOtherAddrProbe &&
+                            (otherIpHost != srvIp || otherPort != srvPort) &&
+                            ClassifyIPv4(otherIpHost) == IPv4Class::Public)
                         {
-                            if (IsSameAddr(c.addr, srflx.addr))
-                            {
-                                dup = true;
-                                break;
-                            }
+                            sentOtherAddrProbe = true;
+                            sockaddr_storage otherSs{};
+                            auto* other4 = reinterpret_cast<sockaddr_in*>(&otherSs);
+                            other4->sin_family = AF_INET;
+                            other4->sin_addr.s_addr = htonl(otherIpHost);
+                            other4->sin_port = htons(otherPort);
+                            RawSendTo(m_Sock4, otherSs, sizeof(sockaddr_in), rfcReq, sizeof(rfcReq));
                         }
-                        if (!dup)
-                        {
-                            candidates.push_back(srflx);
-                        }
-                        m_StunKeepaliveAddr = from;
-                        m_HasStunKeepaliveAddr = true;
-                        OSM_LOG_INFO("STUN reflexive IPv4 endpoint discovered -> %s",
-                                     SockAddrToString(srflx.addr).c_str());
                     }
                     else
                     {
                         OSM_LOG_WARN("Ignored STUN mapped address inside carrier/reserved NAT range");
                     }
-                    stunResolved = true;
                 }
             }
         };
 
         const uint64_t stunStartMs = NowMillis();
         const uint64_t totalStunDeadline = stunStartMs + 950ULL;
-        if (!stunTargets.empty() && ResolveIPv4(stunTargets[0].host.c_str(), stunTargets[0].port, stunTargets[0].addr4))
+        // Wave 0: Resolve primary + 1 distinct public STUN server upfront for instant NAT classification
+        size_t wave0Resolved = 0;
+        for (size_t i = 0; i < stunTargets.size() && wave0Resolved < 2; ++i)
         {
-            stunTargets[0].resolved = true;
-            m_StunKeepaliveAddr = stunTargets[0].addr4;
-            m_HasStunKeepaliveAddr = true;
-            sendStunTo(stunTargets[0]);
-            waitStunReply((std::min)(NowMillis() + 160ULL, totalStunDeadline));
+            if (NowMillis() >= totalStunDeadline) break;
+            if (ResolveIPv4(stunTargets[i].host.c_str(), stunTargets[i].port, stunTargets[i].addr4))
+            {
+                bool dupSrv = false;
+                for (size_t j = 0; j < i; ++j)
+                {
+                    if (stunTargets[j].resolved &&
+                        stunTargets[j].addr4.sin_addr.s_addr == stunTargets[i].addr4.sin_addr.s_addr &&
+                        stunTargets[j].addr4.sin_port == stunTargets[i].addr4.sin_port)
+                    {
+                        dupSrv = true;
+                        break;
+                    }
+                }
+                if (!dupSrv)
+                {
+                    stunTargets[i].resolved = true;
+                    if (!m_HasStunKeepaliveAddr)
+                    {
+                        m_StunKeepaliveAddr = stunTargets[i].addr4;
+                        m_HasStunKeepaliveAddr = true;
+                    }
+                    sendStunTo(stunTargets[i]);
+                    ++wave0Resolved;
+                }
+            }
+        }
+        if (wave0Resolved > 0)
+        {
+            waitStunReplies((std::min)(NowMillis() + 260ULL, totalStunDeadline), 2);
         }
 
-        if (!stunResolved && NowMillis() < totalStunDeadline)
+        // Wave 1: If <2 distinct STUN servers replied (or 0 replied), resolve & query all remaining fallbacks
+        if (countDistinctStunServers() < 2 && NowMillis() < totalStunDeadline &&
+            (firstStunReplyMs == 0 || NowMillis() < firstStunReplyMs + 180ULL))
         {
             for (size_t i = 0; i < stunTargets.size(); ++i)
             {
@@ -1008,16 +1065,57 @@ namespace osmium
                 }
                 sendStunTo(stunTargets[i]);
             }
-            waitStunReply((std::min)(NowMillis() + 340ULL, totalStunDeadline));
+            waitStunReplies((std::min)(NowMillis() + 340ULL, totalStunDeadline), 2);
         }
 
-        if (!stunResolved && NowMillis() < totalStunDeadline)
+        // Wave 2: Last-chance retry only if ZERO STUN replies have arrived so far
+        if (stunObservations.empty() && NowMillis() < totalStunDeadline)
         {
             for (const auto& t : stunTargets)
             {
                 sendStunTo(t);
             }
-            waitStunReply(totalStunDeadline);
+            waitStunReplies(totalStunDeadline, 1);
+        }
+
+        const auto natSummary = nat::ClassifyNatProbes(stunObservations);
+        m_LocalNatKind = natSummary.kind;
+        m_LocalNatStride = natSummary.stride;
+        for (const auto& ep : natSummary.uniqueEndpoints)
+        {
+            sockaddr_in mapped4{};
+            mapped4.sin_family = AF_INET;
+            mapped4.sin_addr.s_addr = htonl(ep.ipHost);
+            mapped4.sin_port = htons(ep.port);
+
+            CandidateEndpoint srflx;
+            memcpy(&srflx.addr, &mapped4, sizeof(sockaddr_in));
+            srflx.addrLen = sizeof(sockaddr_in);
+            srflx.type = "srflx";
+            srflx.tier = 3;
+            srflx.natKind = natSummary.kind;
+            srflx.portStride = natSummary.stride;
+
+            bool dup = false;
+            for (const auto& c : candidates)
+            {
+                if (IsSameAddr(c.addr, srflx.addr))
+                {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup)
+            {
+                candidates.push_back(srflx);
+            }
+        }
+        if (!natSummary.uniqueEndpoints.empty())
+        {
+            const char* natLabel = nat::NatMappingKindToString(natSummary.kind);
+            OSM_LOG_INFO("STUN NAT probe complete: endpoints=%zu, servers=%zu, nat=%s, stride=%d",
+                         natSummary.uniqueEndpoints.size(), natSummary.distinctServers,
+                         (natLabel && *natLabel) ? natLabel : "unknown", natSummary.stride);
         }
 
         {
@@ -1110,7 +1208,17 @@ namespace osmium
                 port = ntohs(sa6->sin6_port);
             }
             oss << "{\"ip\":\"" << ip << "\",\"port\":" << port
-                << ",\"type\":\"" << list[i].type << "\"}";
+                << ",\"type\":\"" << list[i].type << "\"";
+            const char* natStr = nat::NatMappingKindToString(list[i].natKind);
+            if (natStr && *natStr)
+            {
+                oss << ",\"nat\":\"" << natStr << "\"";
+            }
+            if (list[i].portStride != 0)
+            {
+                oss << ",\"stride\":" << list[i].portStride;
+            }
+            oss << "}";
         }
         oss << "]";
         return oss.str();
@@ -1125,17 +1233,27 @@ namespace osmium
         std::regex ipRegex("\"ip\"\\s*:\\s*\"([^\"]+)\"");
         std::regex portRegex("\"port\"\\s*:\\s*(\\d+)");
         std::regex typeRegex("\"type\"\\s*:\\s*\"([^\"]+)\"");
+        std::regex natRegex("\"nat\"\\s*:\\s*\"([^\"]+)\"");
+        std::regex strideRegex("\"stride\"\\s*:\\s*(-?\\d+)");
 
         for (std::sregex_iterator it(s.begin(), s.end(), objRegex), end; it != end; ++it)
         {
             std::string obj = it->str();
-            std::smatch mIp, mPort, mType;
+            std::smatch mIp, mPort, mType, mNat, mStride;
             if (std::regex_search(obj, mIp, ipRegex) && std::regex_search(obj, mPort, portRegex))
             {
                 int portVal = std::stoi(mPort[1].str());
                 if (portVal <= 0 || portVal > 65535) continue;
                 std::string ipStr = mIp[1].str();
                 std::string candType = std::regex_search(obj, mType, typeRegex) ? mType[1].str() : "lan4";
+                nat::NatMappingKind candNat = std::regex_search(obj, mNat, natRegex)
+                                                  ? nat::ParseNatMappingKind(mNat[1].str())
+                                                  : nat::NatMappingKind::Unknown;
+                int32_t candStride = 0;
+                if (std::regex_search(obj, mStride, strideRegex))
+                {
+                    try { candStride = std::clamp(std::stoi(mStride[1].str()), -64, 64); } catch (...) { candStride = 0; }
+                }
 
                 sockaddr_in sa4{};
                 if (inet_pton(AF_INET, ipStr.c_str(), &sa4.sin_addr) == 1)
@@ -1154,6 +1272,8 @@ namespace osmium
                     ep.tier = candType == "ts4" && IsTailscaleIpv4(ipHost)
                         ? 0
                         : ((cls == IPv4Class::Lan || cls == IPv4Class::Loopback) ? 1 : 3);
+                    ep.natKind = candNat;
+                    ep.portStride = candStride;
                     result.push_back(ep);
                     continue;
                 }
@@ -1211,33 +1331,34 @@ namespace osmium
                      attempt, static_cast<int>(localRole), m_LocalPortTs, peerCandidates.size(),
                      peerCandidatesJson ? peerCandidatesJson : "null");
 
-        // Collect unique base public IPv4 targets (max 2) for NAT4<->NAT4 birthday spraying
-        struct BirthdayTarget
-        {
-            in_addr addr{};
-            uint16_t basePort = 0;
-        };
-        std::vector<BirthdayTarget> birthdayTargets;
+        // Collect unique peer public IPv4 egress blades (up to 4) + NAT type/stride hints
+        std::vector<nat::PeerNatTarget> birthdayTargets;
+        nat::NatMappingKind peerNatKind = nat::NatMappingKind::Unknown;
         for (const auto& c : peerCandidates)
         {
             if (c.tier != 3 || c.addr.ss_family != AF_INET) continue;
+            if (c.natKind != nat::NatMappingKind::Unknown && peerNatKind == nat::NatMappingKind::Unknown)
+            {
+                peerNatKind = c.natKind;
+            }
             const auto* sa4 = reinterpret_cast<const sockaddr_in*>(&c.addr);
+            const uint32_t ipHost = ntohl(sa4->sin_addr.s_addr);
             bool seenIp = false;
             for (const auto& bt : birthdayTargets)
             {
-                if (bt.addr.s_addr == sa4->sin_addr.s_addr)
+                if (bt.ipHost == ipHost)
                 {
                     seenIp = true;
                     break;
                 }
             }
-            if (!seenIp && birthdayTargets.size() < 2)
+            if (!seenIp && birthdayTargets.size() < 4)
             {
-                birthdayTargets.push_back({sa4->sin_addr, ntohs(sa4->sin_port)});
+                birthdayTargets.push_back({ipHost, ntohs(sa4->sin_port), c.natKind, c.portStride});
             }
         }
 
-        // Immediate attempt-1 neighbor port prediction (+1, +2, +3, -1) for sequential symmetric/CGNAT,
+        // Immediate attempt-1 neighbor + stride-guided port prediction for sequential symmetric/CGNAT,
         // expanding to wider strided offsets on attempt >= 2.
         if (!peerCandidates.empty())
         {
@@ -1248,42 +1369,43 @@ namespace osmium
                                            ? (sizeof(kAttempt1Offsets) / sizeof(kAttempt1Offsets[0]))
                                            : (sizeof(kAttempt2Offsets) / sizeof(kAttempt2Offsets[0]));
             std::vector<CandidateEndpoint> expanded;
+            auto appendExpandedPort = [&](const CandidateEndpoint& baseCand, int p)
+            {
+                if (p < 1024 || p > 65535) return;
+                CandidateEndpoint extra = baseCand;
+                reinterpret_cast<sockaddr_in*>(&extra.addr)->sin_port = htons(static_cast<uint16_t>(p));
+                for (const auto& cur : peerCandidates)
+                {
+                    if (IsSameAddr(cur.addr, extra.addr)) return;
+                }
+                for (const auto& cur : expanded)
+                {
+                    if (IsSameAddr(cur.addr, extra.addr)) return;
+                }
+                expanded.push_back(extra);
+            };
             for (size_t i = 0; i < primaryCandCount; ++i)
             {
                 const auto& c = peerCandidates[i];
                 if (c.tier != 3 || c.addr.ss_family != AF_INET) continue;
                 const auto* baseSa = reinterpret_cast<const sockaddr_in*>(&c.addr);
                 const int basePort = ntohs(baseSa->sin_port);
+                if (c.natKind == nat::NatMappingKind::SymmetricSequential && c.portStride != 0)
+                {
+                    const int st = std::clamp(c.portStride, -32, 32);
+                    for (int k = 1; k <= 6; ++k)
+                    {
+                        appendExpandedPort(c, basePort + k * st);
+                        if (k <= 3)
+                        {
+                            appendExpandedPort(c, basePort + k * st + 1);
+                            appendExpandedPort(c, basePort + k * st - 1);
+                        }
+                    }
+                }
                 for (size_t oi = 0; oi < offsetCount; ++oi)
                 {
-                    int p = basePort + offsets[oi];
-                    if (p <= 0 || p > 65535) continue;
-                    CandidateEndpoint extra = c;
-                    reinterpret_cast<sockaddr_in*>(&extra.addr)->sin_port = htons(static_cast<uint16_t>(p));
-                    bool exists = false;
-                    for (const auto& cur : peerCandidates)
-                    {
-                        if (IsSameAddr(cur.addr, extra.addr))
-                        {
-                            exists = true;
-                            break;
-                        }
-                    }
-                    if (!exists)
-                    {
-                        for (const auto& cur : expanded)
-                        {
-                            if (IsSameAddr(cur.addr, extra.addr))
-                            {
-                                exists = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!exists)
-                    {
-                        expanded.push_back(extra);
-                    }
+                    appendExpandedPort(c, basePort + offsets[oi]);
                 }
             }
             for (auto& ex : expanded)
@@ -1365,7 +1487,17 @@ namespace osmium
         const uint64_t tStartTier1 = (attempt == 1 && hasTier0) ? 25ULL : 0ULL;
         const uint64_t tStartTier2 = (attempt == 1 && (hasTier0 || hasTier1)) ? 45ULL : 0ULL;
         const uint64_t tStartTier3 = (attempt == 1) ? (tStartTier2 + (hasTier2 ? 70ULL : 0ULL)) : 0ULL;
-        const uint64_t deadline = tStart + static_cast<uint64_t>(std::max(500, punchTimeoutMs));
+        const bool fastAbortSymRand = nat::ShouldFastAbortSymmetricPair(
+            m_LocalNatKind, peerNatKind, hasTier0 || hasTier1 || hasTier2);
+        const uint64_t effectivePunchBudgetMs = fastAbortSymRand
+                                                    ? static_cast<uint64_t>((std::min)(std::max(500, punchTimeoutMs), 900))
+                                                    : static_cast<uint64_t>(std::max(500, punchTimeoutMs));
+        if (fastAbortSymRand)
+        {
+            OSM_LOG_INFO("Both peers detected as random-symmetric NAT with no LAN/TS/IPv6 paths; capping blind UDP spray to %llums for fast Relay/WebRTC fallback",
+                         static_cast<unsigned long long>(effectivePunchBudgetMs));
+        }
+        const uint64_t deadline = tStart + effectivePunchBudgetMs;
 
         uint64_t lastBlastMs = 0;
         uint64_t lastStunKaMs = 0;
@@ -1383,41 +1515,62 @@ namespace osmium
         static constexpr int kLowTtlSteps[5] = {2, 3, 4, 6, 9};
         int wanBlastCount = 0;
 
-        // NAT4 <-> NAT4 Multi-Socket Birthday Attack pool (activated only if WAN punch hasn't landed yet)
-        std::vector<SOCKET> birthdaySocks;
-        std::vector<uint16_t> birthdaySprayPorts;
+        // fastp2p-grade persistent NAT4 <-> NAT4 Multi-Socket Birthday Attack pool:
+        // - Expands to 192 ephemeral sockets (~95%+ Cone <-> Random-Symmetric collision odds)
+        // - Persists across Attempt 1 -> Attempt 2 inside m_BirthdaySocks so opened NAT pinholes survive!
+        // - Uses stride-guided + 1:1 interleaved CSPRNG random spray across up to 4 multi-egress blades
+        // - Micro-burst paced (24 packets / pause) to avoid triggering residential ONT flood limiters.
+        std::vector<nat::SprayTarget> birthdaySprayTargets;
         size_t birthdaySprayCursor = 0;
         size_t birthdaySockCursor = 0;
-        bool birthdayActivated = false;
+        bool birthdayActivated = !m_BirthdaySocks.empty();
 
-        struct BirthdayPoolGuard
+        auto buildBirthdaySchedule = [&]()
         {
-            std::vector<SOCKET>& socks;
-            SOCKET& winner;
-            ~BirthdayPoolGuard()
+            if (birthdayTargets.empty()) return;
+            std::vector<nat::SprayTarget> excludeList;
+            excludeList.reserve(peerCandidates.size());
+            for (const auto& c : peerCandidates)
             {
-                for (SOCKET s : socks)
+                if (c.tier == 3 && c.addr.ss_family == AF_INET)
                 {
-                    if (s != INVALID_SOCKET && s != winner)
-                    {
-                        closesocket(s);
-                    }
+                    const auto* sa4 = reinterpret_cast<const sockaddr_in*>(&c.addr);
+                    excludeList.push_back({ntohl(sa4->sin_addr.s_addr), ntohs(sa4->sin_port)});
                 }
             }
-        } birthdayGuard{birthdaySocks, bestSock};
+            std::vector<uint16_t> randWords(1280, 0);
+            if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(randWords.data()),
+                                                static_cast<ULONG>(randWords.size() * sizeof(uint16_t)),
+                                                BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+            {
+                uint64_t seed = NowMicros() ^ static_cast<uint64_t>(GetCurrentProcessId());
+                for (auto& rp : randWords)
+                {
+                    seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+                    rp = static_cast<uint16_t>(seed >> 33);
+                }
+            }
+            birthdaySprayTargets = nat::BuildSmartBirthdaySpraySchedule(
+                birthdayTargets, excludeList, randWords.data(), randWords.size(), 1280);
+        };
+
+        if (birthdayActivated)
+        {
+            buildBirthdaySchedule();
+        }
 
         auto activateBirthdayPool = [&]()
         {
             if (birthdayActivated || birthdayTargets.empty()) return;
             birthdayActivated = true;
 
-            static constexpr size_t kBirthdaySockCount = 32;
-            birthdaySocks.reserve(kBirthdaySockCount);
-            for (size_t i = 0; i < kBirthdaySockCount; ++i)
+            static constexpr size_t kBirthdaySockCount = 192;
+            m_BirthdaySocks.reserve(kBirthdaySockCount);
+            while (m_BirthdaySocks.size() < kBirthdaySockCount)
             {
                 SOCKET bs = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
                 if (bs == INVALID_SOCKET) break;
-                int bufSz = 256 * 1024;
+                int bufSz = 128 * 1024;
                 setsockopt(bs, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&bufSz), sizeof(bufSz));
                 setsockopt(bs, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&bufSz), sizeof(bufSz));
                 BOOL newBehavior = FALSE;
@@ -1435,63 +1588,18 @@ namespace osmium
                 }
                 u_long nb = 1;
                 ioctlsocket(bs, FIONBIO, &nb);
-                birthdaySocks.push_back(bs);
+                m_BirthdaySocks.push_back(bs);
             }
 
-            // Build deduplicated strided + cryptographically random spray port schedule
-            std::vector<uint8_t> usedPort(65536, 0);
-            for (const auto& c : peerCandidates)
-            {
-                if (c.tier == 3 && c.addr.ss_family == AF_INET)
-                {
-                    usedPort[ntohs(reinterpret_cast<const sockaddr_in*>(&c.addr)->sin_port)] = 1;
-                }
-            }
-            auto pushSprayPort = [&](int p)
-            {
-                if (p < 1024 || p > 65535) return;
-                if (!usedPort[p])
-                {
-                    usedPort[p] = 1;
-                    birthdaySprayPorts.push_back(static_cast<uint16_t>(p));
-                }
-            };
-            for (const auto& bt : birthdayTargets)
-            {
-                for (int d = 1; d <= 48; ++d)
-                {
-                    pushSprayPort(static_cast<int>(bt.basePort) + d);
-                    pushSprayPort(static_cast<int>(bt.basePort) - d);
-                }
-                for (int d = 50; d <= 160; d += 2)
-                {
-                    pushSprayPort(static_cast<int>(bt.basePort) + d);
-                    pushSprayPort(static_cast<int>(bt.basePort) - d);
-                }
-            }
-            uint16_t randPorts[256]{};
-            if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(randPorts),
-                                                sizeof(randPorts), BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
-            {
-                uint64_t seed = NowMicros() ^ static_cast<uint64_t>(GetCurrentProcessId());
-                for (auto& rp : randPorts)
-                {
-                    seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
-                    rp = static_cast<uint16_t>(1024 + ((seed >> 33) % (65535 - 1024)));
-                }
-            }
-            for (uint16_t raw : randPorts)
-            {
-                int p = 1024 + (static_cast<int>(raw) % (65535 - 1024));
-                pushSprayPort(p);
-            }
+            buildBirthdaySchedule();
 
-            OSM_LOG_INFO("Symmetric NAT birthday punch activated (pool=%zu sockets, sprayPorts=%zu, targets=%zu)",
-                         birthdaySocks.size(), birthdaySprayPorts.size(), birthdayTargets.size());
+            OSM_LOG_INFO("Symmetric NAT birthday punch activated (persistentPool=%zu sockets, sprayTargets=%zu, egressBlades=%zu, peerNat=%s)",
+                         m_BirthdaySocks.size(), birthdaySprayTargets.size(), birthdayTargets.size(),
+                         nat::NatMappingKindToString(peerNatKind));
         };
 
         std::vector<WSAPOLLFD> pollFds;
-        pollFds.reserve(40);
+        pollFds.reserve(208);
 
         while (!m_Closed.load())
         {
@@ -1500,12 +1608,20 @@ namespace osmium
             if (ackGraceDeadline > 0 && now >= ackGraceDeadline) break;
 
             uint64_t elapsed = now - tStart;
-            if (!birthdayActivated && hasTier3 && !receivedPunch && (attempt >= 2 || elapsed >= 450ULL))
+            const bool peerIsSymmetric =
+                peerNatKind == nat::NatMappingKind::SymmetricSequential ||
+                peerNatKind == nat::NatMappingKind::SymmetricRandom ||
+                peerNatKind == nat::NatMappingKind::MultiEgress ||
+                m_LocalNatKind == nat::NatMappingKind::SymmetricSequential ||
+                m_LocalNatKind == nat::NatMappingKind::SymmetricRandom ||
+                m_LocalNatKind == nat::NatMappingKind::MultiEgress;
+            const uint64_t birthdayTriggerMs = peerIsSymmetric ? 180ULL : 420ULL;
+            if (!birthdayActivated && hasTier3 && !receivedPunch && (attempt >= 2 || elapsed >= birthdayTriggerMs))
             {
                 activateBirthdayPool();
             }
 
-            const uint64_t blastIntervalMs = elapsed < 300ULL ? 20ULL : (elapsed < 1000ULL ? 40ULL : 80ULL);
+            const uint64_t blastIntervalMs = elapsed < 300ULL ? 20ULL : (elapsed < 1000ULL ? 40ULL : 75ULL);
             if (lastBlastMs == 0 || now - lastBlastMs >= blastIntervalMs)
             {
                 lastBlastMs = now;
@@ -1547,48 +1663,60 @@ namespace osmium
                     ++wanBlastCount;
                 }
 
-                // Birthday multi-socket outbound pinholes + strided/random spray for NAT4 <-> NAT4
-                if (birthdayActivated && !receivedPunch && !birthdaySocks.empty() && !birthdayTargets.empty())
+                // Birthday multi-socket outbound pinholes + stride/interleaved-random spray across all egress blades
+                if (birthdayActivated && !receivedPunch && !m_BirthdaySocks.empty() && !birthdayTargets.empty())
                 {
-                    // Rotate 8 sockets per blast (full 32-socket pool refreshed every 4 blasts)
-                    const size_t batchSocks = (std::min)(birthdaySocks.size(), static_cast<size_t>(8));
+                    uint32_t microBurstSent = 0;
+                    auto paceMicroBurst = [&]()
+                    {
+                        if (++microBurstSent >= 24U)
+                        {
+                            microBurstSent = 0;
+                            Sleep(1);
+                        }
+                    };
+
+                    // Rotate 24 sockets per blast (full 192-socket pool opens all pinholes within 8 blasts)
+                    const size_t batchSocks = (std::min)(m_BirthdaySocks.size(), static_cast<size_t>(24));
                     for (size_t k = 0; k < batchSocks; ++k)
                     {
-                        SOCKET bs = birthdaySocks[(birthdaySockCursor + k) % birthdaySocks.size()];
-                        for (const auto& bt : birthdayTargets)
+                        SOCKET bs = m_BirthdaySocks[(birthdaySockCursor + k) % m_BirthdaySocks.size()];
+                        const auto& bt = birthdayTargets[(birthdaySockCursor + k) % birthdayTargets.size()];
+                        const int st = (bt.natKind == nat::NatMappingKind::SymmetricSequential && bt.stride != 0)
+                                           ? std::clamp(bt.stride, -32, 32)
+                                           : 1;
+                        const int offs[2] = {0, st};
+                        for (int off : offs)
                         {
-                            static constexpr int kBaseOffs[3] = {0, 1, 2};
-                            for (int off : kBaseOffs)
-                            {
-                                int p = static_cast<int>(bt.basePort) + off;
-                                if (p <= 0 || p > 65535) continue;
-                                sockaddr_storage dst{};
-                                auto* dst4 = reinterpret_cast<sockaddr_in*>(&dst);
-                                dst4->sin_family = AF_INET;
-                                dst4->sin_addr = bt.addr;
-                                dst4->sin_port = htons(static_cast<uint16_t>(p));
-                                RawSendTo(bs, dst, sizeof(sockaddr_in), punchPkt, sizeof(punchPkt));
-                            }
-                        }
-                    }
-                    birthdaySockCursor = (birthdaySockCursor + batchSocks) % birthdaySocks.size();
-
-                    if (!birthdaySprayPorts.empty())
-                    {
-                        const size_t sprayBatch = (std::min)(birthdaySprayPorts.size(), static_cast<size_t>(12));
-                        const auto& bt0 = birthdayTargets[0];
-                        for (size_t k = 0; k < sprayBatch; ++k)
-                        {
-                            uint16_t sp = birthdaySprayPorts[(birthdaySprayCursor + k) % birthdaySprayPorts.size()];
+                            int p = static_cast<int>(bt.basePort) + off;
+                            if (p < 1024 || p > 65535) continue;
                             sockaddr_storage dst{};
                             auto* dst4 = reinterpret_cast<sockaddr_in*>(&dst);
                             dst4->sin_family = AF_INET;
-                            dst4->sin_addr = bt0.addr;
-                            dst4->sin_port = htons(sp);
-                            SOCKET tx = (k < 8) ? m_Sock4 : birthdaySocks[(birthdaySockCursor + k) % birthdaySocks.size()];
-                            RawSendTo(tx, dst, sizeof(sockaddr_in), punchPkt, sizeof(punchPkt));
+                            dst4->sin_addr.s_addr = htonl(bt.ipHost);
+                            dst4->sin_port = htons(static_cast<uint16_t>(p));
+                            RawSendTo(bs, dst, sizeof(sockaddr_in), punchPkt, sizeof(punchPkt));
+                            paceMicroBurst();
                         }
-                        birthdaySprayCursor = (birthdaySprayCursor + sprayBatch) % birthdaySprayPorts.size();
+                    }
+                    birthdaySockCursor = (birthdaySockCursor + batchSocks) % m_BirthdaySocks.size();
+
+                    if (!birthdaySprayTargets.empty())
+                    {
+                        const size_t sprayBatch = (std::min)(birthdaySprayTargets.size(), static_cast<size_t>(24));
+                        for (size_t k = 0; k < sprayBatch; ++k)
+                        {
+                            const auto& stg = birthdaySprayTargets[(birthdaySprayCursor + k) % birthdaySprayTargets.size()];
+                            sockaddr_storage dst{};
+                            auto* dst4 = reinterpret_cast<sockaddr_in*>(&dst);
+                            dst4->sin_family = AF_INET;
+                            dst4->sin_addr.s_addr = htonl(stg.ipHost);
+                            dst4->sin_port = htons(stg.port);
+                            SOCKET tx = (k < 12) ? m_Sock4 : m_BirthdaySocks[(birthdaySockCursor + k) % m_BirthdaySocks.size()];
+                            RawSendTo(tx, dst, sizeof(sockaddr_in), punchPkt, sizeof(punchPkt));
+                            paceMicroBurst();
+                        }
+                        birthdaySprayCursor = (birthdaySprayCursor + sprayBatch) % birthdaySprayTargets.size();
                     }
                 }
 
@@ -1618,7 +1746,7 @@ namespace osmium
             if (m_SockTs != INVALID_SOCKET) pollFds.push_back({m_SockTs, POLLRDNORM, 0});
             pollFds.push_back({m_Sock4, POLLRDNORM, 0});
             if (m_Sock6 != INVALID_SOCKET) pollFds.push_back({m_Sock6, POLLRDNORM, 0});
-            for (SOCKET bs : birthdaySocks)
+            for (SOCKET bs : m_BirthdaySocks)
             {
                 if (bs != INVALID_SOCKET) pollFds.push_back({bs, POLLRDNORM, 0});
             }
@@ -1771,6 +1899,8 @@ namespace osmium
             OSM_LOG_INFO("Birthday attack socket won P2P punch (localPort=%u -> peer=%s)",
                          m_LocalPort4, SockAddrToString(bestPeer).c_str());
         }
+        // Release all non-winning birthday pool sockets now that direct P2P succeeded.
+        ReleaseBirthdayPool(bestSock);
 
         {
             std::lock_guard<std::mutex> lock(m_PeerAddrMutex);
@@ -2481,6 +2611,7 @@ namespace osmium
         m_ActiveSock = INVALID_SOCKET;
         m_UdpConnected.store(false, std::memory_order_release);
         m_PunchAttemptCount = 0;
+        ReleaseBirthdayPool(INVALID_SOCKET);
         if (s4 != INVALID_SOCKET) closesocket(s4);
         if (s6 != INVALID_SOCKET && s6 != s4) closesocket(s6);
         if (sTs != INVALID_SOCKET && sTs != s4 && sTs != s6) closesocket(sTs);

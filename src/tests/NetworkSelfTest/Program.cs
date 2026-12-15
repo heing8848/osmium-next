@@ -196,6 +196,149 @@ Console.WriteLine("next-2.30 desktop click/drag/capture-loss state machine polic
 }
 Console.WriteLine("next-2.31 Hello Face/PIN credential selection policy tests passed.");
 
+// next-2.32: PCP (RFC 6887) + NAT-PMP (RFC 6886) wire codec & FastP2P Direct Bulk TCP E2EE loopback transfer
+{
+    // 1) PCP RFC 6887 request + simulated gateway reply round-trip
+    byte[] pcpNonce = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC];
+    byte[] pcpReq = PcpNatPmpCodec.BuildPcpMapRequest(
+        System.Net.IPAddress.Parse("192.168.1.42"), 52000, 52000, isTcp: true, lifetimeSeconds: 3600, pcpNonce);
+    Check(pcpReq.Length == 60 && pcpReq[0] == 2 && pcpReq[1] == 1 && pcpReq[36] == 6);
+
+    byte[] pcpResp = (byte[])pcpReq.Clone();
+    pcpResp[1] = 0x81; // MAP response
+    pcpResp[3] = 0;    // SUCCESS
+    pcpResp[42] = 0xCB; pcpResp[43] = 0x21; // external port 52001
+    pcpResp[54] = 0xFF; pcpResp[55] = 0xFF;
+    pcpResp[56] = 203; pcpResp[57] = 0; pcpResp[58] = 113; pcpResp[59] = 45; // 203.0.113.45
+    Check(PcpNatPmpCodec.TryParsePcpMapResponse(
+        pcpResp, pcpNonce, isTcp: true, 52000, out var extIp, out int extPort, out uint life));
+    Check(extIp.ToString() == "203.0.113.45" && extPort == 52001 && life == 3600);
+
+    // Reject tampered nonce or wrong protocol
+    byte[] badNonce = (byte[])pcpNonce.Clone();
+    badNonce[0] ^= 0xFF;
+    Check(!PcpNatPmpCodec.TryParsePcpMapResponse(pcpResp, badNonce, isTcp: true, 52000, out _, out _, out _));
+    Check(!PcpNatPmpCodec.TryParsePcpMapResponse(pcpResp, pcpNonce, isTcp: false, 52000, out _, out _, out _));
+
+    // 2) NAT-PMP RFC 6886 external address + UDP/TCP mapping round-trip
+    byte[] pmpAddrReq = PcpNatPmpCodec.BuildNatPmpPublicAddressRequest();
+    Check(pmpAddrReq.Length == 2 && pmpAddrReq[0] == 0 && pmpAddrReq[1] == 0);
+    byte[] pmpAddrResp = [0, 0x80, 0, 0, 0, 0, 0, 10, 198, 51, 100, 77];
+    Check(PcpNatPmpCodec.TryParseNatPmpPublicAddressResponse(pmpAddrResp, out var pmpIp) &&
+          pmpIp.ToString() == "198.51.100.77");
+
+    byte[] pmpMapReq = PcpNatPmpCodec.BuildNatPmpMapRequest(52000, 52000, isTcp: false, lifetimeSeconds: 1800);
+    Check(pmpMapReq.Length == 12 && pmpMapReq[1] == 1);
+    byte[] pmpMapResp = [0, 0x81, 0, 0, 0, 0, 0, 10, 0xCB, 0x20, 0xCB, 0x22, 0, 0, 0x07, 0x08];
+    Check(PcpNatPmpCodec.TryParseNatPmpMapResponse(pmpMapResp, isTcp: false, 52000, out int pmpPort, out uint pmpLife) &&
+          pmpPort == 52002 && pmpLife == 1800);
+
+    // 3) RFC 8439 ChaCha20 deterministic self-check + cross-platform vector pin
+    byte[] fixedKey = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+    byte[] fixedNonce = [0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4A, 0x00, 0x00, 0x00, 0x00];
+    byte[] zeros64 = new byte[64];
+    byte[] ks64 = new byte[64];
+    AuxBulkTcpCrypto.ChaCha20Xor(fixedKey, fixedNonce, 1u, zeros64, ks64);
+    // RFC 8439 Section 2.3.2 block keystream first 8 bytes: 10 f1 e7 e4 d1 3b 59 15
+    Check(ks64[0] == 0x10 && ks64[1] == 0xF1 && ks64[2] == 0xE7 && ks64[3] == 0xE4 &&
+          ks64[4] == 0xD1 && ks64[5] == 0x3B && ks64[6] == 0x59 && ks64[7] == 0x15);
+    byte[] roundtrip = new byte[64];
+    AuxBulkTcpCrypto.ChaCha20Xor(fixedKey, fixedNonce, 1u, ks64, roundtrip);
+    Check(roundtrip.All(b => b == 0));
+
+    // 4) Mutual authenticated OSM-BTCP1 Hello check + tamper rejection
+    byte[] helloO = AuxBulkTcpCrypto.BuildHello(fixedKey, AuxBulkTcpCrypto.RoleOfferer, "0123456789abcdef");
+    Check(AuxBulkTcpCrypto.VerifyHello(helloO, fixedKey, AuxBulkTcpCrypto.RoleOfferer, "0123456789abcdef"));
+    Check(!AuxBulkTcpCrypto.VerifyHello(helloO, fixedKey, AuxBulkTcpCrypto.RoleAccepter, "0123456789abcdef"));
+    byte[] tamperedHello = (byte[])helloO.Clone();
+    tamperedHello[40] ^= 0x01;
+    Check(!AuxBulkTcpCrypto.VerifyHello(tamperedHello, fixedKey, AuxBulkTcpCrypto.RoleOfferer, "0123456789abcdef"));
+
+    // 5) Real loopback TcpListener <-> TcpClient 1.5MB FastP2P Bulk TCP E2EE transfer + tamper rejection
+    var bulkListener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    bulkListener.Start();
+    int listenPort = ((System.Net.IPEndPoint)bulkListener.LocalEndpoint).Port;
+    byte[] payload15Mb = new byte[1536 * 1024];
+    new Random(20260232).NextBytes(payload15Mb);
+    byte[] expectedSha = System.Security.Cryptography.SHA256.HashData(payload15Mb);
+    uint expectedCrc = AuxBulkTcpCrypto.FinalizeCrc32(AuxBulkTcpCrypto.UpdateCrc32(0xFFFFFFFFu, payload15Mb));
+
+    var serverTask = Task.Run(async () =>
+    {
+        using var srvClient = await bulkListener.AcceptTcpClientAsync();
+        using var ns = srvClient.GetStream();
+        byte[] rxHello = new byte[AuxBulkTcpCrypto.HelloPacketSize];
+        Check(await AuxBulkTcpCrypto.SecureFrameStream.ReadExactOrEofAsync(ns, rxHello, CancellationToken.None));
+        Check(AuxBulkTcpCrypto.VerifyHello(rxHello, fixedKey, AuxBulkTcpCrypto.RoleOfferer, "feedface00112233"));
+        await ns.WriteAsync(AuxBulkTcpCrypto.BuildHello(fixedKey, AuxBulkTcpCrypto.RoleAccepter, "feedface00112233"));
+
+        using var sec = new AuxBulkTcpCrypto.SecureFrameStream(ns, fixedKey, isOfferer: false);
+        using var ms = new MemoryStream(payload15Mb.Length);
+        uint crc = 0xFFFFFFFFu;
+        while (true)
+        {
+            var frame = await sec.ReadFrameAsync(CancellationToken.None);
+            Check(frame.HasValue);
+            if (frame!.Value.Kind == AuxBulkTcpCrypto.FrameSegData)
+            {
+                ms.Write(frame.Value.Body);
+                crc = AuxBulkTcpCrypto.UpdateCrc32(crc, frame.Value.Body);
+            }
+            else if (frame.Value.Kind == AuxBulkTcpCrypto.FrameSegEnd)
+            {
+                uint wireCrc = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(frame.Value.Body);
+                Check(wireCrc == expectedCrc && AuxBulkTcpCrypto.FinalizeCrc32(crc) == expectedCrc);
+                await sec.WriteFrameAsync(AuxBulkTcpCrypto.FrameSegAck, new byte[] { 1 }, CancellationToken.None);
+                break;
+            }
+        }
+        byte[] gotSha = System.Security.Cryptography.SHA256.HashData(ms.ToArray());
+        Check(gotSha.SequenceEqual(expectedSha));
+    });
+
+    using (var cli = new System.Net.Sockets.TcpClient())
+    {
+        await cli.ConnectAsync(System.Net.IPAddress.Loopback, listenPort);
+        using var ns = cli.GetStream();
+        await ns.WriteAsync(AuxBulkTcpCrypto.BuildHello(fixedKey, AuxBulkTcpCrypto.RoleOfferer, "feedface00112233"));
+        byte[] srvHello = new byte[AuxBulkTcpCrypto.HelloPacketSize];
+        Check(await AuxBulkTcpCrypto.SecureFrameStream.ReadExactOrEofAsync(ns, srvHello, CancellationToken.None));
+        Check(AuxBulkTcpCrypto.VerifyHello(srvHello, fixedKey, AuxBulkTcpCrypto.RoleAccepter, "feedface00112233"));
+
+        using var sec = new AuxBulkTcpCrypto.SecureFrameStream(ns, fixedKey, isOfferer: true);
+        int off = 0;
+        while (off < payload15Mb.Length)
+        {
+            int take = Math.Min(AuxBulkTcpCrypto.BulkFramePayloadSize, payload15Mb.Length - off);
+            await sec.WriteFrameAsync(AuxBulkTcpCrypto.FrameSegData, payload15Mb.AsMemory(off, take), CancellationToken.None);
+            off += take;
+        }
+        byte[] endBuf = new byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(endBuf, expectedCrc);
+        await sec.WriteFrameAsync(AuxBulkTcpCrypto.FrameSegEnd, endBuf, CancellationToken.None);
+        var ack = await sec.ReadFrameAsync(CancellationToken.None);
+        Check(ack.HasValue && ack.Value.Kind == AuxBulkTcpCrypto.FrameSegAck && ack.Value.Body[0] == 1);
+    }
+    await serverTask;
+    bulkListener.Stop();
+
+    // 6) Verify 1-bit ciphertext tamper throws CryptographicException
+    using var tamperBuf = new MemoryStream();
+    using (var enc = new AuxBulkTcpCrypto.SecureFrameStream(tamperBuf, fixedKey, isOfferer: true))
+    {
+        await enc.WriteFrameAsync(AuxBulkTcpCrypto.FrameSegData, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, CancellationToken.None);
+    }
+    byte[] tamperedWire = tamperBuf.ToArray();
+    tamperedWire[14] ^= 0x80; // flip 1 bit in ciphertext
+    using var readMs = new MemoryStream(tamperedWire);
+    using var dec = new AuxBulkTcpCrypto.SecureFrameStream(readMs, fixedKey, isOfferer: false);
+    bool threw = false;
+    try { await dec.ReadFrameAsync(CancellationToken.None); }
+    catch (System.Security.Cryptography.CryptographicException) { threw = true; }
+    Check(threw);
+}
+Console.WriteLine("next-2.32 PCP/NAT-PMP codec & FastP2P Bulk TCP E2EE loopback transfer tests passed.");
+
 static void Check(bool condition)
 {
     if (!condition) throw new InvalidOperationException("Network self-test failed.");

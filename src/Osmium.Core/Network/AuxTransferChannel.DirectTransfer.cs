@@ -488,6 +488,7 @@ public sealed partial class AuxTransferChannel
 
     private void DisposeDirectTransfers()
     {
+        DisposeBulkTcp();
         foreach (var g in _directOutgoingGroups.Values) g.Cancel();
         foreach (var g in _directIncomingGroups.Values) g.CancelAndCleanup();
         _directOutgoingGroups.Clear();
@@ -501,6 +502,7 @@ public sealed partial class AuxTransferChannel
 
         for (int w = 0; w < workerCount; w++)
         {
+            int workerIdx = w;
             workerTasks.Add(Task.Run(async () =>
             {
                 while (!_disposed && !group.IsCancelled && !group.HasError)
@@ -539,6 +541,23 @@ public sealed partial class AuxTransferChannel
                     };
 
                     byte[] metaJson = JsonSerializer.SerializeToUtf8Bytes(meta);
+
+                    // FastP2P Direct Bulk TCP fast-path: stream 64KB ChaCha20+HMAC frames over direct
+                    // kernel TCP (BBR/CUBIC + TSO/LRO, isolated from video UDP socket) with instant
+                    // transparent fallback to upgraded NAT4 KCP conv=2 if direct TCP is unavailable.
+                    group.IncrementActiveThreads();
+                    bool sentViaBulkTcp = await TrySendDirectSegmentViaBulkTcpAsync(group, job, metaJson, workerIdx);
+                    group.DecrementActiveThreads();
+                    if (sentViaBulkTcp)
+                    {
+                        if (!group.IsCancelled && !group.HasError &&
+                            !job.IsDirectory && group.MarkSegmentCompleted(job.RelPath, job.SegCount))
+                        {
+                            RaiseDirectTransferUpdate(group.ToSnapshot());
+                        }
+                        continue;
+                    }
+
                     Stream segStream;
                     long headerLen = 4L + metaJson.Length;
                     try

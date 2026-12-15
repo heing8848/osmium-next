@@ -2,6 +2,7 @@
 
 #include "MobileCrypto.h"
 #include "OsmiumKcp.h"
+#include "OsmiumNatHelper.h"
 #include "OsmiumProtocol.h"
 
 #include <atomic>
@@ -34,6 +35,8 @@ namespace osmium::mobile
         socklen_t addrLen = 0;
         std::string type;
         int tier = 3;
+        nat::NatMappingKind natKind = nat::NatMappingKind::Unknown;
+        int32_t portStride = 0;
     };
 
     struct RelayOutgoingPacket
@@ -125,6 +128,7 @@ namespace osmium::mobile
 
     private:
         bool ResolveIPv4(const char* host, uint16_t port, sockaddr_in& outAddr);
+        void ReleaseBirthdayPool(int keepSock = -1);
         bool RawSendTo(int sock, const sockaddr_storage& target, socklen_t addrLen, const void* data, size_t len);
         bool RawSendToWithTtl(int sock, const sockaddr_storage& target, socklen_t addrLen, const void* data, size_t len, int ttl);
         // Path migration: on fatal routing errors (Wi-Fi <-> 5G / VPN switch) or sustained
@@ -161,6 +165,9 @@ namespace osmium::mobile
         sockaddr_in m_StunKeepaliveAddr{};
         bool m_HasStunKeepaliveAddr = false;
         int32_t m_PunchAttemptCount = 0;
+        std::vector<int> m_BirthdaySocks;
+        nat::NatMappingKind m_LocalNatKind = nat::NatMappingKind::Unknown;
+        int32_t m_LocalNatStride = 0;
         sockaddr_storage m_PeerAddr{};
         socklen_t m_PeerAddrLen = 0;
         std::mutex m_PeerAddrMutex; // guards m_PeerAddr against migration while unconnected
