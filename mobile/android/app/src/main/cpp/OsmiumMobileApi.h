@@ -45,6 +45,12 @@ typedef struct OsmiumMobileStats
     uint32_t lastInputAckAgeMs;
     uint32_t inputActionsSubmitted;
     uint32_t inputActionsAcked;
+    uint32_t surfaceBufferWidth;
+    uint32_t surfaceBufferHeight;
+    uint32_t cropLeft;
+    uint32_t cropTop;
+    uint32_t cropWidth;
+    uint32_t cropHeight;
 } OsmiumMobileStats;
 
 typedef struct OsmiumMobileGamepadState

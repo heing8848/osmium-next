@@ -20,7 +20,7 @@ class VideoSurfaceBridge(
     private external fun nativeRegisterSurface(surface: Surface): Long
     private external fun nativeUnregisterSurface(handleId: Long)
 
-    fun createSurface(width: Int, height: Int): Map<String, Long> {
+    fun createSurface(width: Int, height: Int): Map<String, Any> {
         destroySurface()
         val prod = textureRegistry.createSurfaceProducer()
         prod.setSize(width.coerceAtLeast(16), height.coerceAtLeast(16))
@@ -36,9 +36,15 @@ class VideoSurfaceBridge(
         })
         producer = prod
         rebindSurface(prod)
+        val handlesCrop = try {
+            prod.handlesCropAndRotation()
+        } catch (_: Throwable) {
+            false
+        }
         return mapOf(
             "textureId" to prod.id(),
-            "surfaceHandleId" to currentSurfaceHandle
+            "surfaceHandleId" to currentSurfaceHandle,
+            "handlesCropAndRotation" to handlesCrop
         )
     }
 

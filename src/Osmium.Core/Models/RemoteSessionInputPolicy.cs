@@ -17,6 +17,122 @@ public static class RemoteSessionInputPolicy
     public const double DefaultMouseSensitivity = 1.0;
     public const double NativeUnityEpsilon = 0.005;
 
+    // Strictly above Windows' default 500ms double-click threshold so stale-bit recovery on a
+    // fresh PointerPressed can never synthesize UP + DOWN inside Explorer's WM_LBUTTONDBLCLK window.
+    public const long StaleButtonDownRecoveryMinAgeMs = 550;
+
+    // Grace period after PointerPressed before PointerMoved reconciliation may release a mouse button,
+    // guarding against stale queued PointerMoved frames right after button-down.
+    public const long MoveReconcileMinAgeMs = 40;
+
+    public enum PointerInputKind
+    {
+        Mouse = 0,
+        Touch = 1,
+        Pen = 2
+    }
+
+    public readonly record struct ButtonDownDecision(bool EmitSyntheticUpFirst, bool EmitDown);
+
+    public static ButtonDownDecision EvaluateXamlButtonDown(
+        bool isCursorCaptured,
+        bool alreadyHeldInXamlMask,
+        bool isFreshPointerPressed,
+        long elapsedSinceLastDownMs)
+    {
+        if (!alreadyHeldInXamlMask)
+        {
+            return new ButtonDownDecision(EmitSyntheticUpFirst: false, EmitDown: true);
+        }
+
+        // Duplicate PointerMoved(LeftButtonPressed), Win32 DBLCLK, or any press inside the
+        // double-click window must NEVER synthesize UP + DOWN (which turns 1 click or 1 long-press
+        // into WM_LBUTTONDBLCLK and opens folders instead of selecting/dragging).
+        if (isCursorCaptured || !isFreshPointerPressed || elapsedSinceLastDownMs < StaleButtonDownRecoveryMinAgeMs)
+        {
+            return new ButtonDownDecision(EmitSyntheticUpFirst: false, EmitDown: false);
+        }
+
+        return new ButtonDownDecision(EmitSyntheticUpFirst: true, EmitDown: true);
+    }
+
+    public static int ComputeButtonsToReconcileOnMove(
+        int xamlHeldMask,
+        PointerInputKind deviceKind,
+        uint pointerId,
+        uint? activePointerId,
+        bool isInContact,
+        int xamlPropsPressedMask,
+        int win32PhysicalHeldMask,
+        long nowMs,
+        ReadOnlySpan<long> lastDownTickMs,
+        bool requirePhysicalUpForMouse = true)
+    {
+        if (xamlHeldMask == 0) return 0;
+        if (activePointerId.HasValue && pointerId != activePointerId.Value) return 0;
+
+        if (deviceKind != PointerInputKind.Mouse)
+        {
+            // WinUI 3 Touch/Pen reports IsLeftButtonPressed == false while dragging;
+            // only release when contact actually lifted.
+            return isInContact ? 0 : xamlHeldMask;
+        }
+
+        int releaseMask = 0;
+        for (int btn = 1; btn <= 5; btn++)
+        {
+            int bit = 1 << (btn - 1);
+            if ((xamlHeldMask & bit) == 0) continue;
+            if ((xamlPropsPressedMask & bit) != 0) continue;
+            if (requirePhysicalUpForMouse && (win32PhysicalHeldMask & bit) != 0) continue;
+            long downTs = btn < lastDownTickMs.Length ? lastDownTickMs[btn] : 0;
+            if (downTs > 0 && nowMs >= downTs && (nowMs - downTs) < MoveReconcileMinAgeMs) continue;
+            releaseMask |= bit;
+        }
+        return releaseMask;
+    }
+
+    public static int ComputeButtonsToReleaseOnCaptureLost(
+        int heldMask,
+        bool isCursorCaptured,
+        PointerInputKind deviceKind,
+        uint pointerId,
+        uint? activePointerId,
+        int win32PhysicalHeldMask)
+    {
+        if (heldMask == 0) return 0;
+        if (activePointerId.HasValue && pointerId != activePointerId.Value) return 0;
+
+        // In uncaptured desktop mode, global WM_INPUT (RIDEV_INPUTSINK) guarantees delivery of
+        // physical mouse button releases even after XAML loses capture, so keep still-held drags alive.
+        if (!isCursorCaptured && deviceKind == PointerInputKind.Mouse)
+        {
+            return heldMask & ~win32PhysicalHeldMask;
+        }
+        return heldMask;
+    }
+
+    public static byte MapRawPhysicalMouseButton(byte physicalBtn, bool buttonsSwapped, bool isCursorCaptured)
+    {
+        if (isCursorCaptured || !buttonsSwapped) return physicalBtn;
+        return physicalBtn switch
+        {
+            1 => 3,
+            3 => 1,
+            _ => physicalBtn
+        };
+    }
+
+    public static int MapLogicalButtonToVirtualKey(byte logicalBtn, bool buttonsSwapped) => logicalBtn switch
+    {
+        1 => buttonsSwapped ? 0x02 : 0x01,
+        2 => 0x04,
+        3 => buttonsSwapped ? 0x01 : 0x02,
+        4 => 0x05,
+        5 => 0x06,
+        _ => 0
+    };
+
     public static double ClampSensitivity(double value)
     {
         if (double.IsNaN(value) || double.IsInfinity(value))

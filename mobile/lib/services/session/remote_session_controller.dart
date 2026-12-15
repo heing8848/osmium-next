@@ -242,6 +242,8 @@ class RemoteSessionController extends ChangeNotifier {
   int? get textureId => _textureId;
 
   int _surfaceHandleId = 0;
+  bool _surfaceHandlesCropAndRotation = true;
+  bool get surfaceHandlesCropAndRotation => _surfaceHandlesCropAndRotation;
 
   SessionStatsSnapshot _stats = const SessionStatsSnapshot();
   SessionStatsSnapshot get stats => _stats;
@@ -532,6 +534,7 @@ class RemoteSessionController extends ChangeNotifier {
     if (_textureId != null) {
       _textureId = null;
       _surfaceHandleId = 0;
+      _surfaceHandlesCropAndRotation = true;
       await platformBridge.destroySurface();
     }
 
@@ -1485,6 +1488,7 @@ class RemoteSessionController extends ChangeNotifier {
       if (req.fileTransferOnly) {
         _textureId = null;
         _surfaceHandleId = 0;
+        _surfaceHandlesCropAndRotation = true;
       } else {
         final surface = await preSurfaceFuture;
         preSurfaceFuture = null;
@@ -1496,6 +1500,7 @@ class RemoteSessionController extends ChangeNotifier {
         }
         _textureId = surface.textureId;
         _surfaceHandleId = surface.surfaceHandleId;
+        _surfaceHandlesCropAndRotation = surface.handlesCropAndRotation;
       }
 
       _sessionHandle = engine.startSession(
@@ -3944,6 +3949,7 @@ class RemoteSessionController extends ChangeNotifier {
     if (_textureId != null) {
       _textureId = null;
       _surfaceHandleId = 0;
+      _surfaceHandlesCropAndRotation = true;
       await platformBridge.destroySurface();
     }
 

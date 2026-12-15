@@ -10,10 +10,12 @@ class NativeSurfaceInfo {
   const NativeSurfaceInfo({
     required this.textureId,
     required this.surfaceHandleId,
+    this.handlesCropAndRotation = true,
   });
 
   final int textureId;
   final int surfaceHandleId;
+  final bool handlesCropAndRotation;
 }
 
 sealed class NativeInputEvent {
@@ -446,6 +448,9 @@ class PlatformBridge {
       return NativeSurfaceInfo(
         textureId: (res['textureId'] as num?)?.toInt() ?? -1,
         surfaceHandleId: (res['surfaceHandleId'] as num?)?.toInt() ?? 0,
+        handlesCropAndRotation: res['handlesCropAndRotation'] is bool
+            ? res['handlesCropAndRotation'] as bool
+            : !PlatformInfo.isAndroid,
       );
     } catch (_) {
       return null;

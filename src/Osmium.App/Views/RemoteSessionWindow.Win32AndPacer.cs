@@ -317,12 +317,17 @@ public sealed partial class RemoteSessionWindow : Window
         IntPtr handle = Volatile.Read(ref _clientHandle);
         if (handle == IntPtr.Zero || _isClosed || _remoteSessionEnded) return;
 
-        bool anyToRelease =
-            ((bf & 0x0002) != 0 && (heldMask & (1 << 0)) != 0) ||
-            ((bf & 0x0008) != 0 && (heldMask & (1 << 2)) != 0) ||
-            ((bf & 0x0020) != 0 && (heldMask & (1 << 1)) != 0) ||
-            ((bf & 0x0080) != 0 && (heldMask & (1 << 3)) != 0) ||
-            ((bf & 0x0200) != 0 && (heldMask & (1 << 4)) != 0);
+        bool swapped = !_isCursorCaptured && GetSystemMetrics(SmSwapButton) != 0;
+        byte btnFromLeftRaw = RemoteSessionInputPolicy.MapRawPhysicalMouseButton(1, swapped, _isCursorCaptured);
+        byte btnFromRightRaw = RemoteSessionInputPolicy.MapRawPhysicalMouseButton(3, swapped, _isCursorCaptured);
+
+        bool releaseLeftRaw = (bf & 0x0002) != 0 && (heldMask & (1 << (btnFromLeftRaw - 1))) != 0;
+        bool releaseRightRaw = (bf & 0x0008) != 0 && (heldMask & (1 << (btnFromRightRaw - 1))) != 0;
+        bool releaseMiddleRaw = (bf & 0x0020) != 0 && (heldMask & (1 << 1)) != 0;
+        bool releaseX1Raw = (bf & 0x0080) != 0 && (heldMask & (1 << 3)) != 0;
+        bool releaseX2Raw = (bf & 0x0200) != 0 && (heldMask & (1 << 4)) != 0;
+
+        bool anyToRelease = releaseLeftRaw || releaseRightRaw || releaseMiddleRaw || releaseX1Raw || releaseX2Raw;
         if (!anyToRelease) return;
 
         if (!_isCursorCaptured)
@@ -358,11 +363,11 @@ public sealed partial class RemoteSessionWindow : Window
             }
         }
 
-        if ((bf & 0x0002) != 0 && (heldMask & (1 << 0)) != 0) SendClientMouseButtonUnified(1, isDown: false, fromRawInput: true);
-        if ((bf & 0x0008) != 0 && (heldMask & (1 << 2)) != 0) SendClientMouseButtonUnified(3, isDown: false, fromRawInput: true);
-        if ((bf & 0x0020) != 0 && (heldMask & (1 << 1)) != 0) SendClientMouseButtonUnified(2, isDown: false, fromRawInput: true);
-        if ((bf & 0x0080) != 0 && (heldMask & (1 << 3)) != 0) SendClientMouseButtonUnified(4, isDown: false, fromRawInput: true);
-        if ((bf & 0x0200) != 0 && (heldMask & (1 << 4)) != 0) SendClientMouseButtonUnified(5, isDown: false, fromRawInput: true);
+        if (releaseLeftRaw) SendClientMouseButtonUnified(btnFromLeftRaw, isDown: false, fromRawInput: true);
+        if (releaseRightRaw) SendClientMouseButtonUnified(btnFromRightRaw, isDown: false, fromRawInput: true);
+        if (releaseMiddleRaw) SendClientMouseButtonUnified(2, isDown: false, fromRawInput: true);
+        if (releaseX1Raw) SendClientMouseButtonUnified(4, isDown: false, fromRawInput: true);
+        if (releaseX2Raw) SendClientMouseButtonUnified(5, isDown: false, fromRawInput: true);
     }
 
     private void ReleaseAllSwallowedRemoteKeys(bool keepSwallowUp = false)

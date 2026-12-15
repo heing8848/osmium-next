@@ -279,6 +279,12 @@ class SessionStatsSnapshot {
     this.lastInputAckAgeMs = 0,
     this.inputActionsSubmitted = 0,
     this.inputActionsAcked = 0,
+    this.surfaceBufferWidth = 0,
+    this.surfaceBufferHeight = 0,
+    this.cropLeft = 0,
+    this.cropTop = 0,
+    this.cropWidth = 0,
+    this.cropHeight = 0,
   });
 
   final int fps;
@@ -299,6 +305,12 @@ class SessionStatsSnapshot {
   final int lastInputAckAgeMs;
   final int inputActionsSubmitted;
   final int inputActionsAcked;
+  final int surfaceBufferWidth;
+  final int surfaceBufferHeight;
+  final int cropLeft;
+  final int cropTop;
+  final int cropWidth;
+  final int cropHeight;
 
   String get routeLabel => switch (transportRoute) {
     1 => 'LAN',

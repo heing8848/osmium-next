@@ -63,6 +63,18 @@ final class OsmiumMobileStatsStruct extends Struct {
   external int inputActionsSubmitted;
   @Uint32()
   external int inputActionsAcked;
+  @Uint32()
+  external int surfaceBufferWidth;
+  @Uint32()
+  external int surfaceBufferHeight;
+  @Uint32()
+  external int cropLeft;
+  @Uint32()
+  external int cropTop;
+  @Uint32()
+  external int cropWidth;
+  @Uint32()
+  external int cropHeight;
 }
 
 final class OsmiumMobileGamepadStateStruct extends Struct {

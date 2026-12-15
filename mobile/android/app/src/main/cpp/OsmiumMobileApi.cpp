@@ -120,6 +120,7 @@ namespace
         std::atomic<uint32_t> renderedFramesWindow{0};
         std::atomic<uint32_t> micSeqCounter{1};
         std::atomic<uint32_t> actionSeqCounter{1};
+        std::atomic<uint16_t> lastAllocatedActionSeq{0};
         std::atomic<uint32_t> inputActionsSubmitted{0};
         std::atomic<uint32_t> inputActionsAcked{0};
 
@@ -163,6 +164,7 @@ namespace
                 s = static_cast<uint16_t>(v & 0xFFFFU);
                 if (s == 0) s = 1;
             }
+            lastAllocatedActionSeq.store(s, std::memory_order_release);
             return s;
         }
 
@@ -299,8 +301,7 @@ namespace
                     intervalMs = (inputSyncBurst >= 2) ? 41ULL : 65ULL;
                 }
                 nextInputSyncMs = nowMs + intervalMs;
-                sync.lastActionSeq = static_cast<uint16_t>(
-                    (actionSeqCounter.load(std::memory_order_relaxed) - 1U) & 0xFFFFU);
+                sync.lastActionSeq = lastAllocatedActionSeq.load(std::memory_order_acquire);
                 sync.mouseButtons = heldMouseButtons;
                 std::memcpy(sync.heldKeys, heldKeys, sizeof(sync.heldKeys));
             }
@@ -1534,6 +1535,12 @@ extern "C"
         }
         outStats->inputActionsSubmitted = ctx->inputActionsSubmitted.load(std::memory_order_relaxed);
         outStats->inputActionsAcked = ctx->inputActionsAcked.load(std::memory_order_relaxed);
+        outStats->surfaceBufferWidth = ctx->decoder.GetSurfaceBufferWidth();
+        outStats->surfaceBufferHeight = ctx->decoder.GetSurfaceBufferHeight();
+        outStats->cropLeft = ctx->decoder.GetCropLeft();
+        outStats->cropTop = ctx->decoder.GetCropTop();
+        outStats->cropWidth = ctx->decoder.GetCropWidth();
+        outStats->cropHeight = ctx->decoder.GetCropHeight();
         return 1;
     }
 

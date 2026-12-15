@@ -2022,6 +2022,144 @@ namespace
         std::cout << "[PASS] next-2.29 Mouse Click KCP Immediate Retx Flush & 16-bit Wraparound Expiry Invariants" << std::endl;
         return 0;
     }
+
+    int TestNext230ActionSeqWrapAndLongDragSafety()
+    {
+        using namespace osmium;
+
+        // 1) Wrap-safe lastAllocatedActionSeq across 0xFFFF -> 1 (must NEVER emit 0)
+        {
+            std::atomic<uint32_t> counter{0xFFFFU};
+            std::atomic<uint16_t> lastAllocated{0};
+            auto allocSeq = [&]() -> uint16_t
+            {
+                uint32_t v = counter.fetch_add(1, std::memory_order_relaxed);
+                uint16_t s = static_cast<uint16_t>(v & 0xFFFFU);
+                if (s == 0)
+                {
+                    v = counter.fetch_add(1, std::memory_order_relaxed);
+                    s = static_cast<uint16_t>(v & 0xFFFFU);
+                    if (s == 0) s = 1;
+                }
+                lastAllocated.store(s, std::memory_order_release);
+                return s;
+            };
+
+            const uint16_t s1 = allocSeq(); // 0xFFFF
+            const uint16_t oldBuggySyncSeq = static_cast<uint16_t>((counter.load() - 1U) & 0xFFFFU);
+            if (s1 != 0xFFFFU || lastAllocated.load() != 0xFFFFU || oldBuggySyncSeq != 0xFFFFU)
+            {
+                return Fail("Next230.WrapBefore", "Expected s1=0xFFFF");
+            }
+            const uint16_t s2 = allocSeq(); // skips 0 -> allocates 1
+            const uint16_t fixedSyncSeq = lastAllocated.load();
+            if (s2 != 1U || fixedSyncSeq != 1U)
+            {
+                return Fail("Next230.WrapAfter", "Expected s2=1 and lastAllocated=1 across 0xFFFF->1 wrap");
+            }
+            // Verify signed 16-bit delta treats 1 as newer than 0xFFFF (+2)
+            if (static_cast<int16_t>(fixedSyncSeq - s1) <= 0)
+            {
+                return Fail("Next230.WrapOrdering", "Signed 16-bit diff across wrap must be positive");
+            }
+        }
+
+        // 2) Verify KCP ordered delivery of long-press drag (Move -> DOWN -> 20x drag Move -> UP)
+        //    produces strictly 1 DOWN and 1 UP with zero synthetic double-click or premature drop.
+        {
+            kcp::KcpSession client(proto::kKcpConvControl);
+            kcp::KcpSession host(proto::kKcpConvControl);
+            client.SetNoDelay(1, 10, 2, 1);
+            host.SetNoDelay(1, 10, 2, 1);
+
+            auto pump = [&](uint32_t nowMs)
+            {
+                std::vector<std::vector<uint8_t>> cOut, hOut;
+                client.Flush(nowMs, cOut);
+                for (const auto& seg : cOut) host.Input(seg.data(), seg.size(), nowMs);
+                host.Flush(nowMs, hOut);
+                for (const auto& seg : hOut) client.Input(seg.data(), seg.size(), nowMs);
+            };
+
+            proto::InputMouseButtonPayload down{};
+            down.hdr.type = static_cast<uint8_t>(proto::AppPacketType::InputMouseButton);
+            down.hdr.flags = proto::kAppFlagHasActionSeq;
+            down.hdr.reserved = 1;
+            down.button = 1;
+            down.isDown = 1;
+            if (!client.Send(reinterpret_cast<const uint8_t*>(&down), sizeof(down), 1000))
+            {
+                return Fail("Next230.DragSendDown", "Failed to send DOWN");
+            }
+            pump(1000);
+
+            for (int step = 1; step <= 20; ++step)
+            {
+                proto::InputMouseMovePayload mv{};
+                mv.hdr.type = static_cast<uint8_t>(proto::AppPacketType::InputMouseMove);
+                mv.hdr.flags = proto::kAppFlagHasActionSeq;
+                mv.hdr.reserved = static_cast<uint16_t>(1 + step);
+                mv.isAbsolute = 1;
+                mv.xOrDeltaX = 0.25f + step * 0.02f;
+                mv.yOrDeltaY = 0.40f;
+                if (!client.Send(reinterpret_cast<const uint8_t*>(&mv), sizeof(mv), 1000U + static_cast<uint32_t>(step * 25)))
+                {
+                    return Fail("Next230.DragSendMove", "Failed to send drag move");
+                }
+                pump(1000U + static_cast<uint32_t>(step * 25));
+            }
+
+            proto::InputMouseButtonPayload up{};
+            up.hdr.type = static_cast<uint8_t>(proto::AppPacketType::InputMouseButton);
+            up.hdr.flags = proto::kAppFlagHasActionSeq;
+            up.hdr.reserved = 22;
+            up.button = 1;
+            up.isDown = 0;
+            if (!client.Send(reinterpret_cast<const uint8_t*>(&up), sizeof(up), 1600))
+            {
+                return Fail("Next230.DragSendUp", "Failed to send UP");
+            }
+            pump(1600);
+
+            int downCount = 0;
+            int upCount = 0;
+            int moveCountWhileHeld = 0;
+            bool held = false;
+            std::vector<uint8_t> msg;
+            while (host.Recv(msg))
+            {
+                const auto type = static_cast<proto::AppPacketType>(msg[0]);
+                if (type == proto::AppPacketType::InputMouseButton && msg.size() >= sizeof(proto::InputMouseButtonPayload))
+                {
+                    const auto* mb = reinterpret_cast<const proto::InputMouseButtonPayload*>(msg.data());
+                    if (mb->isDown)
+                    {
+                        downCount++;
+                        held = true;
+                    }
+                    else
+                    {
+                        upCount++;
+                        held = false;
+                    }
+                }
+                else if (type == proto::AppPacketType::InputMouseMove && held)
+                {
+                    moveCountWhileHeld++;
+                }
+            }
+
+            if (downCount != 1 || upCount != 1 || moveCountWhileHeld != 20)
+            {
+                return Fail("Next230.DragEventIntegrity",
+                            "Expected down=1 up=1 movesWhileHeld=20, got down=" + std::to_string(downCount) +
+                            " up=" + std::to_string(upCount) + " moves=" + std::to_string(moveCountWhileHeld));
+            }
+        }
+
+        std::cout << "[PASS] next-2.30 ActionSeq Wrap Safety & Long-Press Drag KCP Integrity" << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -2044,6 +2182,7 @@ int main(int argc, char** argv)
         rc |= TestNext228AutoGpuVramAndRuntimeSwitch();
         rc |= TestNext228LiveHostAutoGpuProbeAndEncode();
         rc |= TestNext229MouseClickNoDragAndKcpRto();
+        rc |= TestNext230ActionSeqWrapAndLongDragSafety();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {

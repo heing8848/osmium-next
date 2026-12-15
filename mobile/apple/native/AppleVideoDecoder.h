@@ -39,6 +39,12 @@ namespace osmium::mobile
 
         uint32_t GetWidth() const { return m_Width.load(std::memory_order_relaxed); }
         uint32_t GetHeight() const { return m_Height.load(std::memory_order_relaxed); }
+        uint32_t GetSurfaceBufferWidth() const { return m_SurfaceBufferWidth.load(std::memory_order_relaxed); }
+        uint32_t GetSurfaceBufferHeight() const { return m_SurfaceBufferHeight.load(std::memory_order_relaxed); }
+        uint32_t GetCropLeft() const { return 0; }
+        uint32_t GetCropTop() const { return 0; }
+        uint32_t GetCropWidth() const { return m_Width.load(std::memory_order_relaxed); }
+        uint32_t GetCropHeight() const { return m_Height.load(std::memory_order_relaxed); }
         uint8_t GetCodecId() const { return m_CodecId.load(std::memory_order_relaxed); }
         bool IsWaitingForKeyFrame() const { return m_WaitForKeyFrame.load(std::memory_order_relaxed); }
         bool HasSurface() const { return m_SurfaceHandleId.load(std::memory_order_acquire) > 0; }
@@ -73,6 +79,8 @@ namespace osmium::mobile
         std::atomic<uint8_t> m_CodecId{0};
         std::atomic<uint32_t> m_Width{0};
         std::atomic<uint32_t> m_Height{0};
+        std::atomic<uint32_t> m_SurfaceBufferWidth{0};
+        std::atomic<uint32_t> m_SurfaceBufferHeight{0};
 
         CMFormatDescriptionRef m_FormatDesc = nullptr;
         VTDecompressionSessionRef m_Session = nullptr;

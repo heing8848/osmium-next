@@ -83,6 +83,44 @@ public sealed partial class RemoteSessionWindow : Window
     }
 
     private volatile int _xamlPressedButtonsMask;
+    private readonly long[] _lastXamlBtnDownTickMs = new long[6];
+    private uint? _activeXamlPointerId;
+    private PointerDeviceType _activeXamlPointerType = PointerDeviceType.Mouse;
+    private const int SmSwapButton = 23;
+
+    private static RemoteSessionInputPolicy.PointerInputKind ToInputKind(PointerDeviceType deviceType) =>
+        deviceType switch
+        {
+            PointerDeviceType.Touch => RemoteSessionInputPolicy.PointerInputKind.Touch,
+            PointerDeviceType.Pen => RemoteSessionInputPolicy.PointerInputKind.Pen,
+            _ => RemoteSessionInputPolicy.PointerInputKind.Mouse
+        };
+
+    private static int ReadXamlPressedButtonsMask(Microsoft.UI.Input.PointerPointProperties props)
+    {
+        int mask = 0;
+        if (props.IsLeftButtonPressed) mask |= 1 << 0;
+        if (props.IsMiddleButtonPressed) mask |= 1 << 1;
+        if (props.IsRightButtonPressed) mask |= 1 << 2;
+        if (props.IsXButton1Pressed) mask |= 1 << 3;
+        if (props.IsXButton2Pressed) mask |= 1 << 4;
+        return mask;
+    }
+
+    private static int ReadWin32PhysicalButtonsMask()
+    {
+        bool swapped = GetSystemMetrics(SmSwapButton) != 0;
+        int mask = 0;
+        for (byte btn = 1; btn <= 5; btn++)
+        {
+            int vk = RemoteSessionInputPolicy.MapLogicalButtonToVirtualKey(btn, swapped);
+            if (vk != 0 && (GetAsyncKeyState(vk) & 0x8000) != 0)
+            {
+                mask |= 1 << (btn - 1);
+            }
+        }
+        return mask;
+    }
 
     // Unified click forwarder (mirrors UU Remote's normal-mouse click delivery while preserving
     // sub-millisecond RawInput latency when physical mice fire WM_INPUT):
@@ -90,7 +128,7 @@ public sealed partial class RemoteSessionWindow : Window
     //   sees the same press within <=25ms and is cleanly deduplicated.
     // - Precision Touchpad / clickpad / pen / touch (e.g. Surface Book): HID Digitizer does NOT
     //   emit RIM_TYPEMOUSE button flags, so XAML/Win32 delivers 100% of clicks in 3D mode!
-    private void SendClientMouseButtonUnified(byte btn, bool isDown, bool fromRawInput)
+    private void SendClientMouseButtonUnified(byte btn, bool isDown, bool fromRawInput, bool isFreshPointerPressed = false)
     {
         if (btn < 1 || btn > 5) return;
         IntPtr handle = Volatile.Read(ref _clientHandle);
@@ -117,6 +155,10 @@ public sealed partial class RemoteSessionWindow : Window
                 Volatile.Write(ref _lastRawBtnUpTickMs[btn], nowMs);
                 _rawPressedButtonsMask &= ~bit;
                 _xamlPressedButtonsMask &= ~bit;
+                if (_xamlPressedButtonsMask == 0)
+                {
+                    _activeXamlPointerId = null;
+                }
                 NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 0);
             }
             return;
@@ -142,16 +184,26 @@ public sealed partial class RemoteSessionWindow : Window
                 }
             }
 
-            if (!_isCursorCaptured && (_xamlPressedButtonsMask & bit) != 0)
+            bool alreadyHeld = (_xamlPressedButtonsMask & bit) != 0;
+            long prevDownMs = Volatile.Read(ref _lastXamlBtnDownTickMs[btn]);
+            long elapsedSinceDownMs = prevDownMs > 0 && nowMs >= prevDownMs
+                ? (nowMs - prevDownMs)
+                : RemoteSessionInputPolicy.StaleButtonDownRecoveryMinAgeMs;
+            var decision = RemoteSessionInputPolicy.EvaluateXamlButtonDown(
+                isCursorCaptured: _isCursorCaptured,
+                alreadyHeldInXamlMask: alreadyHeld,
+                isFreshPointerPressed: isFreshPointerPressed,
+                elapsedSinceLastDownMs: elapsedSinceDownMs);
+            if (!decision.EmitDown) return;
+
+            if (decision.EmitSyntheticUpFirst)
             {
-                // Recover cleanly if a previous WinUI pointer capture/cancel skipped PointerReleased
-                // so a stale bit never blocks subsequent clicks on the video surface.
                 _xamlPressedButtonsMask &= ~bit;
                 NativeMethods.Osmium_ClientSendMouseButton(handle, btn, 0);
             }
 
-            if ((_xamlPressedButtonsMask & bit) != 0) return;
             _xamlPressedButtonsMask |= bit;
+            Volatile.Write(ref _lastXamlBtnDownTickMs[btn], nowMs);
             if (_isCursorCaptured && !_loggedFirst3DClick)
             {
                 _loggedFirst3DClick = true;
@@ -162,6 +214,10 @@ public sealed partial class RemoteSessionWindow : Window
         else
         {
             _xamlPressedButtonsMask &= ~bit;
+            if (_xamlPressedButtonsMask == 0)
+            {
+                _activeXamlPointerId = null;
+            }
             if ((_rawPressedButtonsMask & bit) != 0)
             {
                 if (_isCursorCaptured)
@@ -240,7 +296,9 @@ public sealed partial class RemoteSessionWindow : Window
         byte btn = PressedButtonOf(pt.Properties.PointerUpdateKind);
         if (btn != 0)
         {
-            SendClientMouseButtonUnified(btn, isDown: true, fromRawInput: false);
+            _activeXamlPointerId = e.Pointer.PointerId;
+            _activeXamlPointerType = e.Pointer.PointerDeviceType;
+            SendClientMouseButtonUnified(btn, isDown: true, fromRawInput: false, isFreshPointerPressed: true);
             if (!_isCursorCaptured)
             {
                 VideoInputSurface.CapturePointer(e.Pointer);
@@ -283,9 +341,9 @@ public sealed partial class RemoteSessionWindow : Window
         }
         else
         {
-            // PointerUpdateKind.Other on touch/pen/touchpad release: reconcile against live Properties
-            // so no button stays stuck held down.
-            ReconcileReleasedXamlButtons(pt.Properties);
+            // PointerUpdateKind.Other on touch/pen/touchpad release: only reconcile for the active
+            // pointer so secondary pointers never cancel an active drag.
+            ReconcileReleasedXamlButtons(pt, e.Pointer, isPointerReleasedEvent: true);
         }
         try
         {
@@ -298,20 +356,45 @@ public sealed partial class RemoteSessionWindow : Window
         e.Handled = true;
     }
 
-    private void ReconcileReleasedXamlButtons(Microsoft.UI.Input.PointerPointProperties props)
+    private void ReconcileReleasedXamlButtons(
+        Microsoft.UI.Input.PointerPoint pt,
+        Microsoft.UI.Xaml.Input.Pointer pointer,
+        bool isPointerReleasedEvent)
     {
         int held = _xamlPressedButtonsMask;
         if (held == 0) return;
-        if ((held & (1 << 0)) != 0 && !props.IsLeftButtonPressed) SendClientMouseButtonUnified(1, isDown: false, fromRawInput: false);
-        if ((held & (1 << 1)) != 0 && !props.IsMiddleButtonPressed) SendClientMouseButtonUnified(2, isDown: false, fromRawInput: false);
-        if ((held & (1 << 2)) != 0 && !props.IsRightButtonPressed) SendClientMouseButtonUnified(3, isDown: false, fromRawInput: false);
-        if ((held & (1 << 3)) != 0 && !props.IsXButton1Pressed) SendClientMouseButtonUnified(4, isDown: false, fromRawInput: false);
-        if ((held & (1 << 4)) != 0 && !props.IsXButton2Pressed) SendClientMouseButtonUnified(5, isDown: false, fromRawInput: false);
+        int releaseMask = RemoteSessionInputPolicy.ComputeButtonsToReconcileOnMove(
+            xamlHeldMask: held,
+            deviceKind: ToInputKind(pointer.PointerDeviceType),
+            pointerId: pointer.PointerId,
+            activePointerId: _activeXamlPointerId,
+            isInContact: !isPointerReleasedEvent && pt.IsInContact,
+            xamlPropsPressedMask: ReadXamlPressedButtonsMask(pt.Properties),
+            win32PhysicalHeldMask: ReadWin32PhysicalButtonsMask(),
+            nowMs: Environment.TickCount64,
+            lastDownTickMs: _lastXamlBtnDownTickMs,
+            requirePhysicalUpForMouse: !isPointerReleasedEvent);
+        ReleaseButtonMask(releaseMask);
+    }
+
+    private void ReleaseButtonMask(int mask)
+    {
+        if (mask == 0) return;
+        for (byte btn = 1; btn <= 5; btn++)
+        {
+            if ((mask & (1 << (btn - 1))) != 0)
+            {
+                SendClientMouseButtonUnified(btn, isDown: false, fromRawInput: false);
+            }
+        }
     }
 
     private void VideoInputSurface_PointerCanceled(object sender, PointerRoutedEventArgs e)
     {
-        ReleaseStuckXamlMouseButtons();
+        if (!_activeXamlPointerId.HasValue || e.Pointer.PointerId == _activeXamlPointerId.Value)
+        {
+            ReleaseStuckXamlMouseButtons();
+        }
         try
         {
             VideoInputSurface.ReleasePointerCapture(e.Pointer);
@@ -323,21 +406,21 @@ public sealed partial class RemoteSessionWindow : Window
 
     private void VideoInputSurface_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
     {
-        ReleaseStuckXamlMouseButtons();
+        int held = _isCursorCaptured ? _xamlPressedButtonsMask : (_xamlPressedButtonsMask | _rawPressedButtonsMask);
+        int releaseMask = RemoteSessionInputPolicy.ComputeButtonsToReleaseOnCaptureLost(
+            heldMask: held,
+            isCursorCaptured: _isCursorCaptured,
+            deviceKind: ToInputKind(e.Pointer.PointerDeviceType),
+            pointerId: e.Pointer.PointerId,
+            activePointerId: _activeXamlPointerId,
+            win32PhysicalHeldMask: ReadWin32PhysicalButtonsMask());
+        ReleaseButtonMask(releaseMask);
     }
 
     private void ReleaseStuckXamlMouseButtons()
     {
         int held = _isCursorCaptured ? _xamlPressedButtonsMask : (_xamlPressedButtonsMask | _rawPressedButtonsMask);
-        if (held == 0) return;
-        for (byte btn = 1; btn <= 5; btn++)
-        {
-            int bit = 1 << (btn - 1);
-            if ((held & bit) != 0)
-            {
-                SendClientMouseButtonUnified(btn, isDown: false, fromRawInput: false);
-            }
-        }
+        ReleaseButtonMask(held);
     }
 
     private static byte PressedButtonOf(PointerUpdateKind kind) => kind switch
@@ -375,14 +458,23 @@ public sealed partial class RemoteSessionWindow : Window
             {
                 SendClientMouseButtonUnified(released, isDown: false, fromRawInput: false);
             }
-            else if (pressed != 0 && _openFlyoutCount == 0)
+            else if (pressed != 0 && _openFlyoutCount == 0 &&
+                     (_xamlPressedButtonsMask & (1 << (pressed - 1))) == 0)
             {
-                SendClientMouseButtonUnified(pressed, isDown: true, fromRawInput: false);
+                // Only forward genuinely new chorded button presses (e.g. RMB while LMB is held);
+                // ignore repeated LeftButtonPressed updates so a single press/hold never double-clicks.
+                if (_xamlPressedButtonsMask == 0)
+                {
+                    _activeXamlPointerId = e.Pointer.PointerId;
+                    _activeXamlPointerType = e.Pointer.PointerDeviceType;
+                }
+                SendClientMouseButtonUnified(pressed, isDown: true, fromRawInput: false, isFreshPointerPressed: false);
             }
             if (!_isCursorCaptured && _xamlPressedButtonsMask != 0)
             {
-                // Catch coalesced multi-button releases or missed PointerReleased on non-RawInput devices.
-                ReconcileReleasedXamlButtons(ptBtn.Properties);
+                // Strictly guarded reconciliation: checks pointerId, contact state (Touch/Pen),
+                // physical Win32 button state (Mouse), and press grace window so active drags never drop.
+                ReconcileReleasedXamlButtons(ptBtn, e.Pointer, isPointerReleasedEvent: false);
             }
         }
 
@@ -669,6 +761,7 @@ public sealed partial class RemoteSessionWindow : Window
     {
         _xamlPressedButtonsMask = 0;
         _rawPressedButtonsMask = 0;
+        _activeXamlPointerId = null;
         IntPtr handle = _clientHandle;
         if (handle == IntPtr.Zero || _remoteSessionEnded) return;
         NativeMethods.Osmium_ClientReleaseHeldInput(handle, includeKeys ? 1 : 0);

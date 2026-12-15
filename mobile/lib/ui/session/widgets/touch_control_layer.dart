@@ -61,7 +61,54 @@ class _RippleRepaint extends ChangeNotifier {
 ///   and right-click.
 class TouchControlLayer extends StatefulWidget {
   static const Key zoomBadgeKey = ValueKey('zoom-reset-badge');
+  static const Key videoTextureKey = ValueKey('remote-video-texture');
+  static const Key videoCroppedTextureBoxKey = ValueKey(
+    'remote-video-cropped-texture-box',
+  );
   static const Key mousePadLeftKey = ValueKey('mouse-pad-left');
+
+  /// Computes the expanded texture rect inside a clipped video surface box
+  /// when the platform surface producer (e.g. Android Impeller
+  /// `ImageReaderSurfaceProducer`) ignores MediaCodec's crop rect and renders
+  /// the full aligned HardwareBuffer (e.g. 960x448 for 960x432, or 1920x1088
+  /// for 1920x1080). Returns `null` when no client-side crop compensation is
+  /// needed.
+  @visibleForTesting
+  static Rect? computeTextureCropRect(Size dstSize, SessionVideoInfo info) {
+    if (info.surfaceHandlesCrop) return null;
+    if (dstSize.width <= 0 || dstSize.height <= 0) return null;
+    final bufW = info.bufferSize.width;
+    final bufH = info.bufferSize.height;
+    final crop = info.cropRect;
+    if (bufW <= 0 || bufH <= 0 || crop.width <= 0 || crop.height <= 0) {
+      return null;
+    }
+    if (crop.left < 0 ||
+        crop.top < 0 ||
+        crop.left + crop.width > bufW + 0.5 ||
+        crop.top + crop.height > bufH + 0.5) {
+      return null;
+    }
+    final hasPad =
+        (bufW - crop.width).abs() > 0.5 ||
+        (bufH - crop.height).abs() > 0.5 ||
+        crop.left > 0.5 ||
+        crop.top > 0.5;
+    if (!hasPad) return null;
+    final scaleX = bufW / crop.width;
+    final scaleY = bufH / crop.height;
+    // Guard against pathological metadata; hardware codec alignment padding is
+    // <= 128px, well below 1.5x.
+    if (scaleX < 1.0 || scaleY < 1.0 || scaleX > 1.5 || scaleY > 1.5) {
+      return null;
+    }
+    return Rect.fromLTWH(
+      -(crop.left / crop.width) * dstSize.width,
+      -(crop.top / crop.height) * dstSize.height,
+      dstSize.width * scaleX,
+      dstSize.height * scaleY,
+    );
+  }
   static const Key mousePadRightKey = ValueKey('mouse-pad-right');
   static const Key mousePadMiddleKey = ValueKey('mouse-pad-middle');
   static const Key mousePadScrollStripKey = ValueKey('mouse-pad-scroll-strip');
@@ -176,7 +223,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
   Timer? _fineMoveFadeTimer;
   late final AnimationController _loupe;
   late final AnimationController _zoomSpring;
-  late final Listenable _cursorRepaint;
+  late Listenable _cursorRepaint;
 
   // InputMouseButton ids: 1 left, 2 middle, 3 right.
   static const int _leftButton = 1;
@@ -395,7 +442,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
       ..addListener(_onZoomSpringTick);
     _liftAnim = AnimationController.unbounded(vsync: this)
       ..addListener(_onLiftTick);
-    _cursorRepaint = Listenable.merge([_cursorNorm, _loupe]);
+    _cursorRepaint = Listenable.merge([
+      _cursorNorm,
+      _loupe,
+      widget.signals.video,
+    ]);
     widget.signals.textFocus.addListener(_updateLift);
     widget.signals.hostStatus.addListener(_onHostStatusChanged);
     widget.signals.appContext.addListener(_onAppContextChanged);
@@ -473,6 +524,11 @@ class TouchControlLayerState extends State<TouchControlLayer>
       widget.signals.textFocus.addListener(_updateLift);
       widget.signals.hostStatus.addListener(_onHostStatusChanged);
       widget.signals.appContext.addListener(_onAppContextChanged);
+      _cursorRepaint = Listenable.merge([
+        _cursorNorm,
+        _loupe,
+        widget.signals.video,
+      ]);
       _wasEffectiveNativeTouch = _effectiveNativeWindowsTouch;
     }
     if (widget.controlMode != oldWidget.controlMode ||
@@ -785,8 +841,14 @@ class TouchControlLayerState extends State<TouchControlLayer>
       : (16.0 / 9.0);
 
   /// Computes the rendered video rectangle inside the full widget viewport,
-  /// taking video aspect ratio, zoom, and pan into account.
+  /// taking video aspect ratio, zoom, and pan into account. Uses
+  /// `widget.signals.video.value.size` as the single source of truth so touch
+  /// and virtual cursor mapping stay identical to the painted Texture rect.
   Rect _computeVideoRect(Size viewport) {
+    final sigSize = widget.signals.video.value.size;
+    if (sigSize.width > 0 && sigSize.height > 0) {
+      return _rectFor(viewport, _aspectFrom(sigSize));
+    }
     final stats = widget.controller.stats;
     final host = widget.controller.hostStatus;
     final videoW = (stats.videoWidth > 0 ? stats.videoWidth : host.streamWidth)
@@ -1579,12 +1641,14 @@ class TouchControlLayerState extends State<TouchControlLayer>
       } else {
         widget.controller.sendAbsoluteMouse(norm.dx, norm.dy);
       }
-      final isStylus = e.kind == PointerDeviceKind.stylus ||
-          e.kind == PointerDeviceKind.invertedStylus;
-      final nextMask = (isStylus && e.buttons == 0)
+      final keepButtonsOnZeroMove =
+          e.kind == PointerDeviceKind.stylus ||
+          e.kind == PointerDeviceKind.invertedStylus ||
+          e.kind == PointerDeviceKind.trackpad;
+      final nextMask = (keepButtonsOnZeroMove && e.buttons == 0)
           ? (_desktopMouseButtonsMask != 0
               ? _desktopMouseButtonsMask
-              : kPrimaryMouseButton)
+              : (e.kind == PointerDeviceKind.trackpad ? 0 : kPrimaryMouseButton))
           : e.buttons;
       _syncDesktopMouseButtons(nextMask);
       return;
@@ -2532,6 +2596,27 @@ class TouchControlLayerState extends State<TouchControlLayer>
                 final id = info.textureId;
                 if (id == null || id < 0) return const SizedBox.shrink();
                 final rect = _rectFor(viewport, _aspectFrom(info.size));
+                final textureWidget = Texture(
+                  key: TouchControlLayer.videoTextureKey,
+                  textureId: id,
+                  filterQuality: FilterQuality.medium,
+                );
+                final expandedCropRect =
+                    TouchControlLayer.computeTextureCropRect(rect.size, info);
+                final videoChild = expandedCropRect == null
+                    ? textureWidget
+                    : ClipRect(
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Positioned.fromRect(
+                              key: TouchControlLayer.videoCroppedTextureBoxKey,
+                              rect: expandedCropRect,
+                              child: textureWidget,
+                            ),
+                          ],
+                        ),
+                      );
                 return Positioned.fromRect(
                   rect: rect,
                   child: RepaintBoundary(
@@ -2544,10 +2629,7 @@ class TouchControlLayerState extends State<TouchControlLayer>
                             curve: MiuixMotion.standardDecelerate,
                           ),
                         ),
-                        child: Texture(
-                          textureId: id,
-                          filterQuality: FilterQuality.medium,
-                        ),
+                        child: videoChild,
                       ),
                     ),
                   ),

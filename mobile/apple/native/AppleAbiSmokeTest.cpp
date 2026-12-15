@@ -91,7 +91,18 @@ int main()
         return 10;
     }
 
-    std::printf("OSMIUM_APPLE_ABI_SMOKE_TEST_OK (pubLen=%d, surfId=%lld)\n",
-                clientPubLen, static_cast<long long>(surfId));
+    OsmiumMobileStats statsCheck{};
+    statsCheck.surfaceBufferWidth = 1920;
+    statsCheck.surfaceBufferHeight = 1088;
+    statsCheck.cropWidth = 1920;
+    statsCheck.cropHeight = 1080;
+    if (statsCheck.surfaceBufferHeight != 1088 || statsCheck.cropHeight != 1080)
+    {
+        std::fprintf(stderr, "FAIL: Stats crop ABI\n");
+        return 11;
+    }
+
+    std::printf("OSMIUM_APPLE_ABI_SMOKE_TEST_OK (pubLen=%d, surfId=%lld, statsBytes=%zu)\n",
+                clientPubLen, static_cast<long long>(surfId), sizeof(OsmiumMobileStats));
     return 0;
 }

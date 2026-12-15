@@ -3286,9 +3286,12 @@ namespace
                     plain.size() >= sizeof(proto::InputStateSyncPayload))
                 {
                     const auto* sync = reinterpret_cast<const proto::InputStateSyncPayload*>(plain.data());
+                    // Any valid InputStateSync proves the peer's sync loop is alive; updating the
+                    // silence timer unconditionally prevents long drags with concurrent mouse/key
+                    // actions from falsely tripping the 3-second silence watchdog.
+                    lastInputSyncMs = nowMs;
                     if (ctx->actionDedup.IsNotNewerThan(sync->lastActionSeq))
                     {
-                        lastInputSyncMs = nowMs;
                         appliedSync = *sync;
                         appliedSyncMs = nowMs;
                         hasAppliedSync = true;
@@ -4185,6 +4188,7 @@ namespace
         SessionVideoDecodeGate decodeGate;
 
         std::atomic<uint32_t> actionSeqCounter{1};
+        std::atomic<uint16_t> lastAllocatedActionSeq{0};
         std::mutex retxMutex;
         std::deque<PendingUdpAction> udpRetxQueue;
 
@@ -5053,6 +5057,7 @@ namespace
             s = static_cast<uint16_t>(v & 0xFFFFU);
             if (s == 0) s = 1;
         }
+        ctx->lastAllocatedActionSeq.store(s, std::memory_order_release);
         return s;
     }
 
@@ -5148,9 +5153,8 @@ namespace
             ctx->nextInputSyncMs = nowMs + intervalMs;
 
             // Every key/button action allocates its sequence under inputStateMutex, so the held
-            // state below reflects exactly the actions up to this sequence.
-            sync.lastActionSeq = static_cast<uint16_t>((ctx->actionSeqCounter.load(std::memory_order_relaxed) - 1U) &
-                0xFFFFU);
+            // state below reflects exactly the actions up to this sequence (wrap-safe across 0xFFFF->1).
+            sync.lastActionSeq = ctx->lastAllocatedActionSeq.load(std::memory_order_acquire);
             sync.mouseButtons = ctx->heldMouseButtons;
             memcpy(sync.heldKeys, ctx->heldKeys, sizeof(sync.heldKeys));
         }

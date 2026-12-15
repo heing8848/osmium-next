@@ -213,6 +213,13 @@ namespace osmium::mobile
         m_CodecId.store(codecId, std::memory_order_relaxed);
         m_Width.store(width, std::memory_order_relaxed);
         m_Height.store(height, std::memory_order_relaxed);
+        m_SurfaceBufferWidth.store(width, std::memory_order_relaxed);
+        m_SurfaceBufferHeight.store(height, std::memory_order_relaxed);
+        m_CropLeft.store(0, std::memory_order_relaxed);
+        m_CropTop.store(0, std::memory_order_relaxed);
+        m_CropWidth.store(width, std::memory_order_relaxed);
+        m_CropHeight.store(height, std::memory_order_relaxed);
+        m_NeedWindowGeometryRefresh = true;
         m_ConfiguredMaxInput = (usedProfile <= 1) ? static_cast<size_t>(maxInputSize) : 0;
         m_ConsecutiveNoOutput = 0;
         m_FlushAttempts = 0;
@@ -240,6 +247,33 @@ namespace osmium::mobile
                 if (relSt == AMEDIA_OK)
                 {
                     ++rendered;
+                    if (m_NeedWindowGeometryRefresh && m_Window)
+                    {
+                        m_NeedWindowGeometryRefresh = false;
+                        const int32_t winW = ANativeWindow_getWidth(m_Window);
+                        const int32_t winH = ANativeWindow_getHeight(m_Window);
+                        const int32_t cRightEnd = static_cast<int32_t>(
+                            m_CropLeft.load(std::memory_order_relaxed) +
+                            m_CropWidth.load(std::memory_order_relaxed));
+                        const int32_t cBottomEnd = static_cast<int32_t>(
+                            m_CropTop.load(std::memory_order_relaxed) +
+                            m_CropHeight.load(std::memory_order_relaxed));
+                        if (cRightEnd > 0 && cBottomEnd > 0 &&
+                            winW >= cRightEnd && winW <= cRightEnd + 128 &&
+                            winH >= cBottomEnd && winH <= cBottomEnd + 128)
+                        {
+                            const uint32_t curBufW = m_SurfaceBufferWidth.load(std::memory_order_relaxed);
+                            const uint32_t curBufH = m_SurfaceBufferHeight.load(std::memory_order_relaxed);
+                            if (static_cast<uint32_t>(winW) > curBufW)
+                            {
+                                m_SurfaceBufferWidth.store(static_cast<uint32_t>(winW), std::memory_order_relaxed);
+                            }
+                            if (static_cast<uint32_t>(winH) > curBufH)
+                            {
+                                m_SurfaceBufferHeight.store(static_cast<uint32_t>(winH), std::memory_order_relaxed);
+                            }
+                        }
+                    }
                     if (info.presentationTimeUs > 0)
                     {
                         outLastPtsUs = static_cast<uint64_t>(info.presentationTimeUs);
@@ -260,19 +294,64 @@ namespace osmium::mobile
             }
             else if (outIdx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED)
             {
-                // The output format reports the aligned buffer size (1920x1080
-                // HEVC comes back as 1920x1088 on Qualcomm). Never overwrite
-                // m_Width/m_Height or every next frame looks like a resolution change.
+                // The output format reports the aligned HardwareBuffer size (e.g. 1920x1080 -> 1920x1088,
+                // 960x432 -> 960x448 on Qualcomm/MTK) plus the inclusive crop rect. Never overwrite
+                // m_Width/m_Height (or every next frame looks like a resolution change); instead expose
+                // the aligned buffer geometry & crop rect so Flutter's ImageReaderSurfaceProducer can
+                // crop away the codec alignment padding and keep touch/cursor coordinates pixel-exact.
                 AMediaFormat* outFmt = AMediaCodec_getOutputFormat(m_Codec);
                 if (outFmt)
                 {
-                    int32_t w = 0, h = 0;
-                    AMediaFormat_getInt32(outFmt, AMEDIAFORMAT_KEY_WIDTH, &w);
-                    AMediaFormat_getInt32(outFmt, AMEDIAFORMAT_KEY_HEIGHT, &h);
-                    LOGI("Output format: %dx%d (stream %ux%u)",
-                         w, h,
-                         m_Width.load(std::memory_order_relaxed),
-                         m_Height.load(std::memory_order_relaxed));
+                    int32_t fmtW = 0, fmtH = 0;
+                    AMediaFormat_getInt32(outFmt, AMEDIAFORMAT_KEY_WIDTH, &fmtW);
+                    AMediaFormat_getInt32(outFmt, AMEDIAFORMAT_KEY_HEIGHT, &fmtH);
+
+                    int32_t cLeft = 0, cTop = 0, cRight = -1, cBottom = -1;
+                    const bool hasCrop =
+                        AMediaFormat_getInt32(outFmt, "crop-left", &cLeft) &&
+                        AMediaFormat_getInt32(outFmt, "crop-top", &cTop) &&
+                        AMediaFormat_getInt32(outFmt, "crop-right", &cRight) &&
+                        AMediaFormat_getInt32(outFmt, "crop-bottom", &cBottom) &&
+                        cRight >= cLeft && cBottom >= cTop;
+
+                    const uint32_t streamW = m_Width.load(std::memory_order_relaxed);
+                    const uint32_t streamH = m_Height.load(std::memory_order_relaxed);
+                    const int32_t cropLeft = hasCrop ? std::max<int32_t>(0, cLeft) : 0;
+                    const int32_t cropTop = hasCrop ? std::max<int32_t>(0, cTop) : 0;
+                    const int32_t cropW = hasCrop
+                        ? (cRight - cLeft + 1)
+                        : (streamW > 0 ? static_cast<int32_t>(streamW) : fmtW);
+                    const int32_t cropH = hasCrop
+                        ? (cBottom - cTop + 1)
+                        : (streamH > 0 ? static_cast<int32_t>(streamH) : fmtH);
+
+                    int32_t bufW = std::max<int32_t>(fmtW, cropLeft + cropW);
+                    int32_t bufH = std::max<int32_t>(fmtH, cropTop + cropH);
+                    if (m_Window && cropW > 0 && cropH > 0)
+                    {
+                        const int32_t winW = ANativeWindow_getWidth(m_Window);
+                        const int32_t winH = ANativeWindow_getHeight(m_Window);
+                        if (winW >= cropLeft + cropW && winW <= cropLeft + cropW + 128 &&
+                            winH >= cropTop + cropH && winH <= cropTop + cropH + 128)
+                        {
+                            bufW = std::max<int32_t>(bufW, winW);
+                            bufH = std::max<int32_t>(bufH, winH);
+                        }
+                    }
+
+                    if (bufW > 0 && bufH > 0 && cropW > 0 && cropH > 0)
+                    {
+                        m_SurfaceBufferWidth.store(static_cast<uint32_t>(bufW), std::memory_order_relaxed);
+                        m_SurfaceBufferHeight.store(static_cast<uint32_t>(bufH), std::memory_order_relaxed);
+                        m_CropLeft.store(static_cast<uint32_t>(cropLeft), std::memory_order_relaxed);
+                        m_CropTop.store(static_cast<uint32_t>(cropTop), std::memory_order_relaxed);
+                        m_CropWidth.store(static_cast<uint32_t>(cropW), std::memory_order_relaxed);
+                        m_CropHeight.store(static_cast<uint32_t>(cropH), std::memory_order_relaxed);
+                    }
+                    m_NeedWindowGeometryRefresh = true;
+
+                    LOGI("Output format: fmt=%dx%d buf=%dx%d crop=[%d,%d %dx%d] (stream %ux%u)",
+                         fmtW, fmtH, bufW, bufH, cropLeft, cropTop, cropW, cropH, streamW, streamH);
                     AMediaFormat_delete(outFmt);
                 }
             }

@@ -517,6 +517,12 @@ class OsmiumEngine {
         lastInputAckAgeMs: r.lastInputAckAgeMs,
         inputActionsSubmitted: r.inputActionsSubmitted,
         inputActionsAcked: r.inputActionsAcked,
+        surfaceBufferWidth: r.surfaceBufferWidth,
+        surfaceBufferHeight: r.surfaceBufferHeight,
+        cropLeft: r.cropLeft,
+        cropTop: r.cropTop,
+        cropWidth: r.cropWidth,
+        cropHeight: r.cropHeight,
       );
     } finally {
       calloc.free(s);

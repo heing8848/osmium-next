@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter/widgets.dart' show Rect, Size;
 
 import '../../../core/models/host_status.dart';
 import '../../../core/models/session_scenarios.dart';
@@ -11,19 +11,32 @@ import '../../../services/session/remote_session_controller.dart';
 /// Immutable snapshot of what the video surface needs to know.
 @immutable
 class SessionVideoInfo {
-  const SessionVideoInfo({this.textureId, this.size = Size.zero});
+  const SessionVideoInfo({
+    this.textureId,
+    this.size = Size.zero,
+    this.bufferSize = Size.zero,
+    this.cropRect = Rect.zero,
+    this.surfaceHandlesCrop = true,
+  });
 
   final int? textureId;
   final Size size;
+  final Size bufferSize;
+  final Rect cropRect;
+  final bool surfaceHandlesCrop;
 
   @override
   bool operator ==(Object other) =>
       other is SessionVideoInfo &&
       other.textureId == textureId &&
-      other.size == size;
+      other.size == size &&
+      other.bufferSize == bufferSize &&
+      other.cropRect == cropRect &&
+      other.surfaceHandlesCrop == surfaceHandlesCrop;
 
   @override
-  int get hashCode => Object.hash(textureId, size);
+  int get hashCode =>
+      Object.hash(textureId, size, bufferSize, cropRect, surfaceHandlesCrop);
 }
 
 /// Fans the controller's single `ChangeNotifier` out into one listenable per
@@ -123,16 +136,41 @@ class SessionSignals {
     final nextAppCtx = _controller.appContext;
     if (appContext.value != nextAppCtx) appContext.value = nextAppCtx;
 
+    final visibleW =
+        (nextStats.cropWidth > 0
+                ? nextStats.cropWidth
+                : (nextStats.videoWidth > 0
+                      ? nextStats.videoWidth
+                      : nextHost.streamWidth))
+            .toDouble();
+    final visibleH =
+        (nextStats.cropHeight > 0
+                ? nextStats.cropHeight
+                : (nextStats.videoHeight > 0
+                      ? nextStats.videoHeight
+                      : nextHost.streamHeight))
+            .toDouble();
+    final bufW =
+        (nextStats.surfaceBufferWidth > 0
+                ? nextStats.surfaceBufferWidth
+                : visibleW.round())
+            .toDouble();
+    final bufH =
+        (nextStats.surfaceBufferHeight > 0
+                ? nextStats.surfaceBufferHeight
+                : visibleH.round())
+            .toDouble();
     final nextVideo = SessionVideoInfo(
       textureId: _controller.textureId,
-      size: Size(
-        (nextStats.videoWidth > 0 ? nextStats.videoWidth : nextHost.streamWidth)
-            .toDouble(),
-        (nextStats.videoHeight > 0
-                ? nextStats.videoHeight
-                : nextHost.streamHeight)
-            .toDouble(),
+      size: Size(visibleW, visibleH),
+      bufferSize: Size(bufW, bufH),
+      cropRect: Rect.fromLTWH(
+        nextStats.cropLeft.toDouble(),
+        nextStats.cropTop.toDouble(),
+        visibleW,
+        visibleH,
       ),
+      surfaceHandlesCrop: _controller.surfaceHandlesCropAndRotation,
     );
     if (video.value != nextVideo) video.value = nextVideo;
 
@@ -215,6 +253,12 @@ class SessionSignals {
       a.decodeTimeMs == b.decodeTimeMs &&
       a.videoWidth == b.videoWidth &&
       a.videoHeight == b.videoHeight &&
+      a.surfaceBufferWidth == b.surfaceBufferWidth &&
+      a.surfaceBufferHeight == b.surfaceBufferHeight &&
+      a.cropLeft == b.cropLeft &&
+      a.cropTop == b.cropTop &&
+      a.cropWidth == b.cropWidth &&
+      a.cropHeight == b.cropHeight &&
       a.codecId == b.codecId &&
       a.colorFlags == b.colorFlags &&
       a.transportRoute == b.transportRoute &&

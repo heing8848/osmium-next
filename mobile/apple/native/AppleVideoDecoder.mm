@@ -147,6 +147,14 @@ namespace osmium::mobile
         const int64_t handleId = self->m_SurfaceHandleId.load(std::memory_order_acquire);
         if (handleId <= 0) return;
 
+        const size_t pbW = CVPixelBufferGetWidth(imageBuffer);
+        const size_t pbH = CVPixelBufferGetHeight(imageBuffer);
+        if (pbW > 0 && pbH > 0)
+        {
+            self->m_SurfaceBufferWidth.store(static_cast<uint32_t>(pbW), std::memory_order_relaxed);
+            self->m_SurfaceBufferHeight.store(static_cast<uint32_t>(pbH), std::memory_order_relaxed);
+        }
+
         if (OsmiumApple_DeliverPixelBuffer(handleId, imageBuffer) != 0)
         {
             if (frameCtx)
@@ -232,6 +240,8 @@ namespace osmium::mobile
             m_CodecId.store(codecId, std::memory_order_relaxed);
             m_Width.store(width, std::memory_order_relaxed);
             m_Height.store(height, std::memory_order_relaxed);
+            m_SurfaceBufferWidth.store(width, std::memory_order_relaxed);
+            m_SurfaceBufferHeight.store(height, std::memory_order_relaxed);
             return true;
         }
 
@@ -296,6 +306,8 @@ namespace osmium::mobile
         m_CodecId.store(codecId, std::memory_order_relaxed);
         m_Width.store(width, std::memory_order_relaxed);
         m_Height.store(height, std::memory_order_relaxed);
+        m_SurfaceBufferWidth.store(width, std::memory_order_relaxed);
+        m_SurfaceBufferHeight.store(height, std::memory_order_relaxed);
         LOGI("VideoToolbox session ready (%s %ux%u)", isHevc ? "HEVC" : "H264", width, height);
         return true;
     }
