@@ -225,4 +225,35 @@ public static class RemoteSessionInputPolicy
             EscapedTop: escTop,
             EscapedBottom: escBottom);
     }
+
+    public static bool ShouldPreferPinForAuthPrompt(
+        string? authPromptKind,
+        bool screenLocked,
+        bool lockScreenPrefersPin)
+    {
+        if (string.Equals(authPromptKind, "credential_ui", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        bool isUac = string.Equals(authPromptKind, "uac", StringComparison.OrdinalIgnoreCase);
+        bool isLock = screenLocked || string.Equals(authPromptKind, "lock_screen", StringComparison.OrdinalIgnoreCase);
+        return (isLock || isUac) && lockScreenPrefersPin;
+    }
+
+    public static (string? Secret, bool UsedPin) ResolveWindowsCredentialForPrompt(
+        string? windowsPassword,
+        string? windowsHelloPin,
+        string? authPromptKind,
+        bool screenLocked,
+        bool lockScreenPrefersPin)
+    {
+        bool hasPwd = !string.IsNullOrEmpty(windowsPassword);
+        bool hasPin = !string.IsNullOrEmpty(windowsHelloPin);
+        bool preferPin = ShouldPreferPinForAuthPrompt(authPromptKind, screenLocked, lockScreenPrefersPin);
+        if (preferPin)
+        {
+            return hasPin ? (windowsHelloPin, true) : (windowsPassword, false);
+        }
+        return hasPwd ? (windowsPassword, false) : (windowsHelloPin, true);
+    }
 }

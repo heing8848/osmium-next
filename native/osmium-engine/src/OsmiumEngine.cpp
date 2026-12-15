@@ -312,6 +312,7 @@ namespace
         std::wstring privacyControllerName;
 
         std::atomic<bool> suppressHostTabletKeyboard{false};
+        std::atomic<bool> helloFaceSuppressedApplied{false};
         std::atomic<bool> virtualAudioPending{false};
         std::atomic<bool> desiredVirtualSpeaker{false};
         std::atomic<bool> desiredVirtualMic{false};
@@ -524,6 +525,9 @@ namespace
         bool locked = (authKind == AuthPromptKind::LockScreen);
         bool credPrompt = (authKind == AuthPromptKind::CredentialUi || authKind == AuthPromptKind::Uac);
         const char* authKindStr = HostSystemAgent::AuthPromptKindToString(authKind);
+        bool lockScreenPrefersPin = HostSystemAgent::QueryLockScreenPrefersPin();
+        bool helloFaceSuppressed = ctx->helloFaceSuppressedApplied.load(std::memory_order_acquire) ||
+                                   HostSystemAgent::IsRemoteHelloFaceSuppressed();
         HostSystemAgent::HostImeState imeState = HostSystemAgent::QueryForegroundImeState();
         bool hasUsb = ctx->cachedHasUsb;
         bool hasVdd = ctx->cachedHasVirtualDisplay;
@@ -583,6 +587,8 @@ namespace
             << ",\"screenLocked\":" << (locked ? "true" : "false")
             << ",\"credentialPromptActive\":" << (credPrompt ? "true" : "false")
             << ",\"authPromptKind\":\"" << authKindStr << "\""
+            << ",\"lockScreenPrefersPin\":" << (lockScreenPrefersPin ? "true" : "false")
+            << ",\"helloFaceSuppressed\":" << (helloFaceSuppressed ? "true" : "false")
             << ",\"hasUsbIpDriver\":" << (hasUsb ? "true" : "false")
             << ",\"hasVirtualDisplayDriver\":" << (hasVdd ? "true" : "false")
             << ",\"virtualDisplayActive\":" << (vddActive ? "true" : "false")
@@ -2773,6 +2779,10 @@ namespace
         ctx->encoder.Shutdown();
         ctx->capture.Shutdown();
         ctx->systemAgent.ResetOnDisconnect();
+        if (ctx->helloFaceSuppressedApplied.exchange(false, std::memory_order_acq_rel))
+        {
+            HostSystemAgent::SetRemoteHelloFaceSuppressed(false);
+        }
     }
 
     void HostRecvLoop(HostSessionContext* ctx)
@@ -5615,6 +5625,7 @@ OSMIUM_API int32_t Osmium_Init(const char* gameControllerDbPath, OsmiumLogCallba
 
     g_Initialized = true;
     VirtualDisplayManager::RecoverInterruptedTopologyOnStartup();
+    HostSystemAgent::RestoreRemoteHelloFaceIfOrphaned();
     OSM_LOG_INFO("Osmium native engine initialized (FFmpeg %s, SDL %d.%d.%d)",
                  av_version_info(), SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION);
     return 1;
@@ -5623,6 +5634,7 @@ OSMIUM_API int32_t Osmium_Init(const char* gameControllerDbPath, OsmiumLogCallba
 OSMIUM_API void Osmium_Shutdown(void)
 {
     if (!g_Initialized) return;
+    HostSystemAgent::RestoreRemoteHelloFaceIfOrphaned();
     VirtualDisplayManager::DetachIdleVirtualDisplays();
     SDL_Quit();
     WSACleanup();
@@ -6425,6 +6437,12 @@ OSMIUM_API int32_t Osmium_StartHostSession(
         ctx->hostAutoVirtualDisplayPending = true;
     }
 
+    if (ctx->config.allowInputControl != 0)
+    {
+        const bool helloSwitched = HostSystemAgent::SetRemoteHelloFaceSuppressed(true);
+        ctx->helloFaceSuppressedApplied.store(helloSwitched, std::memory_order_release);
+    }
+
     ctx->injector.SetVirtualDevices(&ctx->virtualUsb);
     ctx->audio.SetVirtualDevices(&ctx->virtualUsb);
     ctx->virtualDisplayThread = std::thread(HostVirtualDisplayLoop, ctx);
@@ -6592,6 +6610,10 @@ OSMIUM_API void Osmium_StopHostSessionEx(void* hostHandle, int32_t keepVirtualDi
         if (ctx->suppressHostTabletKeyboard.load(std::memory_order_acquire))
         {
             HostSystemAgent::RestoreTabletKeyboardPolicy();
+        }
+        if (ctx->helloFaceSuppressedApplied.exchange(false, std::memory_order_acq_rel))
+        {
+            HostSystemAgent::SetRemoteHelloFaceSuppressed(false);
         }
         ctx->virtualUsb.StopAll();
         if (keepVirtualDisplay == 0)

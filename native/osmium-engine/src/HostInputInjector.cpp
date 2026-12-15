@@ -1044,6 +1044,132 @@ namespace osmium
         }
     }
 
+    bool HostInputInjector::MapAsciiToUsKeystroke(wchar_t ch, bool capsLockOn, AsciiUsKeystroke& out)
+    {
+        out = AsciiUsKeystroke{};
+        if (ch < 0x20 || ch > 0x7E) return false;
+
+        if (ch == L' ')
+        {
+            out.vk = VK_SPACE;
+            out.scan = 0x39;
+            out.needShift = false;
+            return true;
+        }
+
+        static constexpr uint16_t kLetterScans[26] = {
+            0x1E, // A
+            0x30, // B
+            0x2E, // C
+            0x20, // D
+            0x12, // E
+            0x21, // F
+            0x22, // G
+            0x23, // H
+            0x17, // I
+            0x24, // J
+            0x25, // K
+            0x26, // L
+            0x32, // M
+            0x31, // N
+            0x18, // O
+            0x19, // P
+            0x10, // Q
+            0x13, // R
+            0x1F, // S
+            0x14, // T
+            0x16, // U
+            0x2F, // V
+            0x11, // W
+            0x2D, // X
+            0x15, // Y
+            0x2C  // Z
+        };
+        if (ch >= L'a' && ch <= L'z')
+        {
+            const size_t idx = static_cast<size_t>(ch - L'a');
+            out.vk = static_cast<uint16_t>('A' + idx);
+            out.scan = kLetterScans[idx];
+            out.needShift = capsLockOn;
+            return true;
+        }
+        if (ch >= L'A' && ch <= L'Z')
+        {
+            const size_t idx = static_cast<size_t>(ch - L'A');
+            out.vk = static_cast<uint16_t>('A' + idx);
+            out.scan = kLetterScans[idx];
+            out.needShift = !capsLockOn;
+            return true;
+        }
+
+        static constexpr uint16_t kDigitScans[10] = {
+            0x0B, // 0
+            0x02, // 1
+            0x03, // 2
+            0x04, // 3
+            0x05, // 4
+            0x06, // 5
+            0x07, // 6
+            0x08, // 7
+            0x09, // 8
+            0x0A  // 9
+        };
+        if (ch >= L'0' && ch <= L'9')
+        {
+            const size_t idx = static_cast<size_t>(ch - L'0');
+            out.vk = static_cast<uint16_t>('0' + idx);
+            out.scan = kDigitScans[idx];
+            out.needShift = false;
+            return true;
+        }
+
+        static constexpr wchar_t kShiftedDigits[10] = {
+            L')', L'!', L'@', L'#', L'$', L'%', L'^', L'&', L'*', L'('
+        };
+        for (size_t i = 0; i < 10; ++i)
+        {
+            if (ch == kShiftedDigits[i])
+            {
+                out.vk = static_cast<uint16_t>('0' + i);
+                out.scan = kDigitScans[i];
+                out.needShift = true;
+                return true;
+            }
+        }
+
+        struct OemEntry
+        {
+            wchar_t unshifted;
+            wchar_t shifted;
+            uint16_t vk;
+            uint16_t scan;
+        };
+        static constexpr OemEntry kOems[] = {
+            {L'`',  L'~', VK_OEM_3,      0x29},
+            {L'-',  L'_', VK_OEM_MINUS,  0x0C},
+            {L'=',  L'+', VK_OEM_PLUS,   0x0D},
+            {L'[',  L'{', VK_OEM_4,      0x1A},
+            {L']',  L'}', VK_OEM_6,      0x1B},
+            {L'\\', L'|', VK_OEM_5,      0x2B},
+            {L';',  L':', VK_OEM_1,      0x27},
+            {L'\'', L'"', VK_OEM_7,      0x28},
+            {L',',  L'<', VK_OEM_COMMA,  0x33},
+            {L'.',  L'>', VK_OEM_PERIOD, 0x34},
+            {L'/',  L'?', VK_OEM_2,      0x35}
+        };
+        for (const auto& e : kOems)
+        {
+            if (ch == e.unshifted || ch == e.shifted)
+            {
+                out.vk = e.vk;
+                out.scan = e.scan;
+                out.needShift = (ch == e.shifted);
+                return true;
+            }
+        }
+        return false;
+    }
+
     void HostInputInjector::HandleUnicodeText(const uint8_t* data, size_t len)
     {
         if (len <= sizeof(proto::AppPacketHeader)) return;
@@ -1057,9 +1183,12 @@ namespace osmium
         std::wstring wide(static_cast<size_t>(wlen), L'\0');
         MultiByteToWideChar(CP_UTF8, 0, utf8, utf8Len, wide.data(), wlen);
 
-        auto tryInjectAsciiViaVirtualHid = [&](const std::wstring& text) -> bool
+        const bool isAuthPrompt =
+            (HostSystemAgent::QueryAuthPromptKind() != AuthPromptKind::None) ||
+            HostSystemAgent::IsNonDefaultInputDesktop();
+
+        auto isAllAsciiOrControl = [&](const std::wstring& text) -> bool
         {
-            if (!m_VirtualDevices || !m_VirtualDevices->HasActiveKeyboardHidConsumer()) return false;
             for (wchar_t ch : text)
             {
                 if (ch != L'\r' && ch != L'\n' && ch != L'\t' && (ch < 0x20 || ch > 0x7E))
@@ -1067,52 +1196,156 @@ namespace osmium
                     return false;
                 }
             }
-            for (size_t i = 0; i < text.size(); ++i)
+            return true;
+        };
+
+        auto isAuthPromptStillActive = []() -> bool
+        {
+            return (HostSystemAgent::QueryAuthPromptKind() != AuthPromptKind::None) ||
+                   HostSystemAgent::IsNonDefaultInputDesktop();
+        };
+
+        // On Lock Screen / Boot Login (LogonUI.exe), UAC (consent.exe), and Windows Security
+        // (CredentialUIBroker.exe), 0ms KEYEVENTF_UNICODE bursts are frequently dropped or scrambled
+        // on the Winlogon secure desktop, and repeated digits (e.g. "88"/"11") coalesce on USB HID.
+        // Inject paced, CapsLock-compensated hardware VK+ScanCode keystrokes instead.
+        if (isAuthPrompt && !wide.empty() && wide.size() <= 128 && isAllAsciiOrControl(wide))
+        {
+            const bool capsLockOn = (GetKeyState(VK_CAPITAL) & 0x0001) != 0;
+            constexpr WORD kLShiftScan = 0x2A;
+            constexpr WORD kReturnScan = 0x1C;
+            constexpr WORD kTabScan = 0x0F;
+
+            const bool useVirtualHid = (m_VirtualDevices != nullptr && m_VirtualDevices->HasActiveKeyboardHidConsumer());
+            auto emitKey = [&](WORD vk, WORD scan, bool down)
             {
-                const wchar_t ch = text[i];
-                if (ch == L'\r')
+                if (useVirtualHid)
                 {
-                    if (i + 1 < text.size() && text[i + 1] == L'\n') ++i;
-                    const WORD scan = static_cast<WORD>(MapVirtualKeyW(VK_RETURN, MAPVK_VK_TO_VSC));
-                    m_VirtualDevices->PushKeyEvent(VK_RETURN, scan, false, true);
-                    m_VirtualDevices->PushKeyEvent(VK_RETURN, scan, false, false);
-                    continue;
+                    m_VirtualDevices->PushKeyEvent(vk, scan, false, down);
                 }
-                if (ch == L'\n')
+                else
                 {
-                    const WORD scan = static_cast<WORD>(MapVirtualKeyW(VK_RETURN, MAPVK_VK_TO_VSC));
-                    m_VirtualDevices->PushKeyEvent(VK_RETURN, scan, false, true);
-                    m_VirtualDevices->PushKeyEvent(VK_RETURN, scan, false, false);
+                    INPUT in{};
+                    in.type = INPUT_KEYBOARD;
+                    in.ki.wVk = vk;
+                    in.ki.wScan = scan;
+                    in.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+                    SendInputWithDesktopRetry(in, &m_LastInputDesk);
+                }
+            };
+
+            wchar_t prevCh = 0;
+            for (size_t i = 0; i < wide.size(); ++i)
+            {
+                const wchar_t ch = wide[i];
+                if (ch == L'\r' || ch == L'\n')
+                {
+                    if (ch == L'\r' && i + 1 < wide.size() && wide[i + 1] == L'\n') ++i;
+                    // Give LogonUI / Windows Hello PIN time to settle and auto-submit if PIN length matched.
+                    // If the prompt already dismissed (PIN auto-unlocked), skip Enter so no stray Enter hits desktop!
+                    Sleep(200);
+                    if (isAuthPromptStillActive())
+                    {
+                        emitKey(VK_RETURN, kReturnScan, true);
+                        Sleep(22);
+                        emitKey(VK_RETURN, kReturnScan, false);
+                    }
+                    prevCh = 0;
                     continue;
                 }
                 if (ch == L'\t')
                 {
-                    const WORD scan = static_cast<WORD>(MapVirtualKeyW(VK_TAB, MAPVK_VK_TO_VSC));
-                    m_VirtualDevices->PushKeyEvent(VK_TAB, scan, false, true);
-                    m_VirtualDevices->PushKeyEvent(VK_TAB, scan, false, false);
+                    emitKey(VK_TAB, kTabScan, true);
+                    Sleep(14);
+                    emitKey(VK_TAB, kTabScan, false);
+                    Sleep(12);
+                    prevCh = ch;
                     continue;
                 }
-                const SHORT vkSpec = VkKeyScanW(ch);
-                if (vkSpec == -1) return false;
-                const WORD vk = static_cast<WORD>(vkSpec & 0xFF);
-                const BYTE shiftState = static_cast<BYTE>((vkSpec >> 8) & 0xFF);
-                if ((shiftState & 0x06) != 0) return false; // Ctrl/Alt combos not safe to guess
-                const bool needShift = (shiftState & 0x01) != 0;
-                const WORD shiftScan = static_cast<WORD>(MapVirtualKeyW(VK_LSHIFT, MAPVK_VK_TO_VSC));
-                const WORD scan = static_cast<WORD>(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
-                if (needShift) m_VirtualDevices->PushKeyEvent(VK_LSHIFT, shiftScan, false, true);
-                m_VirtualDevices->PushKeyEvent(vk, scan, false, true);
-                m_VirtualDevices->PushKeyEvent(vk, scan, false, false);
-                if (needShift) m_VirtualDevices->PushKeyEvent(VK_LSHIFT, shiftScan, false, false);
-            }
-            return true;
-        };
 
-        // On elevated/UIAccess credential prompts (Windows Hello PIN / CredentialUIBroker / UAC /
-        // Lock Screen), user-mode SendInput is silently dropped by UIPI when OsmiumSvc is inactive.
-        // Kernel Virtual HID Keyboard bypasses UIPI completely for ASCII PINs and passwords.
-        if (HostSystemAgent::QueryAuthPromptKind() != AuthPromptKind::None && tryInjectAsciiViaVirtualHid(wide))
+                AsciiUsKeystroke ks{};
+                if (!MapAsciiToUsKeystroke(ch, capsLockOn, ks))
+                {
+                    continue;
+                }
+                if (ch == prevCh)
+                {
+                    // Extra gap between repeated identical keys (e.g. "11", "88") prevents LogonUI/HID coalescing.
+                    Sleep(24);
+                }
+                if (ks.needShift)
+                {
+                    emitKey(VK_LSHIFT, kLShiftScan, true);
+                    Sleep(10);
+                }
+                emitKey(ks.vk, ks.scan, true);
+                Sleep(14);
+                emitKey(ks.vk, ks.scan, false);
+                Sleep(12);
+                if (ks.needShift)
+                {
+                    emitKey(VK_LSHIFT, kLShiftScan, false);
+                    Sleep(10);
+                }
+                else
+                {
+                    Sleep(8);
+                }
+                prevCh = ch;
+            }
+            OSM_LOG_INFO("HandleUnicodeText: paced auth ASCII injection done (len=%zu, caps=%d, via=%s)",
+                         wide.size(), capsLockOn ? 1 : 0, useVirtualHid ? "VirtualHID" : "SendInput");
+            return;
+        }
+
+        // Non-ASCII password during auth prompt: pace KEYEVENTF_UNICODE per character instead of 0ms bursts.
+        if (isAuthPrompt && !wide.empty() && wide.size() <= 128)
         {
+            constexpr WORD kReturnScan = 0x1C;
+            constexpr WORD kTabScan = 0x0F;
+            for (size_t i = 0; i < wide.size(); ++i)
+            {
+                const wchar_t ch = wide[i];
+                if (ch == L'\r' || ch == L'\n')
+                {
+                    if (ch == L'\r' && i + 1 < wide.size() && wide[i + 1] == L'\n') ++i;
+                    Sleep(200);
+                    if (isAuthPromptStillActive())
+                    {
+                        INPUT d{};
+                        d.type = INPUT_KEYBOARD;
+                        d.ki.wVk = VK_RETURN;
+                        d.ki.wScan = kReturnScan;
+                        SendInputWithDesktopRetry(d, &m_LastInputDesk);
+                        Sleep(22);
+                        d.ki.dwFlags = KEYEVENTF_KEYUP;
+                        SendInputWithDesktopRetry(d, &m_LastInputDesk);
+                    }
+                    continue;
+                }
+                if (ch == L'\t')
+                {
+                    INPUT d{};
+                    d.type = INPUT_KEYBOARD;
+                    d.ki.wVk = VK_TAB;
+                    d.ki.wScan = kTabScan;
+                    SendInputWithDesktopRetry(d, &m_LastInputDesk);
+                    Sleep(14);
+                    d.ki.dwFlags = KEYEVENTF_KEYUP;
+                    SendInputWithDesktopRetry(d, &m_LastInputDesk);
+                    Sleep(12);
+                    continue;
+                }
+                INPUT d{};
+                d.type = INPUT_KEYBOARD;
+                d.ki.wScan = ch;
+                d.ki.dwFlags = KEYEVENTF_UNICODE;
+                SendInputWithDesktopRetry(d, &m_LastInputDesk);
+                Sleep(14);
+                d.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+                SendInputWithDesktopRetry(d, &m_LastInputDesk);
+                Sleep(14);
+            }
             return;
         }
 

@@ -209,28 +209,40 @@ class _SessionViewState extends State<SessionView>
     bool isAuto = false,
   }) async {
     if (_sendingCredential) return;
-    final preferPin = (kind == 'credential_ui');
-    var secret = _savedPeerCred.resolveSecret(preferPin: preferPin);
-    if (secret.isEmpty) {
+    final lockScreenPrefersPin =
+        widget.signals.hostStatus.value.lockScreenPrefersPin;
+    var resolved = _savedPeerCred.resolveSecretForPrompt(
+      authPromptKind: kind,
+      lockScreenPrefersPin: lockScreenPrefersPin,
+    );
+    if (resolved.secret.isEmpty) {
       if (isAuto) return;
       final saved = await _showPeerCredentialDialog();
       if (!saved || !mounted) return;
-      secret = _savedPeerCred.resolveSecret(preferPin: preferPin);
-      if (secret.isEmpty) return;
+      resolved = _savedPeerCred.resolveSecretForPrompt(
+        authPromptKind: kind,
+        lockScreenPrefersPin:
+            widget.signals.hostStatus.value.lockScreenPrefersPin,
+      );
+      if (resolved.secret.isEmpty) return;
     }
     if (!mounted) return;
     setState(() => _sendingCredential = true);
     try {
       final isLockScreen = (kind == 'lock_screen');
+      final credLabel = resolved.usedPin ? 'PIN' : '密码';
       widget.controller.showHintToast(
         isAuto
-            ? '检测到远程锁屏，正在自动输入本地保存的密码...'
-            : (isLockScreen ? '正在一键输入锁屏密码...' : '正在一键填入 PIN / 密码...'),
+            ? '检测到远程锁屏，正在自动输入本地保存的 $credLabel...'
+            : (isLockScreen
+                  ? '正在一键输入锁屏 $credLabel...'
+                  : '正在一键填入 $credLabel...'),
       );
       await widget.controller.sendWindowsCredential(
-        secret: secret,
+        secret: resolved.secret,
         wakeLockScreen: isLockScreen,
         pressEnter: true,
+        isAuto: isAuto,
       );
     } finally {
       if (mounted) setState(() => _sendingCredential = false);
@@ -1244,7 +1256,13 @@ class _SessionViewState extends State<SessionView>
                   key: SessionView.authPromptPillKey,
                   kind: _effectiveAuthPromptKind(),
                   hasSavedSecret: _savedPeerCred.hasAny,
-                  hasSavedPin: _savedPeerCred.hasPin,
+                  willUsePin: _savedPeerCred
+                      .resolveSecretForPrompt(
+                        authPromptKind: _effectiveAuthPromptKind(),
+                        lockScreenPrefersPin:
+                            widget.signals.hostStatus.value.lockScreenPrefersPin,
+                      )
+                      .usedPin,
                   busy: _sendingCredential,
                   onFillTap: () =>
                       unawaited(_triggerCredentialFill(_effectiveAuthPromptKind())),
@@ -1507,7 +1525,7 @@ class _AuthPromptAutofillPill extends StatelessWidget {
     super.key,
     required this.kind,
     required this.hasSavedSecret,
-    required this.hasSavedPin,
+    required this.willUsePin,
     required this.busy,
     required this.onFillTap,
     required this.onSettingsTap,
@@ -1516,7 +1534,7 @@ class _AuthPromptAutofillPill extends StatelessWidget {
 
   final String kind;
   final bool hasSavedSecret;
-  final bool hasSavedPin;
+  final bool willUsePin;
   final bool busy;
   final VoidCallback onFillTap;
   final VoidCallback onSettingsTap;
@@ -1527,11 +1545,15 @@ class _AuthPromptAutofillPill extends StatelessWidget {
     final isLock = kind == 'lock_screen';
     final isUac = kind == 'uac';
     final badgeTitle = isLock
-        ? (hasSavedSecret ? '一键解锁' : '检测到锁屏 · 设置一键解锁')
+        ? (hasSavedSecret
+              ? (willUsePin ? '一键解锁 (PIN)' : '一键解锁 (密码)')
+              : '检测到锁屏 · 设置一键解锁')
         : isUac
-        ? (hasSavedSecret ? 'UAC 验证 · 一键填密码' : '检测到 UAC · 设置自动密码')
+        ? (hasSavedSecret
+              ? (willUsePin ? 'UAC 验证 · 一键填 PIN' : 'UAC 验证 · 一键填密码')
+              : '检测到 UAC · 设置自动密码')
         : (hasSavedSecret
-              ? (hasSavedPin ? 'Windows 安全验证 · 一键填 PIN' : 'Windows 安全验证 · 一键填密码')
+              ? (willUsePin ? 'Windows 安全验证 · 一键填 PIN' : 'Windows 安全验证 · 一键填密码')
               : '检测到系统 PIN/密码 · 点击设置并填入');
 
     return DecoratedBox(

@@ -56,6 +56,8 @@ class HostSessionStatusDto {
     this.screenLocked = false,
     this.credentialPromptActive = false,
     this.authPromptKind = 'none',
+    this.lockScreenPrefersPin = false,
+    this.helloFaceSuppressed = false,
     this.touchInput = false,
     this.hasUsbIpDriver = false,
     this.hasVirtualDisplayDriver = false,
@@ -99,6 +101,8 @@ class HostSessionStatusDto {
   final bool screenLocked;
   final bool credentialPromptActive;
   final String authPromptKind;
+  final bool lockScreenPrefersPin;
+  final bool helloFaceSuppressed;
 
   bool get hasAuthPrompt =>
       screenLocked || credentialPromptActive || authPromptKind != 'none';
@@ -158,6 +162,8 @@ class HostSessionStatusDto {
       screenLocked: json['screenLocked'] == true,
       credentialPromptActive: json['credentialPromptActive'] == true,
       authPromptKind: (json['authPromptKind'] ?? 'none').toString(),
+      lockScreenPrefersPin: json['lockScreenPrefersPin'] == true,
+      helloFaceSuppressed: json['helloFaceSuppressed'] == true,
       touchInput: json['touchInput'] == true,
       hasUsbIpDriver: json['hasUsbIpDriver'] == true,
       hasVirtualDisplayDriver: json['hasVirtualDisplayDriver'] == true,

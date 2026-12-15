@@ -3036,14 +3036,17 @@ class RemoteSessionController extends ChangeNotifier {
 
   bool _sendingWindowsCredential = false;
 
-  /// Sends a locally-stored Windows password or Windows Hello PIN.
-  /// Only presses Space to wake the Lock Screen curtain when [wakeLockScreen]
-  /// is true — NEVER on Windows Security (CredentialUIBroker) or UAC dialogs
-  /// where the PIN/password input is already focused.
+  /// Sends a locally-stored Windows password or Windows Hello PIN reliably on
+  /// Boot Login, Lock Screen, Windows Security (CredentialUIBroker), and UAC.
+  /// Uses Backspace (never Space!) to dismiss the Lock Screen spotlight curtain
+  /// without typing a stray space or clicking a focused button, clears any stale
+  /// box contents with Ctrl+A -> Backspace, and appends '\r' atomically inside
+  /// one UnicodeText packet so Enter never overtakes paced host typing.
   Future<bool> sendWindowsCredential({
     required String secret,
     required bool wakeLockScreen,
     bool pressEnter = true,
+    bool isAuto = false,
   }) async {
     if (_viewOnly ||
         _sessionHandle == null ||
@@ -3053,17 +3056,41 @@ class RemoteSessionController extends ChangeNotifier {
     }
     _sendingWindowsCredential = true;
     try {
+      if (isAuto) {
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+        if (_disposed || _sessionHandle == null) return false;
+        if (wakeLockScreen && !_hostStatus.screenLocked) {
+          return false;
+        }
+      }
       if (wakeLockScreen) {
-        tapKey(WinKeys.space);
-        await Future<void>.delayed(const Duration(milliseconds: 650));
+        sendKey(WinKeys.backspace, true);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        sendKey(WinKeys.backspace, false);
+        await Future<void>.delayed(const Duration(milliseconds: 850));
         if (_disposed || _sessionHandle == null) return false;
+        if (isAuto && !_hostStatus.screenLocked) {
+          return false;
+        }
       }
-      sendUnicodeText(secret);
-      if (pressEnter) {
-        await Future<void>.delayed(const Duration(milliseconds: 110));
-        if (_disposed || _sessionHandle == null) return false;
-        tapKey(WinKeys.enter);
+      final keyA = WinKeys.byLabel['A']!;
+      sendKey(WinKeys.lCtrl, true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      sendKey(keyA, true);
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      sendKey(keyA, false);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      sendKey(WinKeys.lCtrl, false);
+      await Future<void>.delayed(const Duration(milliseconds: 35));
+      sendKey(WinKeys.backspace, true);
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      sendKey(WinKeys.backspace, false);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      if (_disposed || _sessionHandle == null) return false;
+      if (isAuto && wakeLockScreen && !_hostStatus.screenLocked) {
+        return false;
       }
+      sendUnicodeText(pressEnter ? '$secret\r' : secret);
       return true;
     } finally {
       _sendingWindowsCredential = false;
@@ -3958,6 +3985,11 @@ class RemoteSessionController extends ChangeNotifier {
     try {
       await WakelockPlus.disable();
     } catch (_) {}
+  }
+
+  @visibleForTesting
+  void debugSetSessionHandleForTest(Pointer<Void>? handle) {
+    _sessionHandle = handle;
   }
 
   @override

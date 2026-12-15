@@ -91,7 +91,73 @@ namespace osmium
         static bool SyncThreadDesktopToInput(HDESK* inOutLastDesk = nullptr, bool forceRebind = false);
         static bool IsNonDefaultInputDesktop();
         static bool IsSessionLocked();
+        static AuthPromptKind ClassifyWtsAuthPrompt(bool wtsQueried,
+                                                    uint32_t sessionFlags,
+                                                    int32_t sessionState,
+                                                    bool userNameEmpty,
+                                                    bool isNonDefaultDesktop,
+                                                    bool consentExeRunning)
+        {
+            constexpr uint32_t kWtsSessionFlagsLock = 0U;   // WTS_SESSIONSTATE_LOCK
+            constexpr uint32_t kWtsSessionFlagsUnlock = 1U; // WTS_SESSIONSTATE_UNLOCK
+            constexpr int32_t kWtsStateActive = 0;          // WTSActive
+            if (wtsQueried)
+            {
+                if (sessionFlags == kWtsSessionFlagsLock)
+                {
+                    return AuthPromptKind::LockScreen;
+                }
+                // Pre-login boot screen: active console session exists in WTSConnected / empty UserName
+                // with SessionFlags == WTS_SESSIONSTATE_UNKNOWN (0xFFFFFFFF), NEVER an unlocked UAC prompt.
+                if (userNameEmpty || sessionState != kWtsStateActive)
+                {
+                    return AuthPromptKind::LockScreen;
+                }
+                if (isNonDefaultDesktop)
+                {
+                    if (consentExeRunning || sessionFlags == kWtsSessionFlagsUnlock)
+                    {
+                        return AuthPromptKind::Uac;
+                    }
+                    return AuthPromptKind::LockScreen;
+                }
+                return AuthPromptKind::None;
+            }
+            if (isNonDefaultDesktop)
+            {
+                return consentExeRunning ? AuthPromptKind::Uac : AuthPromptKind::LockScreen;
+            }
+            return AuthPromptKind::None;
+        }
+        static bool ClassifyLockScreenPrefersPin(const std::string& lastProviderGuid,
+                                                 bool ngcPinProviderEnabled,
+                                                 bool hasEnrolledBiometrics)
+        {
+            if (!ngcPinProviderEnabled) return false;
+            std::string norm;
+            norm.reserve(lastProviderGuid.size());
+            for (char ch : lastProviderGuid)
+            {
+                if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') continue;
+                if (ch >= 'A' && ch <= 'Z') norm.push_back(static_cast<char>(ch - 'A' + 'a'));
+                else norm.push_back(ch);
+            }
+            if (norm == "{d6886603-9d2f-4eb2-b667-1971041fa96b}" || // NGC Credential Provider (Windows Hello PIN)
+                norm == "{8af662bf-65a0-4d0a-a540-a338a999d36f}" || // FaceCredentialProvider (falls back to PIN)
+                norm == "{bec09223-b018-416d-a0ac-523971b639f5}" || // WinBio Credential Provider (falls back to PIN)
+                norm == "{cb82ea12-9f71-446d-89e1-8d0924e1256e}")   // Legacy PINLogonProvider
+            {
+                return true;
+            }
+            if (norm == "{60b78e88-ead8-445c-9cfd-0b87f74ea6cd}" || // PasswordProvider
+                norm == "{f8a0b131-5f68-486c-8040-7e8fc3c85bb6}")   // WLIDCredentialProvider
+            {
+                return false;
+            }
+            return hasEnrolledBiometrics;
+        }
         static AuthPromptKind QueryAuthPromptKind();
+        static bool QueryLockScreenPrefersPin();
         static const char* AuthPromptKindToString(AuthPromptKind kind);
         static bool IsSystemAuthOrShellExe(const std::string& exeNameUtf8)
         {
@@ -363,6 +429,27 @@ namespace osmium
         static bool SetTabletKeyboardEnabled(bool enabled);
         static void SuppressTabletKeyboardIfVisible();
         static void RestoreTabletKeyboardPolicy();
+
+        struct HelloFaceRegistryPaths
+        {
+            const wchar_t* faceProviderSubkey =
+                L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\Credential Providers\\{8AF662BF-65A0-4D0A-A540-A338A999D36F}";
+            const wchar_t* bioProviderSubkey =
+                L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\Credential Providers\\{BEC09223-B018-416D-A0AC-523971B639F5}";
+            const wchar_t* ngcPinProviderSubkey =
+                L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\Credential Providers\\{D6886603-9D2F-4EB2-B667-1971041FA96B}";
+            const wchar_t* logonUiSubkey =
+                L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Authentication\\LogonUI";
+            const wchar_t* journalSubkey =
+                L"SOFTWARE\\Osmium\\HelloFaceOverride";
+        };
+        static bool ApplyHelloFaceOverrideToRoot(HKEY rootKey, const HelloFaceRegistryPaths& paths);
+        static bool RestoreHelloFaceOverrideFromRoot(HKEY rootKey, const HelloFaceRegistryPaths& paths);
+        static bool IsHelloFaceOverrideActiveInRoot(HKEY rootKey, const HelloFaceRegistryPaths& paths);
+
+        static bool SetRemoteHelloFaceSuppressed(bool suppress);
+        static bool IsRemoteHelloFaceSuppressed();
+        static bool RestoreRemoteHelloFaceIfOrphaned();
 
         bool SendCtrlAltDel();
         bool OpenTaskManager();

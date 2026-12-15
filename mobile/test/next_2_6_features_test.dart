@@ -136,17 +136,18 @@ class _Next26RecordingController extends RemoteSessionController {
     required String secret,
     required bool wakeLockScreen,
     bool pressEnter = true,
+    bool isAuto = false,
   }) async {
     log.add(
       _RecordedEvent('cred', {
         'secret': secret,
         'wakeLockScreen': wakeLockScreen,
         'pressEnter': pressEnter,
+        'isAuto': isAuto,
       }),
     );
-    if (wakeLockScreen) tapKey(WinKeys.space);
-    sendUnicodeText(secret);
-    if (pressEnter) tapKey(WinKeys.enter);
+    if (wakeLockScreen) tapKey(WinKeys.backspace);
+    sendUnicodeText(pressEnter ? '$secret\r' : secret);
     return true;
   }
 }

@@ -204,6 +204,20 @@ public sealed class HostSessionStatusDto
         set;
     } = "none";
 
+    [JsonPropertyName("lockScreenPrefersPin")]
+    public bool LockScreenPrefersPin
+    {
+        get;
+        set;
+    }
+
+    [JsonPropertyName("helloFaceSuppressed")]
+    public bool HelloFaceSuppressed
+    {
+        get;
+        set;
+    }
+
     [JsonPropertyName("allowPrivacyScreen")]
     public bool AllowPrivacyScreen
     {

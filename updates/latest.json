@@ -1,29 +1,29 @@
 {
-  "version": "next-2.30",
-  "buildNumber": 59,
+  "version": "next-2.31",
+  "buildNumber": 60,
   "releasedAt": "2026-12-16",
-  "notes": "Osmium Next next-2.30 桌面端单击/长按拖拽防误双击与 Android 触控/光标精准对齐专项更新：\n1. Windows 主控端单击变双击（误打开文件夹）与长按拖拽中断根治：移除 PointerMoved 重复 LeftButtonPressed 触发合成 UP+DOWN 双击的错误路径（仅允许 fresh PointerPressed 在超过 550ms 双击窗口后执行孤儿位恢复）；重构 PointerMoved 按钮对齐检查，严格校验 activePointerId、触控/手写笔 IsInContact、物理键 GetAsyncKeyState（兼容左右键互换 SM_SWAPBUTTON）与 40ms 防抖保护，彻底消除 Surface/触摸板/次级指针误杀拖拽；修复 PointerCaptureLost 在物理按键仍按住时误中断拖拽，并加固原生 InputStateSync 长按保活与 16-bit 序号回绕安全；\n2. Android 触控模式与鼠标模式坐标偏移 0.00px 根治：修复 Android Impeller ImageReaderSurfaceProducer 忽略 MediaCodec 硬件解码裁切框、将对齐填充后的完整 HardwareBuffer（如 960x432 -> 960x448、1920x1080 -> 1920x1088）直接拉伸进画布导致的明显垂直偏差与底部灰边；原生解码器透传真实缓冲区尺寸与 crop 区域，Flutter 渲染层按 handlesCropAndRotation() 动态做精确反向裁切并与触控/虚拟光标共用单一视频矩形数据源，同时加固手写笔/触控板零按键帧不中断拖拽。",
+  "notes": "Osmium Next next-2.31 远程自动切换 Windows Hello 面部识别 -> PIN/密钥与开机/锁屏自动填密专项更新：\n1. 远程操控自动切换 Windows Hello 面部识别（Face ID）-> PIN/密钥，断开自动切回 Face ID：交互式远控建立时，通过 OsmiumSvc（SYSTEM 权限）自动临时禁用 FaceCredentialProvider / WinBio 生物识别凭据提供程序并写入崩溃安全日志（AuxOnly 纯文件传输绝不触发），使 Windows 安全中心（查看密码 / 通行密钥）、UAC 与锁屏/开机登录界面直接弹出 PIN/密钥输入框而无需等待红外人脸超时；断连瞬间立即精准还原，并内置进程租约看门狗与服务启停自愈机制，即便异常闪退、强杀或断电重启后也能 100% 自动恢复原样 Face ID；\n2. 根治刚开机登录与锁屏界面自动输入密码必错（而桌面查看密码正常）的全部根因：① 修复开机未登录态（WTSConnected/空用户名）被误判为 UAC 而非锁屏；② 被控端实时上报 lockScreenPrefersPin，主控端（Windows/Android/iOS/macOS）在 Windows Hello 锁屏与 UAC 上自动优先匹配 PIN 密钥而非误填系统账户密码；③ 将锁屏唤醒键由 VK_SPACE 改为 VK_BACK（杜绝输入框已展开时误输入前置空格或误点按钮），填入前自动 Ctrl+A + Backspace 清空残留；④ 安全桌面（Winlogon/LogonUI/CredentialUIBroker）改用带 CapsLock 补偿、US 硬件扫描码的节拍逐字注入，杜绝 0ms KEYEVENTF_UNICODE 爆发丢字与重复数字粘连；⑤ 凭据与回车以单包原子发送，主机在 PIN 已自动解锁时自动跳过多余回车。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 59,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-Android.apk"
+    "versionCode": 60,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-Android.apk"
   },
   "macos": {
-    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-macOS-arm64.dmg",
-    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-macOS-arm64.dmg",
-    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-macOS-x86_64.dmg",
-    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-macOS-x86_64.dmg"
+    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-macOS-arm64.dmg",
+    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-macOS-arm64.dmg",
+    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-macOS-x86_64.dmg",
+    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-macOS-x86_64.dmg"
   },
   "ios": {
-    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-iOS-iPhone-iPad.ipa",
-    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-iOS-iPhone-iPad.ipa"
+    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-iOS-iPhone-iPad.ipa",
+    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-iOS-iPhone-iPad.ipa"
   },
   "harmonyos": {
-    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-HarmonyOS-NEXT-unsigned.hap",
-    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.30/Osmium-next-2.30-HarmonyOS-NEXT-unsigned.hap"
+    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-HarmonyOS-NEXT-unsigned.hap",
+    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.31/Osmium-next-2.31-HarmonyOS-NEXT-unsigned.hap"
   }
 }

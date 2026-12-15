@@ -26,6 +26,33 @@ class PeerWindowsCredential {
       ? (hasPin ? pin : password)
       : (hasPassword ? password : pin);
 
+  static bool shouldPreferPin({
+    required String authPromptKind,
+    required bool lockScreenPrefersPin,
+  }) {
+    if (authPromptKind == 'credential_ui') return true;
+    return (authPromptKind == 'lock_screen' || authPromptKind == 'uac') &&
+        lockScreenPrefersPin;
+  }
+
+  ({String secret, bool usedPin}) resolveSecretForPrompt({
+    required String authPromptKind,
+    required bool lockScreenPrefersPin,
+  }) {
+    final preferPin = shouldPreferPin(
+      authPromptKind: authPromptKind,
+      lockScreenPrefersPin: lockScreenPrefersPin,
+    );
+    if (preferPin) {
+      return hasPin
+          ? (secret: pin, usedPin: true)
+          : (secret: password, usedPin: false);
+    }
+    return hasPassword
+        ? (secret: password, usedPin: false)
+        : (secret: pin, usedPin: true);
+  }
+
   Map<String, dynamic> toJson() => {
     'password': password,
     'pin': pin,

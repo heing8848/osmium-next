@@ -22,6 +22,20 @@ public sealed class PeerSavedCredentials
         preferPin
             ? (HasWindowsPin ? WindowsHelloPin : WindowsPassword)
             : (HasWindowsPassword ? WindowsPassword : WindowsHelloPin);
+
+    public static bool ShouldPreferPin(string? authPromptKind, bool screenLocked, bool lockScreenPrefersPin)
+        => RemoteSessionInputPolicy.ShouldPreferPinForAuthPrompt(authPromptKind, screenLocked, lockScreenPrefersPin);
+
+    public (string? Secret, bool UsedPin) ResolveSecretForPrompt(
+        string? authPromptKind,
+        bool screenLocked,
+        bool lockScreenPrefersPin)
+        => RemoteSessionInputPolicy.ResolveWindowsCredentialForPrompt(
+            WindowsPassword,
+            WindowsHelloPin,
+            authPromptKind,
+            screenLocked,
+            lockScreenPrefersPin);
 }
 
 public sealed class PeerCredentialStore

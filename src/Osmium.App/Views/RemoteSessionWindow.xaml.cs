@@ -1215,16 +1215,21 @@ public sealed partial class RemoteSessionWindow : Window
         UnlockWithSavedPasswordBtn.Visibility = showPrompt ? Visibility.Visible : Visibility.Collapsed;
         if (UnlockWithSavedPasswordText != null)
         {
+            var (_, willUsePin) = cred.ResolveSecretForPrompt(authPromptKind, screenLocked, _hostStatus.LockScreenPrefersPin);
             if (credentialPromptActive && !screenLocked)
             {
                 bool isUac = string.Equals(authPromptKind, "uac", StringComparison.OrdinalIgnoreCase);
                 UnlockWithSavedPasswordText.Text = cred.HasAnyWindowsSecret
-                    ? (isUac ? "一键填入 UAC 密码" : (cred.HasWindowsPin ? "一键填入 PIN" : "一键填入密码"))
+                    ? (isUac
+                        ? (willUsePin ? "一键填入 UAC PIN" : "一键填入 UAC 密码")
+                        : (willUsePin ? "一键填入 PIN" : "一键填入密码"))
                     : "设置自动密码/PIN";
             }
             else
             {
-                UnlockWithSavedPasswordText.Text = cred.HasAnyWindowsSecret ? "一键解锁" : "设置自动密码";
+                UnlockWithSavedPasswordText.Text = cred.HasAnyWindowsSecret
+                    ? (willUsePin ? "一键解锁 (PIN)" : "一键解锁 (密码)")
+                    : "设置自动密码";
             }
         }
 
@@ -1292,17 +1297,22 @@ public sealed partial class RemoteSessionWindow : Window
         if (handle == IntPtr.Zero) return;
 
         bool isCredDialog = _hostStatus.CredentialPromptActive && !_hostStatus.ScreenLocked;
-        bool isCredUi = string.Equals(_hostStatus.AuthPromptKind, "credential_ui", StringComparison.OrdinalIgnoreCase);
 
         var cred = App.Engine.PeerCredentials.Get(_launchArgs.TargetDeviceId);
-        string? secret = cred.ResolveSecret(preferPin: isCredUi);
+        var (secret, usedPin) = cred.ResolveSecretForPrompt(
+            _hostStatus.AuthPromptKind,
+            _hostStatus.ScreenLocked,
+            _hostStatus.LockScreenPrefersPin);
         if (string.IsNullOrEmpty(secret))
         {
             if (isAuto) return;
             bool saved = await OpenAutoPasswordDialogAsync();
             if (!saved || _isClosed || _remoteSessionEnded) return;
             cred = App.Engine.PeerCredentials.Get(_launchArgs.TargetDeviceId);
-            secret = cred.ResolveSecret(preferPin: isCredUi);
+            (secret, usedPin) = cred.ResolveSecretForPrompt(
+                _hostStatus.AuthPromptKind,
+                _hostStatus.ScreenLocked,
+                _hostStatus.LockScreenPrefersPin);
             if (string.IsNullOrEmpty(secret)) return;
         }
 
@@ -1310,30 +1320,32 @@ public sealed partial class RemoteSessionWindow : Window
         try
         {
             string toType = secret!;
+            string credLabel = usedPin ? "PIN" : "密码";
             DispatcherQueue.TryEnqueue(() =>
             {
                 ShowTopToast(isAuto
-                    ? "检测到远程锁屏，正在自动输入本地保存的密码..."
-                    : (isCredDialog ? "正在填入本地保存的 PIN / 密码..." : "正在自动输入本地保存的解锁密码..."));
+                    ? $"检测到远程锁屏，正在自动输入本地保存的 {credLabel}..."
+                    : (isCredDialog ? $"正在填入本地保存的 {credLabel}..." : $"正在自动输入本地保存的解锁 {credLabel}..."));
             });
 
-            await Task.Delay(isAuto ? 500 : 100);
+            // Fresh boot LogonUI takes ~700-900ms to mount its PIN/password field after connection.
+            await Task.Delay(isAuto ? 900 : 100);
             if (_isClosed || _remoteSessionEnded) return;
             if (isAuto && !_hostStatus.ScreenLocked) return;
 
             handle = Volatile.Read(ref _clientHandle);
             if (handle == IntPtr.Zero) return;
 
-            // Only wake Windows lock-screen curtain with VK_SPACE on actual Lock Screen!
-            // On Windows Security (CredentialUIBroker.exe) & UAC dialogs, the PIN/password box
-            // is already focused; injecting VK_SPACE would corrupt input or dismiss a button.
+            // Dismiss the Windows Lock Screen spotlight curtain using VK_BACK (Backspace) instead of
+            // VK_SPACE: Backspace dismisses LockApp cleanly when the curtain is up, yet NEVER prepends
+            // a leading space character or clicks a focused button if the PIN/password box is already open.
             if (!isCredDialog && _hostStatus.ScreenLocked)
             {
-                NativeMethods.Osmium_ClientSendKey(handle, 0x20, 0x39, 1, 0); // VK_SPACE down
-                await Task.Delay(40);
-                NativeMethods.Osmium_ClientSendKey(handle, 0x20, 0x39, 0, 0); // VK_SPACE up
+                NativeMethods.Osmium_ClientSendKey(handle, 0x08, 0x0E, 1, 0); // VK_BACK down
+                await Task.Delay(30);
+                NativeMethods.Osmium_ClientSendKey(handle, 0x08, 0x0E, 0, 0); // VK_BACK up
 
-                await Task.Delay(650);
+                await Task.Delay(850);
                 if (_isClosed || _remoteSessionEnded) return;
                 if (isAuto && !_hostStatus.ScreenLocked) return;
 
@@ -1341,13 +1353,29 @@ public sealed partial class RemoteSessionWindow : Window
                 if (handle == IntPtr.Zero) return;
             }
 
-            NativeMethods.Osmium_ClientSendUnicodeText(handle, toType);
-            await Task.Delay(110);
+            // Clear any stale/partial characters in the focused PIN or password field (Ctrl+A, Backspace).
+            NativeMethods.Osmium_ClientSendKey(handle, 0xA2, 0x1D, 1, 0); // VK_LCONTROL down
+            await Task.Delay(20);
+            NativeMethods.Osmium_ClientSendKey(handle, 0x41, 0x1E, 1, 0); // 'A' down
+            await Task.Delay(25);
+            NativeMethods.Osmium_ClientSendKey(handle, 0x41, 0x1E, 0, 0); // 'A' up
+            await Task.Delay(20);
+            NativeMethods.Osmium_ClientSendKey(handle, 0xA2, 0x1D, 0, 0); // VK_LCONTROL up
+            await Task.Delay(35);
+            NativeMethods.Osmium_ClientSendKey(handle, 0x08, 0x0E, 1, 0); // VK_BACK down
+            await Task.Delay(25);
+            NativeMethods.Osmium_ClientSendKey(handle, 0x08, 0x0E, 0, 0); // VK_BACK up
+            await Task.Delay(60);
             if (_isClosed || _remoteSessionEnded) return;
+            if (isAuto && !_hostStatus.ScreenLocked) return;
 
-            NativeMethods.Osmium_ClientSendKey(handle, 0x0D, 0x1C, 1, 0); // VK_RETURN down
-            await Task.Delay(40);
-            NativeMethods.Osmium_ClientSendKey(handle, 0x0D, 0x1C, 0, 0); // VK_RETURN up
+            handle = Volatile.Read(ref _clientHandle);
+            if (handle == IntPtr.Zero) return;
+
+            // Append '\r' atomically inside the single UnicodeText packet so VK_RETURN can never
+            // overtake paced host auth typing (and next-2.31+ hosts automatically skip Enter if
+            // Windows Hello PIN already auto-submitted and unlocked the session).
+            NativeMethods.Osmium_ClientSendUnicodeText(handle, toType + "\r");
         }
         catch (Exception ex)
         {

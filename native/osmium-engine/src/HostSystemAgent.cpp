@@ -749,16 +749,169 @@ namespace osmium
             CloseHandle(hProc);
             return out;
         }
+        bool IsConsentExeRunningInSession(DWORD targetSessionId)
+        {
+            PWTS_PROCESS_INFOW procs = nullptr;
+            DWORD count = 0;
+            if (!WTSEnumerateProcessesW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &procs, &count) || !procs)
+            {
+                return false;
+            }
+            bool found = false;
+            for (DWORD i = 0; i < count; ++i)
+            {
+                if (procs[i].SessionId == targetSessionId && procs[i].pProcessName &&
+                    _wcsicmp(procs[i].pProcessName, L"consent.exe") == 0)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            WTSFreeMemory(procs);
+            return found;
+        }
+
+        bool ReadRegDword(HKEY root, const wchar_t* subkey, const wchar_t* valueName, DWORD& outVal)
+        {
+            outVal = 0;
+            HKEY hKey = nullptr;
+            if (RegOpenKeyExW(root, subkey, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS)
+            {
+                return false;
+            }
+            DWORD type = 0;
+            DWORD cb = sizeof(outVal);
+            const LONG rc = RegQueryValueExW(hKey, valueName, nullptr, &type,
+                                             reinterpret_cast<BYTE*>(&outVal), &cb);
+            RegCloseKey(hKey);
+            return rc == ERROR_SUCCESS && type == REG_DWORD;
+        }
+
+        bool ReadRegStringW(HKEY root, const wchar_t* subkey, const wchar_t* valueName, std::wstring& outVal)
+        {
+            outVal.clear();
+            HKEY hKey = nullptr;
+            if (RegOpenKeyExW(root, subkey, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS)
+            {
+                return false;
+            }
+            DWORD type = 0;
+            DWORD cb = 0;
+            if (RegQueryValueExW(hKey, valueName, nullptr, &type, nullptr, &cb) != ERROR_SUCCESS ||
+                (type != REG_SZ && type != REG_EXPAND_SZ) || cb < sizeof(wchar_t))
+            {
+                RegCloseKey(hKey);
+                return false;
+            }
+            std::vector<wchar_t> buf(cb / sizeof(wchar_t) + 2, L'\0');
+            if (RegQueryValueExW(hKey, valueName, nullptr, &type,
+                                 reinterpret_cast<BYTE*>(buf.data()), &cb) != ERROR_SUCCESS)
+            {
+                RegCloseKey(hKey);
+                return false;
+            }
+            RegCloseKey(hKey);
+            outVal = buf.data();
+            return true;
+        }
+
+        bool RegKeyExists(HKEY root, const wchar_t* subkey)
+        {
+            HKEY hKey = nullptr;
+            if (RegOpenKeyExW(root, subkey, 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hKey) != ERROR_SUCCESS)
+            {
+                return false;
+            }
+            RegCloseKey(hKey);
+            return true;
+        }
+
+        std::string WideToUtf8Simple(const std::wstring& w)
+        {
+            if (w.empty()) return {};
+            int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                                        nullptr, 0, nullptr, nullptr);
+            if (n <= 0) return {};
+            std::string out(static_cast<size_t>(n), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                                out.data(), n, nullptr, nullptr);
+            return out;
+        }
+
+        bool WriteRegDword(HKEY hKey, const wchar_t* valueName, DWORD val)
+        {
+            return RegSetValueExW(hKey, valueName, 0, REG_DWORD,
+                                  reinterpret_cast<const BYTE*>(&val), sizeof(val)) == ERROR_SUCCESS;
+        }
+
+        bool WriteRegStringW(HKEY hKey, const wchar_t* valueName, const std::wstring& val)
+        {
+            const DWORD cb = static_cast<DWORD>((val.size() + 1) * sizeof(wchar_t));
+            return RegSetValueExW(hKey, valueName, 0, REG_SZ,
+                                  reinterpret_cast<const BYTE*>(val.c_str()), cb) == ERROR_SUCCESS;
+        }
+
+        constexpr wchar_t kFaceProviderGuidW[] = L"{8AF662BF-65A0-4D0A-A540-A338A999D36F}";
+        constexpr wchar_t kBioProviderGuidW[] = L"{BEC09223-B018-416D-A0AC-523971B639F5}";
+        constexpr wchar_t kNgcPinProviderGuidW[] = L"{D6886603-9D2F-4EB2-B667-1971041FA96B}";
+
+        struct RemoteHelloFaceClientState
+        {
+            std::mutex mutex;
+            int activeRefs = 0;
+            bool applied = false;
+            bool appliedViaService = false;
+        };
+
+        RemoteHelloFaceClientState& GetRemoteHelloFaceClientState()
+        {
+            static RemoteHelloFaceClientState st;
+            return st;
+        }
+
+        bool SendSystemServiceSimpleCommand(const char* cmd, DWORD timeoutMs = 2500)
+        {
+            if (!cmd || !*cmd) return false;
+            HANDLE hPipe = CreateFileW(kSysPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (hPipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY)
+            {
+                if (WaitNamedPipeW(kSysPipeName, std::min<DWORD>(timeoutMs, 2000)))
+                {
+                    hPipe = CreateFileW(kSysPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+                }
+            }
+            if (hPipe == INVALID_HANDLE_VALUE)
+            {
+                return false;
+            }
+
+            DWORD mode = PIPE_READMODE_MESSAGE;
+            SetNamedPipeHandleState(hPipe, &mode, nullptr, nullptr);
+
+            DWORD written = 0;
+            BOOL ok = WriteFile(hPipe, cmd, static_cast<DWORD>(strlen(cmd)), &written, nullptr);
+            char reply[32]{};
+            DWORD rd = 0;
+            if (ok)
+            {
+                ok = ReadFile(hPipe, reply, sizeof(reply) - 1, &rd, nullptr);
+            }
+            CloseHandle(hPipe);
+            return ok && rd >= 2 && strncmp(reply, "OK", 2) == 0;
+        }
     }
 
     AuthPromptKind HostSystemAgent::QueryAuthPromptKind()
     {
         DWORD sessionId = WTSGetActiveConsoleSessionId();
         bool wtsQueried = false;
-        bool wtsLocked = false;
+        uint32_t sessionFlags = 0xFFFFFFFFU;
+        int32_t sessionState = -1;
+        bool userNameEmpty = true;
         LPWSTR buf = nullptr;
         DWORD bytes = 0;
-        if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, sessionId, WTSSessionInfoEx, &buf, &bytes) && buf)
+        if (sessionId != 0xFFFFFFFF &&
+            WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, sessionId, WTSSessionInfoEx, &buf, &bytes) && buf)
         {
             if (bytes >= sizeof(WTSINFOEXW))
             {
@@ -766,20 +919,29 @@ namespace osmium
                 if (ex->Level == 1)
                 {
                     wtsQueried = true;
-                    wtsLocked = (ex->Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK);
+                    sessionFlags = static_cast<uint32_t>(ex->Data.WTSInfoExLevel1.SessionFlags);
+                    sessionState = static_cast<int32_t>(ex->Data.WTSInfoExLevel1.SessionState);
+                    userNameEmpty = (ex->Data.WTSInfoExLevel1.UserName[0] == L'\0');
                 }
             }
             WTSFreeMemory(buf);
         }
-        if (wtsLocked)
-        {
-            return AuthPromptKind::LockScreen;
-        }
 
-        if (IsNonDefaultInputDesktop())
+        const bool nonDefaultDesk = IsNonDefaultInputDesktop();
+        const bool needConsentCheck =
+            nonDefaultDesk &&
+            (!wtsQueried || (sessionFlags != WTS_SESSIONSTATE_LOCK &&
+                             sessionFlags != WTS_SESSIONSTATE_UNLOCK &&
+                             !userNameEmpty &&
+                             sessionState == static_cast<int32_t>(WTSActive)));
+        const bool consentRunning = needConsentCheck && (sessionId != 0xFFFFFFFF) &&
+                                    IsConsentExeRunningInSession(sessionId);
+
+        const AuthPromptKind wtsKind = ClassifyWtsAuthPrompt(
+            wtsQueried, sessionFlags, sessionState, userNameEmpty, nonDefaultDesk, consentRunning);
+        if (wtsKind != AuthPromptKind::None)
         {
-            // Unlocked session on Winlogon desktop = Secure Desktop UAC prompt (consent.exe).
-            return wtsQueried ? AuthPromptKind::Uac : AuthPromptKind::LockScreen;
+            return wtsKind;
         }
 
         // Check Default-desktop security/credential prompts (Windows Hello PIN / Passkey /
@@ -819,6 +981,361 @@ namespace osmium
             }
         }
         return AuthPromptKind::None;
+    }
+
+    bool HostSystemAgent::QueryLockScreenPrefersPin()
+    {
+        const HelloFaceRegistryPaths paths{};
+        bool ngcEnabled = RegKeyExists(HKEY_LOCAL_MACHINE, paths.ngcPinProviderSubkey);
+        DWORD ngcDisabled = 0;
+        if (ngcEnabled && ReadRegDword(HKEY_LOCAL_MACHINE, paths.ngcPinProviderSubkey, L"Disabled", ngcDisabled) &&
+            ngcDisabled != 0)
+        {
+            ngcEnabled = false;
+        }
+
+        std::wstring lastProvW;
+        ReadRegStringW(HKEY_LOCAL_MACHINE, paths.logonUiSubkey, L"LastLoggedOnProvider", lastProvW);
+
+        bool hasBio = false;
+        std::wstring sidW;
+        if (ReadRegStringW(HKEY_LOCAL_MACHINE, paths.logonUiSubkey, L"SelectedUserSID", sidW) && !sidW.empty())
+        {
+            std::wstring bioSubkey = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WinBio\\AccountInfo\\" + sidW;
+            DWORD enrolled = 0;
+            if (ReadRegDword(HKEY_LOCAL_MACHINE, bioSubkey.c_str(), L"EnrolledFactors", enrolled) && enrolled != 0)
+            {
+                hasBio = true;
+            }
+        }
+
+        return ClassifyLockScreenPrefersPin(WideToUtf8Simple(lastProvW), ngcEnabled, hasBio);
+    }
+
+    bool HostSystemAgent::IsHelloFaceOverrideActiveInRoot(HKEY rootKey, const HelloFaceRegistryPaths& paths)
+    {
+        DWORD active = 0;
+        return ReadRegDword(rootKey, paths.journalSubkey, L"Active", active) && active != 0;
+    }
+
+    bool HostSystemAgent::ApplyHelloFaceOverrideToRoot(HKEY rootKey, const HelloFaceRegistryPaths& paths)
+    {
+        if (!paths.faceProviderSubkey || !paths.journalSubkey) return false;
+
+        const bool faceExists = RegKeyExists(rootKey, paths.faceProviderSubkey);
+        const bool bioExists = paths.bioProviderSubkey && RegKeyExists(rootKey, paths.bioProviderSubkey);
+        if (!faceExists && !bioExists)
+        {
+            return false;
+        }
+
+        HKEY hJournal = nullptr;
+        if (RegCreateKeyExW(rootKey, paths.journalSubkey, 0, nullptr, 0,
+                            KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY,
+                            nullptr, &hJournal, nullptr) != ERROR_SUCCESS)
+        {
+            return false;
+        }
+
+        DWORD alreadyActive = 0;
+        {
+            DWORD type = 0, cb = sizeof(alreadyActive);
+            if (RegQueryValueExW(hJournal, L"Active", nullptr, &type,
+                                 reinterpret_cast<BYTE*>(&alreadyActive), &cb) != ERROR_SUCCESS ||
+                type != REG_DWORD)
+            {
+                alreadyActive = 0;
+            }
+        }
+
+        bool changeLastProvider = false;
+        if (alreadyActive == 0)
+        {
+            // Snapshot original pre-session values into write-ahead journal BEFORE mutating any provider key.
+            DWORD faceOrig = 0;
+            const bool faceHad = faceExists && ReadRegDword(rootKey, paths.faceProviderSubkey, L"Disabled", faceOrig);
+            DWORD bioOrig = 0;
+            const bool bioHad = bioExists && ReadRegDword(rootKey, paths.bioProviderSubkey, L"Disabled", bioOrig);
+
+            std::wstring origLastProv;
+            if (paths.logonUiSubkey && paths.ngcPinProviderSubkey &&
+                ReadRegStringW(rootKey, paths.logonUiSubkey, L"LastLoggedOnProvider", origLastProv))
+            {
+                bool ngcOk = RegKeyExists(rootKey, paths.ngcPinProviderSubkey);
+                DWORD ngcDis = 0;
+                if (ngcOk && ReadRegDword(rootKey, paths.ngcPinProviderSubkey, L"Disabled", ngcDis) && ngcDis != 0)
+                {
+                    ngcOk = false;
+                }
+                if (ngcOk && (_wcsicmp(origLastProv.c_str(), kFaceProviderGuidW) == 0 ||
+                              _wcsicmp(origLastProv.c_str(), kBioProviderGuidW) == 0))
+                {
+                    changeLastProvider = true;
+                }
+            }
+
+            WriteRegDword(hJournal, L"FaceTouched", faceExists ? 1U : 0U);
+            WriteRegDword(hJournal, L"FaceHadDisabled", faceHad ? 1U : 0U);
+            WriteRegDword(hJournal, L"FaceOrigDisabled", faceOrig);
+            WriteRegDword(hJournal, L"BioTouched", bioExists ? 1U : 0U);
+            WriteRegDword(hJournal, L"BioHadDisabled", bioHad ? 1U : 0U);
+            WriteRegDword(hJournal, L"BioOrigDisabled", bioOrig);
+            WriteRegDword(hJournal, L"ChangedLastProvider", changeLastProvider ? 1U : 0U);
+            if (changeLastProvider)
+            {
+                WriteRegStringW(hJournal, L"OrigLastProvider", origLastProv);
+            }
+            else
+            {
+                RegDeleteValueW(hJournal, L"OrigLastProvider");
+            }
+            WriteRegDword(hJournal, L"Active", 1U);
+            RegFlushKey(hJournal);
+        }
+        else
+        {
+            DWORD ch = 0, type = 0, cb = sizeof(ch);
+            if (RegQueryValueExW(hJournal, L"ChangedLastProvider", nullptr, &type,
+                                 reinterpret_cast<BYTE*>(&ch), &cb) == ERROR_SUCCESS &&
+                type == REG_DWORD)
+            {
+                changeLastProvider = (ch != 0);
+            }
+        }
+        RegCloseKey(hJournal);
+
+        bool anyWritten = false;
+        auto disableProvider = [&](const wchar_t* subkey) -> bool
+        {
+            HKEY hProv = nullptr;
+            if (RegOpenKeyExW(rootKey, subkey, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &hProv) != ERROR_SUCCESS)
+            {
+                return false;
+            }
+            const bool ok = WriteRegDword(hProv, L"Disabled", 1U);
+            RegCloseKey(hProv);
+            return ok;
+        };
+
+        if (faceExists && disableProvider(paths.faceProviderSubkey))
+        {
+            anyWritten = true;
+        }
+        if (bioExists && disableProvider(paths.bioProviderSubkey))
+        {
+            anyWritten = true;
+        }
+        if (changeLastProvider && paths.logonUiSubkey)
+        {
+            HKEY hLogon = nullptr;
+            if (RegOpenKeyExW(rootKey, paths.logonUiSubkey, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &hLogon) == ERROR_SUCCESS)
+            {
+                WriteRegStringW(hLogon, L"LastLoggedOnProvider", kNgcPinProviderGuidW);
+                RegCloseKey(hLogon);
+            }
+        }
+        if (!anyWritten && alreadyActive == 0)
+        {
+            // Roll back Active flag if we lacked permission to modify either provider key.
+            if (RegOpenKeyExW(rootKey, paths.journalSubkey, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &hJournal) == ERROR_SUCCESS)
+            {
+                WriteRegDword(hJournal, L"Active", 0U);
+                RegCloseKey(hJournal);
+            }
+        }
+        return anyWritten;
+    }
+
+    bool HostSystemAgent::RestoreHelloFaceOverrideFromRoot(HKEY rootKey, const HelloFaceRegistryPaths& paths)
+    {
+        if (!paths.journalSubkey) return false;
+        HKEY hJournal = nullptr;
+        if (RegOpenKeyExW(rootKey, paths.journalSubkey, 0,
+                          KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_WOW64_64KEY, &hJournal) != ERROR_SUCCESS)
+        {
+            return true; // No override journal exists -> already clean.
+        }
+
+        auto readLocalDword = [&](const wchar_t* name, DWORD defVal) -> DWORD
+        {
+            DWORD val = defVal, type = 0, cb = sizeof(val);
+            if (RegQueryValueExW(hJournal, name, nullptr, &type, reinterpret_cast<BYTE*>(&val), &cb) == ERROR_SUCCESS &&
+                type == REG_DWORD)
+            {
+                return val;
+            }
+            return defVal;
+        };
+
+        const DWORD active = readLocalDword(L"Active", 0U);
+        if (active == 0U)
+        {
+            RegCloseKey(hJournal);
+            return true;
+        }
+
+        const bool faceTouched = readLocalDword(L"FaceTouched", 1U) != 0U;
+        const bool faceHad = readLocalDword(L"FaceHadDisabled", 0U) != 0U;
+        const DWORD faceOrig = readLocalDword(L"FaceOrigDisabled", 0U);
+        const bool bioTouched = readLocalDword(L"BioTouched", 0U) != 0U;
+        const bool bioHad = readLocalDword(L"BioHadDisabled", 0U) != 0U;
+        const DWORD bioOrig = readLocalDword(L"BioOrigDisabled", 0U);
+        const bool changedLastProv = readLocalDword(L"ChangedLastProvider", 0U) != 0U;
+
+        std::wstring origLastProv;
+        if (changedLastProv)
+        {
+            ReadRegStringW(rootKey, paths.journalSubkey, L"OrigLastProvider", origLastProv);
+        }
+
+        bool allOk = true;
+        auto restoreProvider = [&](const wchar_t* subkey, bool hadVal, DWORD origVal) -> bool
+        {
+            if (!subkey) return true;
+            HKEY hProv = nullptr;
+            LONG openRc = RegOpenKeyExW(rootKey, subkey, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &hProv);
+            if (openRc == ERROR_FILE_NOT_FOUND) return true;
+            if (openRc != ERROR_SUCCESS) return false;
+            bool ok = false;
+            if (hadVal)
+            {
+                ok = WriteRegDword(hProv, L"Disabled", origVal);
+            }
+            else
+            {
+                LONG delRc = RegDeleteValueW(hProv, L"Disabled");
+                ok = (delRc == ERROR_SUCCESS || delRc == ERROR_FILE_NOT_FOUND);
+            }
+            RegCloseKey(hProv);
+            return ok;
+        };
+
+        if (faceTouched && !restoreProvider(paths.faceProviderSubkey, faceHad, faceOrig))
+        {
+            allOk = false;
+        }
+        if (bioTouched && !restoreProvider(paths.bioProviderSubkey, bioHad, bioOrig))
+        {
+            allOk = false;
+        }
+        if (changedLastProv && !origLastProv.empty() && paths.logonUiSubkey)
+        {
+            HKEY hLogon = nullptr;
+            if (RegOpenKeyExW(rootKey, paths.logonUiSubkey, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &hLogon) == ERROR_SUCCESS)
+            {
+                WriteRegStringW(hLogon, L"LastLoggedOnProvider", origLastProv);
+                RegCloseKey(hLogon);
+            }
+        }
+
+        if (allOk)
+        {
+            WriteRegDword(hJournal, L"Active", 0U);
+            RegDeleteValueW(hJournal, L"OrigLastProvider");
+            RegFlushKey(hJournal);
+        }
+        RegCloseKey(hJournal);
+        return allOk;
+    }
+
+    bool HostSystemAgent::SetRemoteHelloFaceSuppressed(bool suppress)
+    {
+        auto& st = GetRemoteHelloFaceClientState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+
+        if (suppress)
+        {
+            st.activeRefs++;
+            if (st.applied)
+            {
+                return true;
+            }
+            if (SendSystemServiceSimpleCommand("ENABLE_HELLO_PIN_OVERRIDE", 2500))
+            {
+                st.applied = true;
+                st.appliedViaService = true;
+                OSM_LOG_INFO("Remote Hello Face -> PIN/Password switch enabled via OsmiumSvc");
+                return true;
+            }
+            if (DriverSetupHelper::IsProcessElevated())
+            {
+                const HelloFaceRegistryPaths paths{};
+                if (ApplyHelloFaceOverrideToRoot(HKEY_LOCAL_MACHINE, paths))
+                {
+                    st.applied = true;
+                    st.appliedViaService = false;
+                    OSM_LOG_INFO("Remote Hello Face -> PIN/Password switch enabled directly (elevated)");
+                    return true;
+                }
+            }
+            st.activeRefs--;
+            OSM_LOG_WARN("Remote Hello Face -> PIN/Password switch unavailable (OsmiumSvc inactive & process not elevated)");
+            return false;
+        }
+        else
+        {
+            if (st.activeRefs > 0)
+            {
+                st.activeRefs--;
+            }
+            if (st.activeRefs > 0)
+            {
+                return true; // Another active interactive session in this process still owns the override.
+            }
+            if (!st.applied)
+            {
+                return true;
+            }
+
+            bool restored = false;
+            if (st.appliedViaService)
+            {
+                restored = SendSystemServiceSimpleCommand("DISABLE_HELLO_PIN_OVERRIDE", 2500);
+            }
+            if (!restored && DriverSetupHelper::IsProcessElevated())
+            {
+                const HelloFaceRegistryPaths paths{};
+                restored = RestoreHelloFaceOverrideFromRoot(HKEY_LOCAL_MACHINE, paths);
+            }
+            st.applied = false;
+            st.appliedViaService = false;
+            OSM_LOG_INFO("Remote Hello Face restored to original state (ok=%d)", restored ? 1 : 0);
+            return restored;
+        }
+    }
+
+    bool HostSystemAgent::IsRemoteHelloFaceSuppressed()
+    {
+        {
+            auto& st = GetRemoteHelloFaceClientState();
+            std::lock_guard<std::mutex> lock(st.mutex);
+            if (st.applied) return true;
+        }
+        const HelloFaceRegistryPaths paths{};
+        return IsHelloFaceOverrideActiveInRoot(HKEY_LOCAL_MACHINE, paths);
+    }
+
+    bool HostSystemAgent::RestoreRemoteHelloFaceIfOrphaned()
+    {
+        auto& st = GetRemoteHelloFaceClientState();
+        std::lock_guard<std::mutex> lock(st.mutex);
+        if (st.activeRefs > 0) return true;
+
+        const HelloFaceRegistryPaths paths{};
+        if (!IsHelloFaceOverrideActiveInRoot(HKEY_LOCAL_MACHINE, paths))
+        {
+            return true;
+        }
+        // Try service first (no-op if another live PID holds a lease!), else direct restore if elevated.
+        if (SendSystemServiceSimpleCommand("DISABLE_HELLO_PIN_OVERRIDE", 1500))
+        {
+            return true;
+        }
+        if (DriverSetupHelper::IsProcessElevated())
+        {
+            return RestoreHelloFaceOverrideFromRoot(HKEY_LOCAL_MACHINE, paths);
+        }
+        return false;
     }
 
     namespace
@@ -2585,6 +3102,21 @@ namespace osmium
             SessionAgentSupervisor supervisor;
             VddLeaseManager vddLeases;
             std::mutex vddPnpMutex;
+            VddLeaseManager helloFaceLeases;
+            std::mutex helloFaceMutex;
+
+            auto restoreIdleHelloFaceLocked = [&](const char* reason)
+            {
+                std::lock_guard<std::mutex> hfLock(helloFaceMutex);
+                if (helloFaceLeases.HasAnyLiveLease()) return;
+                const HostSystemAgent::HelloFaceRegistryPaths paths{};
+                if (HostSystemAgent::IsHelloFaceOverrideActiveInRoot(HKEY_LOCAL_MACHINE, paths))
+                {
+                    const bool ok = HostSystemAgent::RestoreHelloFaceOverrideFromRoot(HKEY_LOCAL_MACHINE, paths);
+                    OSM_LOG_INFO("OsmiumSvc (%s): restored Windows Hello Face credential providers (ok=%d)",
+                                 reason, ok ? 1 : 0);
+                }
+            };
 
             auto disableIdleMttVddLocked = [&](const char* reason)
             {
@@ -2663,6 +3195,41 @@ namespace osmium
                         disableIdleMttVddLocked("lease-holder-exited");
                         Sleep(350);
                         TriggerSessionDisplayRestore(supervisor, lastSid);
+                    }
+                }
+            });
+
+            std::thread helloFaceWatchdogThread([&]()
+            {
+                // Startup / reboot / crash hygiene: immediately restore Windows Hello Face if an
+                // interrupted remote session left the journal active with zero live host leases.
+                if (WaitForSingleObject(g_SvcStopEvent, 250) == WAIT_TIMEOUT)
+                {
+                    restoreIdleHelloFaceLocked("service-startup");
+                }
+
+                std::vector<HANDLE> waitHandles;
+                while (WaitForSingleObject(g_SvcStopEvent, 0) == WAIT_TIMEOUT)
+                {
+                    helloFaceLeases.FillWaitHandles(g_SvcStopEvent, waitHandles);
+                    DWORD w = WaitForMultipleObjects(
+                        static_cast<DWORD>(waitHandles.size()),
+                        waitHandles.data(),
+                        FALSE,
+                        INFINITE);
+                    if (w == WAIT_OBJECT_0 || w == WAIT_FAILED)
+                    {
+                        break;
+                    }
+
+                    std::vector<DWORD> deadPids;
+                    DWORD lastSid = 0;
+                    const bool nowEmpty = helloFaceLeases.PruneDeadLeases(deadPids, lastSid);
+                    if (!deadPids.empty() && nowEmpty)
+                    {
+                        OSM_LOG_WARN("OsmiumSvc detected exit of HelloFace lease holder (pid=%lu); restoring Windows Hello Face",
+                                     deadPids.front());
+                        restoreIdleHelloFaceLocked("lease-holder-exited");
                     }
                 }
             });
@@ -2876,6 +3443,34 @@ namespace osmium
                         }
                         OSM_LOG_INFO("OsmiumSvc ENSURE_WEBCLIENT completed (ok=%d)", ok ? 1 : 0);
                     }
+                    else if (cmd == "ENABLE_HELLO_PIN_OVERRIDE")
+                    {
+                        std::lock_guard<std::mutex> hfLock(helloFaceMutex);
+                        const HostSystemAgent::HelloFaceRegistryPaths paths{};
+                        ok = HostSystemAgent::ApplyHelloFaceOverrideToRoot(HKEY_LOCAL_MACHINE, paths);
+                        if (ok)
+                        {
+                            helloFaceLeases.AcquireLease(clientPid, clientSid);
+                        }
+                        OSM_LOG_INFO("OsmiumSvc ENABLE_HELLO_PIN_OVERRIDE completed (pid=%lu, ok=%d)",
+                                     clientPid, ok ? 1 : 0);
+                    }
+                    else if (cmd == "DISABLE_HELLO_PIN_OVERRIDE")
+                    {
+                        std::lock_guard<std::mutex> hfLock(helloFaceMutex);
+                        helloFaceLeases.ReleaseLease(clientPid);
+                        if (!helloFaceLeases.HasAnyLiveLease())
+                        {
+                            const HostSystemAgent::HelloFaceRegistryPaths paths{};
+                            ok = HostSystemAgent::RestoreHelloFaceOverrideFromRoot(HKEY_LOCAL_MACHINE, paths);
+                        }
+                        else
+                        {
+                            ok = true;
+                        }
+                        OSM_LOG_INFO("OsmiumSvc DISABLE_HELLO_PIN_OVERRIDE completed (pid=%lu, ok=%d)",
+                                     clientPid, ok ? 1 : 0);
+                    }
                     SecureZeroMemory(cmd.data(), cmd.size());
                     const char* rep = ok ? "OK" : "ERR";
                     WritePipeWithTimeout(pipe, rep, static_cast<DWORD>(strlen(rep)), 2000);
@@ -2922,6 +3517,10 @@ namespace osmium
                 Sleep(10);
             }
 
+            if (helloFaceWatchdogThread.joinable())
+            {
+                helloFaceWatchdogThread.join();
+            }
             if (vddWatchdogThread.joinable())
             {
                 vddWatchdogThread.join();
@@ -2929,6 +3528,15 @@ namespace osmium
             if (monitorThread.joinable())
             {
                 monitorThread.join();
+            }
+            {
+                // Service stopping / system shutting down: always restore Windows Hello Face cleanly.
+                std::lock_guard<std::mutex> hfLock(helloFaceMutex);
+                const HostSystemAgent::HelloFaceRegistryPaths paths{};
+                if (HostSystemAgent::IsHelloFaceOverrideActiveInRoot(HKEY_LOCAL_MACHINE, paths))
+                {
+                    HostSystemAgent::RestoreHelloFaceOverrideFromRoot(HKEY_LOCAL_MACHINE, paths);
+                }
             }
             {
                 // Service stopping/system shutting down: ensure Root\MttVDD is parked disabled.

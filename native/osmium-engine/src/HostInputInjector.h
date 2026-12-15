@@ -47,6 +47,18 @@ namespace osmium
         void ReleaseHeldInput();
         bool HasHeldInput() const;
 
+        struct AsciiUsKeystroke
+        {
+            uint16_t vk = 0;
+            uint16_t scan = 0;
+            bool needShift = false;
+        };
+
+        // Pure, layout-independent US-101 ASCII -> (VK, ScanCode, Shift) mapper with CapsLock compensation.
+        // Used during Lock Screen / UAC / CredentialUI password & PIN injection so background thread
+        // keyboard layouts, Chinese IMEs, or an active CapsLock LED can never corrupt credentials.
+        static bool MapAsciiToUsKeystroke(wchar_t ch, bool capsLockOn, AsciiUsKeystroke& out);
+
     private:
         bool IsTargetDisplayPrimary() const;
         bool WillUseVirtualMouse(const uint8_t* data, size_t len) const;

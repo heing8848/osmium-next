@@ -164,6 +164,38 @@ Console.WriteLine("Fullscreen top-edge reveal policy and 2D/3D mouse sensitivity
 }
 Console.WriteLine("next-2.30 desktop click/drag/capture-loss state machine policy passed.");
 
+// next-2.31: RemoteSessionInputPolicy PIN/Password selection across Lock Screen / Boot / CredUI / UAC
+{
+    var rLockPin = RemoteSessionInputPolicy.ResolveWindowsCredentialForPrompt(
+        "MyComplexPassword!", "123456", "lock_screen", screenLocked: true, lockScreenPrefersPin: true);
+    Check(rLockPin.Secret == "123456" && rLockPin.UsedPin);
+
+    var rLockPwd = RemoteSessionInputPolicy.ResolveWindowsCredentialForPrompt(
+        "MyComplexPassword!", "123456", "lock_screen", screenLocked: true, lockScreenPrefersPin: false);
+    Check(rLockPwd.Secret == "MyComplexPassword!" && !rLockPwd.UsedPin);
+
+    var rCredUi = RemoteSessionInputPolicy.ResolveWindowsCredentialForPrompt(
+        "MyComplexPassword!", "123456", "credential_ui", screenLocked: false, lockScreenPrefersPin: false);
+    Check(rCredUi.Secret == "123456" && rCredUi.UsedPin);
+
+    var rUacPin = RemoteSessionInputPolicy.ResolveWindowsCredentialForPrompt(
+        "MyComplexPassword!", "123456", "uac", screenLocked: false, lockScreenPrefersPin: true);
+    Check(rUacPin.Secret == "123456" && rUacPin.UsedPin);
+
+    var rUacPwd = RemoteSessionInputPolicy.ResolveWindowsCredentialForPrompt(
+        "MyComplexPassword!", "123456", "uac", screenLocked: false, lockScreenPrefersPin: false);
+    Check(rUacPwd.Secret == "MyComplexPassword!" && !rUacPwd.UsedPin);
+
+    var rFallbackPwd = RemoteSessionInputPolicy.ResolveWindowsCredentialForPrompt(
+        "OnlyPassword", null, "lock_screen", screenLocked: true, lockScreenPrefersPin: true);
+    Check(rFallbackPwd.Secret == "OnlyPassword" && !rFallbackPwd.UsedPin);
+
+    var rFallbackPin = RemoteSessionInputPolicy.ResolveWindowsCredentialForPrompt(
+        null, "998877", "lock_screen", screenLocked: true, lockScreenPrefersPin: false);
+    Check(rFallbackPin.Secret == "998877" && rFallbackPin.UsedPin);
+}
+Console.WriteLine("next-2.31 Hello Face/PIN credential selection policy tests passed.");
+
 static void Check(bool condition)
 {
     if (!condition) throw new InvalidOperationException("Network self-test failed.");

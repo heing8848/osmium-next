@@ -3,6 +3,7 @@
 #include "../include/OsmiumKcp.h"
 #include "../src/DriverSetupHelper.h"
 #include "../src/GpuAdapterHelper.h"
+#include "../src/HostInputInjector.h"
 #include "../src/HostPrivacyScreen.h"
 #include "../src/HostSystemAgent.h"
 #include "../src/HostVideoEncoder.h"
@@ -2160,6 +2161,216 @@ namespace
         std::cout << "[PASS] next-2.30 ActionSeq Wrap Safety & Long-Press Drag KCP Integrity" << std::endl;
         return 0;
     }
+
+    int TestNext231HelloFaceSwitchAndBootAutoUnlock()
+    {
+        // 1) Pre-login boot vs Lock Screen vs UAC classifier (WTSINFOEX_LEVEL1_W)
+        using osmium::AuthPromptKind;
+        using osmium::HostSystemAgent;
+        constexpr uint32_t kFlagLock = 0U;
+        constexpr uint32_t kFlagUnlock = 1U;
+        constexpr uint32_t kFlagUnknown = 0xFFFFFFFFU;
+        constexpr int32_t kStateActive = 0;
+        constexpr int32_t kStateConnected = 1;
+
+        // Fresh boot BEFORE anyone logs in: WTSConnected, empty UserName, SessionFlags=UNKNOWN, Winlogon desktop -> LockScreen (NOT Uac!)
+        if (HostSystemAgent::ClassifyWtsAuthPrompt(true, kFlagUnknown, kStateConnected, true, true, false) != AuthPromptKind::LockScreen)
+            return Fail("Next231.BootPreLogin", "Fresh boot pre-login screen must classify as LockScreen, not Uac");
+        // Normal Win+L lock screen -> LockScreen
+        if (HostSystemAgent::ClassifyWtsAuthPrompt(true, kFlagLock, kStateActive, false, true, false) != AuthPromptKind::LockScreen)
+            return Fail("Next231.LockedScreen", "WTS_SESSIONSTATE_LOCK must classify as LockScreen");
+        // Logged-in unlocked session on Winlogon desktop -> UAC
+        if (HostSystemAgent::ClassifyWtsAuthPrompt(true, kFlagUnlock, kStateActive, false, true, false) != AuthPromptKind::Uac)
+            return Fail("Next231.SecureDesktopUac", "Unlocked active user on Winlogon desktop must classify as Uac");
+        // Logged-in session with UNKNOWN flags on Winlogon desktop: consent.exe distinguishes UAC vs LockScreen
+        if (HostSystemAgent::ClassifyWtsAuthPrompt(true, kFlagUnknown, kStateActive, false, true, true) != AuthPromptKind::Uac)
+            return Fail("Next231.UnknownFlagsConsent", "consent.exe on Winlogon desktop must classify as Uac");
+        if (HostSystemAgent::ClassifyWtsAuthPrompt(true, kFlagUnknown, kStateActive, false, true, false) != AuthPromptKind::LockScreen)
+            return Fail("Next231.UnknownFlagsNoConsent", "Winlogon desktop without consent.exe must classify as LockScreen");
+        // Normal unlocked Default desktop -> None
+        if (HostSystemAgent::ClassifyWtsAuthPrompt(true, kFlagUnlock, kStateActive, false, false, false) != AuthPromptKind::None)
+            return Fail("Next231.UnlockedDefault", "Unlocked Default desktop must classify as None");
+
+        // 2) Lock Screen PIN vs Password provider classifier
+        if (!HostSystemAgent::ClassifyLockScreenPrefersPin("{D6886603-9D2F-4EB2-B667-1971041FA96B}", true, false))
+            return Fail("Next231.PrefersPinNgc", "NGC PIN provider must prefer PIN");
+        if (!HostSystemAgent::ClassifyLockScreenPrefersPin("{8AF662BF-65A0-4D0A-A540-A338A999D36F}", true, true))
+            return Fail("Next231.PrefersPinFace", "FaceCredentialProvider must prefer PIN fallback");
+        if (!HostSystemAgent::ClassifyLockScreenPrefersPin("{BEC09223-B018-416D-A0AC-523971B639F5}", true, true))
+            return Fail("Next231.PrefersPinBio", "WinBio provider must prefer PIN fallback");
+        if (HostSystemAgent::ClassifyLockScreenPrefersPin("{60b78e88-ead8-445c-9cfd-0b87f74ea6cd}", true, true))
+            return Fail("Next231.PrefersPassword", "PasswordProvider must NOT prefer PIN");
+        if (HostSystemAgent::ClassifyLockScreenPrefersPin("{D6886603-9D2F-4EB2-B667-1971041FA96B}", false, true))
+            return Fail("Next231.DisabledNgc", "Disabled NGC provider must NOT prefer PIN");
+        if (!HostSystemAgent::ClassifyLockScreenPrefersPin("", true, true))
+            return Fail("Next231.EmptyWithBio", "Enrolled biometrics with enabled NGC should prefer PIN");
+        if (HostSystemAgent::ClassifyLockScreenPrefersPin("", true, false))
+            return Fail("Next231.EmptyNoBio", "Unknown provider without bio must default to Password");
+
+        // 3) Exhaustive US-ASCII keystroke mapper + CapsLock compensation (all 95 printable ASCII chars)
+        for (wchar_t ch = 0x20; ch <= 0x7E; ++ch)
+        {
+            osmium::HostInputInjector::AsciiUsKeystroke kOff{}, kOn{};
+            if (!osmium::HostInputInjector::MapAsciiToUsKeystroke(ch, false, kOff) ||
+                !osmium::HostInputInjector::MapAsciiToUsKeystroke(ch, true, kOn))
+            {
+                return Fail("Next231.AsciiMapMissing", "Failed to map printable ASCII char " + std::to_string(static_cast<int>(ch)));
+            }
+            if (kOff.vk == 0 || kOff.scan == 0 || kOn.vk != kOff.vk || kOn.scan != kOff.scan)
+            {
+                return Fail("Next231.AsciiVkScan", "Invalid VK/ScanCode for ASCII char " + std::to_string(static_cast<int>(ch)));
+            }
+            if ((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z'))
+            {
+                const bool expectedOff = (ch >= L'A' && ch <= L'Z');
+                if (kOff.needShift != expectedOff || kOn.needShift != !expectedOff)
+                {
+                    return Fail("Next231.CapsLockInvert", "CapsLock inversion failed for letter");
+                }
+            }
+            else if (kOff.needShift != kOn.needShift)
+            {
+                return Fail("Next231.NonLetterCaps", "CapsLock must not alter Shift state for digits/symbols");
+            }
+        }
+        osmium::HostInputInjector::AsciiUsKeystroke bad{};
+        if (osmium::HostInputInjector::MapAsciiToUsKeystroke(L'\r', false, bad) ||
+            osmium::HostInputInjector::MapAsciiToUsKeystroke(L'中', false, bad))
+        {
+            return Fail("Next231.AsciiRejectNonPrintable", "Non-printable/non-ASCII must be rejected by MapAsciiToUsKeystroke");
+        }
+
+        // 4) Isolated HKCU temp-tree test for Hello Face <-> PIN override journal & crash-safe restore
+        //    (NEVER touches live HKLM FaceCredentialProvider!).
+        const std::wstring base = L"Software\\OsmiumNext231UnitTest_" + std::to_wstring(GetCurrentProcessId());
+        const std::wstring faceSub = base + L"\\CredProvs\\{8AF662BF-65A0-4D0A-A540-A338A999D36F}";
+        const std::wstring bioSub = base + L"\\CredProvs\\{BEC09223-B018-416D-A0AC-523971B639F5}";
+        const std::wstring ngcSub = base + L"\\CredProvs\\{D6886603-9D2F-4EB2-B667-1971041FA96B}";
+        const std::wstring logonSub = base + L"\\LogonUI";
+        const std::wstring journalSub = base + L"\\Journal";
+
+        auto cleanupTempReg = [&]()
+        {
+            RegDeleteTreeW(HKEY_CURRENT_USER, base.c_str());
+        };
+        cleanupTempReg();
+
+        auto createKey = [](const std::wstring& sub) -> HKEY
+        {
+            HKEY h = nullptr;
+            RegCreateKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &h, nullptr);
+            return h;
+        };
+        auto readDw = [](const std::wstring& sub, const wchar_t* name, DWORD& out) -> bool
+        {
+            HKEY h = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0, KEY_QUERY_VALUE, &h) != ERROR_SUCCESS) return false;
+            DWORD type = 0, cb = sizeof(out);
+            LONG rc = RegQueryValueExW(h, name, nullptr, &type, reinterpret_cast<BYTE*>(&out), &cb);
+            RegCloseKey(h);
+            return rc == ERROR_SUCCESS && type == REG_DWORD;
+        };
+        auto readStr = [](const std::wstring& sub, const wchar_t* name, std::wstring& out) -> bool
+        {
+            HKEY h = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, sub.c_str(), 0, KEY_QUERY_VALUE, &h) != ERROR_SUCCESS) return false;
+            wchar_t buf[128]{};
+            DWORD type = 0, cb = sizeof(buf);
+            LONG rc = RegQueryValueExW(h, name, nullptr, &type, reinterpret_cast<BYTE*>(buf), &cb);
+            RegCloseKey(h);
+            if (rc == ERROR_SUCCESS && type == REG_SZ) { out = buf; return true; }
+            return false;
+        };
+
+        HKEY hFace = createKey(faceSub);
+        HKEY hBio = createKey(bioSub);
+        HKEY hNgc = createKey(ngcSub);
+        HKEY hLogon = createKey(logonSub);
+        if (!hFace || !hBio || !hNgc || !hLogon)
+        {
+            if (hFace) RegCloseKey(hFace);
+            if (hBio) RegCloseKey(hBio);
+            if (hNgc) RegCloseKey(hNgc);
+            if (hLogon) RegCloseKey(hLogon);
+            cleanupTempReg();
+            return Fail("Next231.TempRegCreate", "Failed to create isolated HKCU test keys");
+        }
+        const wchar_t kOrigFaceGuid[] = L"{8AF662BF-65A0-4D0A-A540-A338A999D36F}";
+        RegSetValueExW(hLogon, L"LastLoggedOnProvider", 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(kOrigFaceGuid), sizeof(kOrigFaceGuid));
+        RegCloseKey(hFace);
+        RegCloseKey(hBio);
+        RegCloseKey(hNgc);
+        RegCloseKey(hLogon);
+
+        HostSystemAgent::HelloFaceRegistryPaths paths{};
+        paths.faceProviderSubkey = faceSub.c_str();
+        paths.bioProviderSubkey = bioSub.c_str();
+        paths.ngcPinProviderSubkey = ngcSub.c_str();
+        paths.logonUiSubkey = logonSub.c_str();
+        paths.journalSubkey = journalSub.c_str();
+
+        // Apply #1 + Idempotent Apply #2 (must preserve original absence of Disabled value!)
+        if (!HostSystemAgent::ApplyHelloFaceOverrideToRoot(HKEY_CURRENT_USER, paths) ||
+            !HostSystemAgent::ApplyHelloFaceOverrideToRoot(HKEY_CURRENT_USER, paths))
+        {
+            cleanupTempReg();
+            return Fail("Next231.HelloApply", "ApplyHelloFaceOverrideToRoot failed");
+        }
+        DWORD dFace = 0, dBio = 0;
+        std::wstring curProv;
+        if (!HostSystemAgent::IsHelloFaceOverrideActiveInRoot(HKEY_CURRENT_USER, paths) ||
+            !readDw(faceSub, L"Disabled", dFace) || dFace != 1U ||
+            !readDw(bioSub, L"Disabled", dBio) || dBio != 1U ||
+            !readStr(logonSub, L"LastLoggedOnProvider", curProv) ||
+            _wcsicmp(curProv.c_str(), L"{D6886603-9D2F-4EB2-B667-1971041FA96B}") != 0)
+        {
+            cleanupTempReg();
+            return Fail("Next231.HelloAppliedState", "Expected Face+Bio Disabled=1 and LastLoggedOnProvider switched to NGC PIN");
+        }
+
+        // Restore must delete Disabled from both providers and restore Face LastLoggedOnProvider
+        if (!HostSystemAgent::RestoreHelloFaceOverrideFromRoot(HKEY_CURRENT_USER, paths))
+        {
+            cleanupTempReg();
+            return Fail("Next231.HelloRestore", "RestoreHelloFaceOverrideFromRoot failed");
+        }
+        if (HostSystemAgent::IsHelloFaceOverrideActiveInRoot(HKEY_CURRENT_USER, paths) ||
+            readDw(faceSub, L"Disabled", dFace) ||
+            readDw(bioSub, L"Disabled", dBio) ||
+            !readStr(logonSub, L"LastLoggedOnProvider", curProv) ||
+            _wcsicmp(curProv.c_str(), kOrigFaceGuid) != 0)
+        {
+            cleanupTempReg();
+            return Fail("Next231.HelloRestoredState", "Restore did not return Face+Bio+LastLoggedOnProvider to exact original state");
+        }
+
+        // Case B: pre-existing Disabled=0 on Face and Disabled=1 on Bio must be preserved byte-for-byte
+        hFace = createKey(faceSub);
+        hBio = createKey(bioSub);
+        DWORD zero = 0, one = 1;
+        RegSetValueExW(hFace, L"Disabled", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&zero), sizeof(zero));
+        RegSetValueExW(hBio, L"Disabled", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), sizeof(one));
+        RegCloseKey(hFace);
+        RegCloseKey(hBio);
+
+        if (!HostSystemAgent::ApplyHelloFaceOverrideToRoot(HKEY_CURRENT_USER, paths) ||
+            !HostSystemAgent::RestoreHelloFaceOverrideFromRoot(HKEY_CURRENT_USER, paths))
+        {
+            cleanupTempReg();
+            return Fail("Next231.HelloPreserveApplyRestore", "Second round Apply/Restore failed");
+        }
+        if (!readDw(faceSub, L"Disabled", dFace) || dFace != 0U ||
+            !readDw(bioSub, L"Disabled", dBio) || dBio != 1U)
+        {
+            cleanupTempReg();
+            return Fail("Next231.HelloPreserveValues", "Pre-existing Disabled DWORD values were not restored byte-for-byte");
+        }
+
+        cleanupTempReg();
+        std::cout << "[PASS] next-2.31 Hello Face->PIN Journal Override, Pre-Login Classifier & CapsLock-Safe ASCII Keystroke Map" << std::endl;
+        return 0;
+    }
 }
 
 int main(int argc, char** argv)
@@ -2183,6 +2394,7 @@ int main(int argc, char** argv)
         rc |= TestNext228LiveHostAutoGpuProbeAndEncode();
         rc |= TestNext229MouseClickNoDragAndKcpRto();
         rc |= TestNext230ActionSeqWrapAndLongDragSafety();
+        rc |= TestNext231HelloFaceSwitchAndBootAutoUnlock();
     }
     if (mode == "all" || mode == "transport" || mode == "tailscale")
     {
