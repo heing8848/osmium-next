@@ -281,6 +281,9 @@ class AppController extends ChangeNotifier {
 
   bool _refreshingDevices;
   bool get refreshingDevices => _refreshingDevices;
+  bool _initialPresenceSynced = false;
+  bool get isPresenceSyncing => isLoggedIn && !_initialPresenceSynced;
+  Timer? _presenceSyncGuardTimer;
   bool _devicesFetchInFlight = false;
   bool _pendingDevicesRefresh = false;
   bool _appInForeground = true;
@@ -494,6 +497,7 @@ class AppController extends ChangeNotifier {
       }
       if (session != null) {
         if (prevUserId != session.userId) {
+          _initialPresenceSynced = false;
           refreshAccountDevices();
           unawaited(refreshQuickLaunchApps());
           unawaited(refreshOAuthBindings());
@@ -501,6 +505,9 @@ class AppController extends ChangeNotifier {
           unawaited(refreshOAuthBindings());
         }
       } else {
+        _initialPresenceSynced = false;
+        _presenceSyncGuardTimer?.cancel();
+        _presenceSyncGuardTimer = null;
         _accountDevices = const [];
         _directOnlineSeenMs.clear();
         unawaited(_clearCachedAccountDevices());
@@ -562,11 +569,35 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     if (accountService.isLoggedIn) {
+      _armPresenceSyncGuard();
+      // Start live cloud fetch & LAN/Tailscale probe IMMEDIATELY in parallel with
+      // token rotation so stationary PCs flip to online in <1s instead of flashing
+      // stale "离线" for 4-6 seconds after reopen.
+      unawaited(refreshAccountDevices(silent: true));
       unawaited(discoverDirectSameAccountPeers());
       unawaited(_restoreAccount());
     } else if (_refreshingDevices) {
       _refreshingDevices = false;
       notifyListeners();
+    }
+  }
+
+  void _armPresenceSyncGuard() {
+    _presenceSyncGuardTimer?.cancel();
+    if (_initialPresenceSynced) return;
+    _presenceSyncGuardTimer = Timer(const Duration(seconds: 6), () {
+      if (!_initialPresenceSynced) {
+        _initialPresenceSynced = true;
+        notifyListeners();
+      }
+    });
+  }
+
+  void _markPresenceSynced() {
+    _presenceSyncGuardTimer?.cancel();
+    _presenceSyncGuardTimer = null;
+    if (!_initialPresenceSynced) {
+      _initialPresenceSynced = true;
     }
   }
 
@@ -648,6 +679,7 @@ class AppController extends ChangeNotifier {
     await signaling.startDirectPeerListener(forceRebind: true);
     signaling.ensureAlive(forceProbe: true);
     if (accountService.isLoggedIn) {
+      unawaited(refreshAccountDevices(silent: true));
       unawaited(discoverDirectSameAccountPeers());
     }
     unawaited(flushPendingNotificationRetries());
@@ -1041,6 +1073,7 @@ class AppController extends ChangeNotifier {
       return b.lastActiveAt.compareTo(a.lastActiveAt);
     });
     _accountDevices = mapped;
+    _markPresenceSynced();
     unawaited(_saveCachedAccountDevices());
     unawaited(_syncShareExtensionDevices());
     notifyListeners();
@@ -1146,6 +1179,9 @@ class AppController extends ChangeNotifier {
           signaling.state != SignalingConnectionState.connected ||
           !signaling.isAccountAuthenticated) {
         await discoverDirectSameAccountPeers();
+      }
+      if (res.ok) {
+        _markPresenceSynced();
       }
     } finally {
       _devicesFetchInFlight = false;
@@ -2705,6 +2741,7 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _ltokenRefreshTimer?.cancel();
     _foregroundPresenceTimer?.cancel();
+    _presenceSyncGuardTimer?.cancel();
     _sigStateSub?.cancel();
     _sigAccountAuthSub?.cancel();
     _sigDevicesSub?.cancel();

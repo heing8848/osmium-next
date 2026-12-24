@@ -539,7 +539,7 @@ class PlatformBridge {
   }
 
   Stream<String> get networkEvents {
-    if (!Platform.isAndroid) {
+    if (!Platform.isAndroid && !Platform.isIOS) {
       return const Stream.empty();
     }
     _networkEvents ??= _networkEventsChannel

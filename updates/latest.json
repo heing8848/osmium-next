@@ -1,29 +1,29 @@
 {
-  "version": "next-2.32",
-  "buildNumber": 61,
-  "releasedAt": "2026-12-16",
-  "notes": "Osmium Next next-2.32 融合 FastP2P 核心 NAT4 穿透与文件传输 Direct Bulk TCP 满速引擎更新：\n1. 引入 FastP2P 级多 STUN NAT 分类、步长预测与持久化微突发打洞池（全 6 平台同步升级）：Windows (`OsmiumTransport`) 与 Android / iOS-iPhone&iPad / macOS / 鸿蒙共享内核 (`MobileTransport`) 升级为多 STUN 服务器并发探测（支持 RFC 5389 OTHER-ADDRESS / CHANGED-ADDRESS），精准识别 Cone / 递增对称（带精确端口步长 Δport）/ 随机对称 / 多出口 CGNAT（保留最多 4 个公网出口叶片）并向下兼容广播至对端；生日打洞池扩容至 Windows 192 端口 / 移动端 128 端口（Cone ↔ 随机对称穿透率从 ~7.6% 跃升至 87%~98%），且跨 Attempt 1→2 持久化保活所有 NAT 洞口，采用步长引导 + 1:1 交错 CSPRNG 随机端口 + 24 包微突发限速避免光猫流控丢包，双方皆为随机对称且无 LAN/IPv6/Tailscale 通道时 900ms 快速切入中继；\n2. 新增零依赖 PCP (RFC 6887) + NAT-PMP (RFC 6886) 路由器自动端口映射（同时映射 UDP + TCP），并在移动端/Apple/鸿蒙补齐 Fake-IP 直连 DNS A 绕过、Tailscale IPv6 (`ts6`) 识别与 RTT 感知最优路径择优，修复 Windows WebRTC 误过滤 WireGuard/ZeroTier；\n3. 面向文件传输深度善用 FastP2P 直连大块流模式（FastP2P Direct Bulk TCP 加速引擎）：Windows C# 与移动端/Apple/鸿蒙 Dart 双端实现位级互通的 E2EE Direct Bulk TCP 文件传输管道（RFC 8439 ChaCha20 + HMAC-SHA256 端到端加密、64KB 大帧、4MB 缓冲区、独立多通道并行、完全绕开视频 UDP 通道与运营商 UDP QoS 限速），支持局域网/Tailscale/IPv6/UPnP·PCP 映射端口直连与 TCP Simultaneous Open 同时打开，独立文件传输跑满内核 BBR/CUBIC 与网卡 TSO/LRO 硬件卸载，远控中传大文件对 4K 视频零卡顿；遇到老版本或严格 NAT4 时 0 报错无缝自动回退至升级后的 NAT4 KCP `conv=2` 通道。",
+  "version": "next-2.33",
+  "buildNumber": 62,
+  "releasedAt": "2026-12-24",
+  "notes": "Osmium Next next-2.33 移动网络切换/弱网零卡死防闪退与防误删设备二次确认专项更新：\n1. 根治手机/平板行走中网络波动与 Wi-Fi ↔ 5G 切换时点击卡死闪退（Android ANR / iOS 0x8badf00d 看门狗杀进程 / 并发释放崩溃）：\n   • 移动端 C++ 引擎（Android / iOS-iPhone&iPad / macOS / 鸿蒙共享）将所有输入 FFI 改造成纯无锁阻塞式异步发送线程（UI 线程耗时 <10µs，彻底消除弱网下点触与 KCP 重传队列争锁）；\n   • 断线销毁（StopSession / DestroyTransport）与 Surface 更新 / IDR 请求全部异步化与无阻塞自管道唤醒（<0.1ms 返回 UI 线程），彻底根治 Android MediaCodec/AAudio Binder 死锁与 iOS VideoToolbox 主线程看门狗超时强杀；\n   • 新增原生线程安全句柄表（防竞态野指针段错误）、修复 Android 麦克风异常重建分离线程 UAF 与 Apple VideoToolbox 回调释放竞态；\n   • Android（常驻 ConnectivityManager 回调）与 iOS（NWPathMonitor）全面接入系统网络切换实时感知，路径失效 ~4 秒自动触发无缝重连（替代 15 秒黑屏僵死），并拦截瞬态 Socket/WebSocket 异常防止 Flutter 进程退出；\n2. 修复重启 App 瞬间固定 PC 短暂误显「离线」：应用启动时立即并发拉取账号在线态与局域网/Tailscale 发现（不再串行等待 token 轮转），检测完成前缓存设备显示「正在检测在线状态…」且仍可直接点击连接；\n3. 设备防误删保护（移动端 + Windows）：设备卡片三点菜单（⋮）将「移除设备」置于底部独立分隔区，点击后强制弹出二次确认弹窗（显示设备名与 9 位设备码，突出取消按钮，且「确认移除」带有 800ms 防卡顿误触保护倒计时），Windows 端同步加入移除二次确认对话框。",
   "windows": {
-    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-Windows-Setup.exe"
+    "installer": "https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-Windows-Setup.exe",
+    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-Windows-Setup.exe"
   },
   "android": {
-    "versionCode": 61,
-    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-Android.apk"
+    "versionCode": 62,
+    "apk": "https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-Android.apk",
+    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-Android.apk"
   },
   "macos": {
-    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-macOS-arm64.dmg",
-    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-macOS-arm64.dmg",
-    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-macOS-x86_64.dmg",
-    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-macOS-x86_64.dmg"
+    "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-macOS-arm64.dmg",
+    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-macOS-arm64.dmg",
+    "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-macOS-x86_64.dmg",
+    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-macOS-x86_64.dmg"
   },
   "ios": {
-    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-iOS-iPhone-iPad.ipa",
-    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-iOS-iPhone-iPad.ipa"
+    "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-iOS-iPhone-iPad.ipa",
+    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-iOS-iPhone-iPad.ipa"
   },
   "harmonyos": {
-    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-HarmonyOS-NEXT-unsigned.hap",
-    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.32/Osmium-next-2.32-HarmonyOS-NEXT-unsigned.hap"
+    "hap": "https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-HarmonyOS-NEXT-unsigned.hap",
+    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-2.33/Osmium-next-2.33-HarmonyOS-NEXT-unsigned.hap"
   }
 }

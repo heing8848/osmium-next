@@ -336,6 +336,16 @@ class NativeBindings {
     }
 
     try {
+      notifyNetworkChanged = _lib
+          .lookupFunction<
+            Void Function(Pointer<Void>),
+            void Function(Pointer<Void>)
+          >('OsmiumMobile_NotifyNetworkChanged');
+    } catch (_) {
+      notifyNetworkChanged = null;
+    }
+
+    try {
       emergencyDisconnectAll = _lib
           .lookupFunction<Void Function(), void Function()>(
             'OsmiumMobile_EmergencyDisconnectAll',
@@ -727,6 +737,7 @@ class NativeBindings {
   startSession;
   late final void Function(Pointer<Void>) stopSession;
   late final void Function(Pointer<Void>, int)? setBackgroundPaused;
+  late final void Function(Pointer<Void>)? notifyNetworkChanged;
   late final void Function()? emergencyDisconnectAll;
   late final int Function(Pointer<Void>, Pointer<Void>) attachAudioTransport;
   late final void Function(Pointer<Void>, int) updateSurface;

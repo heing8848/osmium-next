@@ -460,6 +460,11 @@ class OsmiumEngine {
     _bindings?.setBackgroundPaused?.call(session, paused ? 1 : 0);
   }
 
+  void notifyNetworkChanged(Pointer<Void>? session) {
+    if (session == null || session == nullptr) return;
+    _bindings?.notifyNetworkChanged?.call(session);
+  }
+
   void releaseHeldInput(Pointer<Void>? session, {bool includeKeys = true}) {
     if (session == null || session == nullptr) return;
     _bindings?.releaseHeldInput?.call(session, includeKeys ? 1 : 0);

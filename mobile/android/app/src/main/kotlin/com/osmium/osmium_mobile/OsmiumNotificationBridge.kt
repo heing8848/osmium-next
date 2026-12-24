@@ -9,6 +9,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -51,6 +55,44 @@ object OsmiumNotificationBridge {
     @Volatile
     private var lifecycleSink: EventChannel.EventSink? = null
 
+    private var appConnectivityManager: ConnectivityManager? = null
+    @Volatile
+    private var appNetworkCallbackRegistered = false
+    private var initialNetworkEventSkipped = false
+    private val pendingAppNetworkEmit = Runnable {
+        emitNetworkChanged("network_changed")
+    }
+    private val appNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = scheduleAppNetworkChanged()
+        override fun onLost(network: Network) = scheduleAppNetworkChanged()
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+            scheduleAppNetworkChanged()
+    }
+
+    private fun scheduleAppNetworkChanged() {
+        if (!initialNetworkEventSkipped) {
+            initialNetworkEventSkipped = true
+            return
+        }
+        mainHandler.removeCallbacks(pendingAppNetworkEmit)
+        mainHandler.postDelayed(pendingAppNetworkEmit, 500L)
+    }
+
+    private fun ensureAppNetworkCallback(ctx: Context) {
+        if (appNetworkCallbackRegistered) return
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            appConnectivityManager = cm
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(appNetworkCallback)
+            } else {
+                cm.registerNetworkCallback(NetworkRequest.Builder().build(), appNetworkCallback)
+            }
+            appNetworkCallbackRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
     fun ensureMirroredChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         try {
@@ -74,6 +116,7 @@ object OsmiumNotificationBridge {
         attachedEngine = engine
         val ctx = appContext.applicationContext
         ensureMirroredChannel(ctx)
+        ensureAppNetworkCallback(ctx)
 
         EventChannel(
             engine.dartExecutor.binaryMessenger,

@@ -33,6 +33,14 @@ enum _DeviceSortMode {
 }
 
 class DevicesTab extends ConsumerStatefulWidget {
+  static const Key removeDeviceMenuKey = ValueKey('device-sheet-remove-device');
+  static const Key removeConfirmCancelKey = ValueKey(
+    'device-remove-confirm-cancel',
+  );
+  static const Key removeConfirmSubmitKey = ValueKey(
+    'device-remove-confirm-submit',
+  );
+
   const DevicesTab({
     super.key,
     required this.onConnect,
@@ -86,6 +94,11 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
   String? _powerConfirmAction;
   bool _powerConfirmVisible = false;
 
+  AccountDeviceDto? _removeConfirmDevice;
+  bool _removeConfirmVisible = false;
+  bool _removeConfirmArmed = false;
+  Timer? _removeConfirmArmTimer;
+
   String _powerResultTitle = '';
   String _powerResultMessage = '';
   bool _powerResultVisible = false;
@@ -126,6 +139,8 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
     WidgetsBinding.instance.removeObserver(this);
     _livePreviewTimer?.cancel();
     _livePreviewTimer = null;
+    _removeConfirmArmTimer?.cancel();
+    _removeConfirmArmTimer = null;
     _dockHidden?.value = false;
     _searchCtrl.dispose();
     _searchFocus.dispose();
@@ -189,6 +204,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
         _sheetVisible ||
         _renameVisible ||
         _powerConfirmVisible ||
+        _removeConfirmVisible ||
         _powerResultVisible;
   }
 
@@ -329,8 +345,37 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
     }
   }
 
-  Future<void> _removeDevice(AccountDeviceDto device) async {
+  void _openRemoveConfirm(AccountDeviceDto device) {
     _dismissSheet();
+    OsmiumHaptics.selection();
+    _removeConfirmArmTimer?.cancel();
+    setState(() {
+      _removeConfirmDevice = device;
+      _removeConfirmVisible = true;
+      _removeConfirmArmed = false;
+    });
+    _syncDock();
+    // Brief arming cooldown prevents buffered taps after UI stutter/lag from
+    // accidentally confirming device removal on the very same burst.
+    _removeConfirmArmTimer = Timer(const Duration(milliseconds: 800), () {
+      if (!mounted || !_removeConfirmVisible) return;
+      setState(() => _removeConfirmArmed = true);
+    });
+  }
+
+  void _dismissRemoveConfirm() {
+    _removeConfirmArmTimer?.cancel();
+    _removeConfirmArmTimer = null;
+    if (!_removeConfirmVisible) return;
+    setState(() {
+      _removeConfirmVisible = false;
+      _removeConfirmArmed = false;
+    });
+    _syncDock();
+  }
+
+  Future<void> _executeRemoveDevice(AccountDeviceDto device) async {
+    _dismissRemoveConfirm();
     OsmiumHaptics.confirm();
     setState(() => _removingDeviceId = device.deviceId);
     await Future<void>.delayed(const Duration(milliseconds: 240));
@@ -823,6 +868,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
             _buildDeviceSheet(context, app, colors, isDark),
             _buildRenameDialog(context),
             _buildPowerConfirmDialog(context, colors, isDark),
+            _buildRemoveConfirmDialog(context, colors, isDark),
             _buildPowerResultDialog(context),
           ],
         );
@@ -859,10 +905,12 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
     final wallpaper = app.wallpaperPathFor(device.deviceId);
     final route = app.routeBadgeFor(device.deviceId);
     final online = device.isOnline;
+    final presenceSyncing = !online && app.isPresenceSyncing;
     final selfControlling = _isSelfControlling(app, device);
     final allowDirect =
         app.signalingState != SignalingConnectionState.connected;
-    final canConnect = online || (allowDirect && device.allowRemote);
+    final canConnect =
+        online || presenceSyncing || (allowDirect && device.allowRemote);
     final showWake =
         device.isComputerDevice &&
         device.allowRemotePower &&
@@ -909,7 +957,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                       borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
-                      online ? '在线' : '离线',
+                      online ? '在线' : (presenceSyncing ? '检测中…' : '离线'),
                       style: TextStyle(
                         fontFamily: OsmiumTheme.fontFamily,
                         fontSize: 12,
@@ -1212,6 +1260,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                 previewLiveMode: liveMode,
                 routeBadge: app.routeBadgeFor(device.deviceId),
                 selfAccountControlling: _isSelfControlling(app, device),
+                presenceSyncing: app.isPresenceSyncing,
                 allowDirectWhenOffline:
                     app.signalingState != SignalingConnectionState.connected,
                 compact: false,
@@ -1281,6 +1330,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                 previewLiveMode: liveMode,
                 routeBadge: app.routeBadgeFor(dev.deviceId),
                 selfAccountControlling: _isSelfControlling(app, dev),
+                presenceSyncing: app.isPresenceSyncing,
                 allowDirectWhenOffline:
                     app.signalingState != SignalingConnectionState.connected,
                 compact: useCompactCard,
@@ -1495,14 +1545,24 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                   _dismissSheet();
                 },
               ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+              child: Divider(
+                height: 1,
+                thickness: 0.7,
+                color: colors.outline.withValues(alpha: 0.25),
+              ),
+            ),
             MiuixArrowPreference(
+              key: DevicesTab.removeDeviceMenuKey,
               title: '移除设备',
+              summary: '从当前账号解绑此设备（需二次确认）',
               startAction: const OsmiumPrefIcon(Icons.delete_outline_rounded),
               titleColor: MiuixBasicComponentColors(
                 color: OsmiumColors.dangerFg(isDark),
                 disabledColor: colors.disabledOnSecondaryVariant,
               ),
-              onClick: () => _removeDevice(device),
+              onClick: () => _openRemoveConfirm(device),
             ),
           ],
         ),
@@ -1616,6 +1676,71 @@ class _DevicesTabState extends ConsumerState<DevicesTab>
                     _executePowerAction(target, act);
                   },
                   colors: MiuixButtonDefaults.buttonColorsPrimary(context),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRemoveConfirmDialog(
+    BuildContext context,
+    MiuixColors colors,
+    bool isDark,
+  ) {
+    final device = _removeConfirmDevice;
+    if (device == null) return const SizedBox.shrink();
+    final theme = MiuixTheme.of(context);
+    final formattedId = DeviceIdentity.formatDeviceId(device.deviceId);
+    final dangerFg = OsmiumColors.dangerFg(isDark);
+    final dangerBg = OsmiumColors.dangerBg(isDark);
+
+    return MiuixOverlayDialog(
+      show: _removeConfirmVisible,
+      title: '确认移除设备',
+      onDismissRequest: _dismissRemoveConfirm,
+      onDismissFinished: () {
+        if (mounted) {
+          setState(() => _removeConfirmDevice = null);
+        }
+        _syncDock();
+      },
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          MiuixText(
+            '确定要将「${device.displayName}」（$formattedId）从当前账号移除吗？\n'
+            '移除后该设备会从设备列表中解绑，需要重新登录或通过设备码重新连接。',
+            style: theme.textStyles.body2,
+            color: colors.onSurfaceVariantSummary,
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(
+                child: MiuixTextButton(
+                  '取消',
+                  key: DevicesTab.removeConfirmCancelKey,
+                  onPressed: _dismissRemoveConfirm,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: MiuixTextButton(
+                  _removeConfirmArmed ? '确认移除' : '请稍候…',
+                  key: DevicesTab.removeConfirmSubmitKey,
+                  onPressed: _removeConfirmArmed
+                      ? () => _executeRemoveDevice(device)
+                      : null,
+                  colors: MiuixButtonColors(
+                    color: dangerBg,
+                    disabledColor: colors.surfaceContainerHigh,
+                    contentColor: dangerFg,
+                    disabledContentColor: colors.disabledOnSecondaryVariant,
+                  ),
                 ),
               ),
             ],
@@ -2037,6 +2162,7 @@ class _DeviceWallpaperCard extends StatelessWidget {
     this.previewLiveMode = true,
     this.routeBadge,
     this.selfAccountControlling = false,
+    this.presenceSyncing = false,
     required this.compact,
     this.allowDirectWhenOffline = false,
     required this.powerBusy,
@@ -2057,6 +2183,7 @@ class _DeviceWallpaperCard extends StatelessWidget {
   final bool previewLiveMode;
   final PeerRouteBadge? routeBadge;
   final bool selfAccountControlling;
+  final bool presenceSyncing;
   final bool compact;
   final bool allowDirectWhenOffline;
   final bool powerBusy;
@@ -2091,12 +2218,15 @@ class _DeviceWallpaperCard extends StatelessWidget {
         online && (device.isComputerDevice || device.allowRemote);
 
     final String idFormatted = DeviceIdentity.formatDeviceId(device.deviceId);
+    final bool syncingOffline = !online && presenceSyncing;
     final bool canConnectCard =
-        online || (allowDirectWhenOffline && device.allowRemote);
+        online || syncingOffline || (allowDirectWhenOffline && device.allowRemote);
     final String subtitle = !online
-        ? (allowDirectWhenOffline
-              ? '$idFormatted · 可尝试直连'
-              : '$idFormatted · 离线')
+        ? (syncingOffline
+              ? '$idFormatted · 正在检测在线状态…'
+              : (allowDirectWhenOffline
+                    ? '$idFormatted · 可尝试直连'
+                    : '$idFormatted · 离线'))
         : (controlled
               ? (selfAccountControlling
                     ? '$idFormatted · 本账号受控中'

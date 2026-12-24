@@ -205,28 +205,115 @@ namespace osmium::mobile
             uint64_t t = NowMicros();
             std::memcpy(m_NoncePrefix, &t, sizeof(m_NoncePrefix));
         }
+        if (::pipe(m_WakePipe) == 0)
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                int fl = fcntl(m_WakePipe[i], F_GETFL, 0);
+                if (fl >= 0) fcntl(m_WakePipe[i], F_SETFL, fl | O_NONBLOCK);
+                int fdFl = fcntl(m_WakePipe[i], F_GETFD, 0);
+                if (fdFl >= 0) fcntl(m_WakePipe[i], F_SETFD, fdFl | FD_CLOEXEC);
+            }
+        }
+        else
+        {
+            m_WakePipe[0] = -1;
+            m_WakePipe[1] = -1;
+        }
     }
 
     MobileTransport::~MobileTransport()
     {
         Close();
+        if (m_WakePipe[0] >= 0) { ::close(m_WakePipe[0]); m_WakePipe[0] = -1; }
+        if (m_WakePipe[1] >= 0) { ::close(m_WakePipe[1]); m_WakePipe[1] = -1; }
+    }
+
+    void MobileTransport::WakeIo()
+    {
+        const int wfd = m_WakePipe[1];
+        if (wfd >= 0)
+        {
+            uint8_t b = 1;
+            ssize_t ignored = ::write(wfd, &b, 1);
+            (void)ignored;
+        }
+    }
+
+    void MobileTransport::DrainWakePipe()
+    {
+        const int rfd = m_WakePipe[0];
+        if (rfd < 0) return;
+        uint8_t buf[64];
+        while (::read(rfd, buf, sizeof(buf)) > 0)
+        {
+        }
+    }
+
+    void MobileTransport::CancelIo()
+    {
+        m_Closed.store(true, std::memory_order_release);
+        m_Connected.store(false, std::memory_order_release);
+        m_KcpActive.store(false, std::memory_order_release);
+        m_RelayRecvCv.notify_all();
+        m_KcpPumpCv.notify_all();
+        WakeIo();
+    }
+
+    void MobileTransport::NotifyNetworkChanged()
+    {
+        if (m_Closed.load(std::memory_order_acquire) || m_RelayMode.load(std::memory_order_acquire))
+        {
+            return;
+        }
+        m_NetworkChangedHint.store(true, std::memory_order_release);
+        m_NetworkChangedAtMs.store(NowMillis(), std::memory_order_release);
+        m_SocketNeedsRebind.store(true, std::memory_order_release);
+        WakeIo();
+    }
+
+    bool MobileTransport::ShouldAbortForNetworkSwitch(uint64_t nowMs, uint64_t effectiveRxMs) const
+    {
+        if (m_Closed.load(std::memory_order_acquire) || m_RelayMode.load(std::memory_order_acquire))
+        {
+            return false;
+        }
+        if (nowMs < effectiveRxMs) return false;
+        const uint64_t silentMs = nowMs - effectiveRxMs;
+        if (silentMs < 4000ULL) return false;
+
+        const uint64_t netChgMs = m_NetworkChangedAtMs.load(std::memory_order_acquire);
+        if (netChgMs > 0 && nowMs >= netChgMs && (nowMs - netChgMs) >= 3200ULL)
+        {
+            return true;
+        }
+        const uint32_t rebinds = m_RebindsWithoutRx.load(std::memory_order_acquire);
+        const uint32_t postErrs = m_PostRebindRouteErrors.load(std::memory_order_acquire);
+        if (rebinds >= 2U && postErrs >= 4U)
+        {
+            return true;
+        }
+        return false;
     }
 
     void MobileTransport::Close()
     {
-        m_Closed.store(true, std::memory_order_release);
-        m_Connected.store(false, std::memory_order_release);
+        CancelIo();
         StopKcp();
-        m_RelayRecvCv.notify_all();
 
-        int s4 = m_Sock4;
-        int s6 = m_Sock6;
-        m_Sock4 = -1;
-        m_Sock6 = -1;
-        m_ActiveSock.store(-1, std::memory_order_release);
-        m_UdpConnected.store(false, std::memory_order_release);
-        m_PunchAttemptCount = 0;
-        ReleaseBirthdayPool(-1);
+        int s4 = -1;
+        int s6 = -1;
+        {
+            std::lock_guard<std::mutex> sl(m_SendMutex);
+            s4 = m_Sock4;
+            s6 = m_Sock6;
+            m_Sock4 = -1;
+            m_Sock6 = -1;
+            m_ActiveSock.store(-1, std::memory_order_release);
+            m_UdpConnected.store(false, std::memory_order_release);
+            m_PunchAttemptCount = 0;
+            ReleaseBirthdayPool(-1);
+        }
         if (s4 >= 0) ::close(s4);
         if (s6 >= 0 && s6 != s4) ::close(s6);
     }
@@ -1690,14 +1777,19 @@ namespace osmium::mobile
         StopKcp();
         std::memcpy(m_SessionToken, sessionToken, 16);
 
-        int s4 = m_Sock4;
-        int s6 = m_Sock6;
-        m_Sock4 = -1;
-        m_Sock6 = -1;
-        m_ActiveSock.store(-1, std::memory_order_release);
-        m_UdpConnected.store(false, std::memory_order_release);
-        m_PunchAttemptCount = 0;
-        ReleaseBirthdayPool(-1);
+        int s4 = -1;
+        int s6 = -1;
+        {
+            std::lock_guard<std::mutex> sl(m_SendMutex);
+            s4 = m_Sock4;
+            s6 = m_Sock6;
+            m_Sock4 = -1;
+            m_Sock6 = -1;
+            m_ActiveSock.store(-1, std::memory_order_release);
+            m_UdpConnected.store(false, std::memory_order_release);
+            m_PunchAttemptCount = 0;
+            ReleaseBirthdayPool(-1);
+        }
         if (s4 >= 0) ::close(s4);
         if (s6 >= 0 && s6 != s4) ::close(s6);
 
@@ -2394,17 +2486,20 @@ namespace osmium::mobile
                         }
                         if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
                         {
-                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? EffectiveAuxFlushCap() : 0U);
+                            // Cap synchronous flush burst on caller threads (KcpPumpLoop handles
+                            // remaining queued retransmits) so network drops never stall callers.
+                            const uint32_t syncCap = (conv == proto::kKcpConvAux) ? EffectiveAuxFlushCap() : 8U;
+                            sess->Flush(nowMs, outSegs, syncCap);
                             sent = true;
                         }
                         else if (conv == proto::kKcpConvControl)
                         {
                             // Drain pending control segments and retry once so mouse/key releases
                             // stay strictly ordered inside KCP instead of falling back to raw UDP.
-                            sess->Flush(nowMs, outSegs, 0U);
+                            sess->Flush(nowMs, outSegs, 8U);
                             if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
                             {
-                                sess->Flush(nowMs, outSegs, 0U);
+                                sess->Flush(nowMs, outSegs, 8U);
                                 sent = true;
                             }
                         }
@@ -2419,7 +2514,9 @@ namespace osmium::mobile
                 }
                 if (!outSegs.empty())
                 {
-                    SendKcpSegments(outSegs, conv == proto::kKcpConvAux);
+                    // Never sleep_for() on SendEncrypted caller threads (Dart UI / SendThread);
+                    // WAN pacing sleeps run exclusively inside KcpPumpLoop.
+                    SendKcpSegments(outSegs, false);
                 }
                 if (sent)
                 {
@@ -2554,10 +2651,19 @@ namespace osmium::mobile
             if (err == ENETUNREACH || err == EHOSTUNREACH || err == ENETDOWN ||
                 err == EADDRNOTAVAIL || err == EPERM || err == EINVAL || err == ECONNREFUSED)
             {
-                m_SocketNeedsRebind.store(true, std::memory_order_release);
+                m_ConsecutiveRouteErrors.fetch_add(1, std::memory_order_relaxed);
+                if (m_RebindsWithoutRx.load(std::memory_order_relaxed) > 0)
+                {
+                    m_PostRebindRouteErrors.fetch_add(1, std::memory_order_relaxed);
+                }
+                if (!m_SocketNeedsRebind.exchange(true, std::memory_order_acq_rel))
+                {
+                    WakeIo();
+                }
             }
             return false;
         }
+        m_ConsecutiveRouteErrors.store(0, std::memory_order_relaxed);
         return sent == static_cast<ssize_t>(wireLen);
     }
 
@@ -2567,9 +2673,16 @@ namespace osmium::mobile
         {
             return false;
         }
+        const bool forcedByOsHint = m_NetworkChangedHint.exchange(false, std::memory_order_acq_rel);
+        const bool isRouteError = (reason && std::strcmp(reason, "send-route-error") == 0);
+        const uint64_t minCooldownMs = forcedByOsHint ? 350ULL : (isRouteError ? 1500ULL : 4000ULL);
         const uint64_t lastRebind = m_LastSocketRebindMs.load(std::memory_order_relaxed);
-        if (lastRebind > 0 && nowMs >= lastRebind && (nowMs - lastRebind) < 4000ULL)
+        if (lastRebind > 0 && nowMs >= lastRebind && (nowMs - lastRebind) < minCooldownMs)
         {
+            if (forcedByOsHint)
+            {
+                m_NetworkChangedHint.store(true, std::memory_order_release);
+            }
             return false;
         }
 
@@ -2641,13 +2754,15 @@ namespace osmium::mobile
             m_UdpConnected.store(false, std::memory_order_release);
             m_SocketNeedsRebind.store(false, std::memory_order_release);
             m_LastSocketRebindMs.store(nowMs, std::memory_order_relaxed);
+            m_RebindsWithoutRx.fetch_add(1, std::memory_order_relaxed);
         }
         if (oldSock >= 0 && oldSock != newSock)
         {
             ::close(oldSock);
         }
-        LOGW("Rebound UDP socket for path migration (reason=%s, family=%d, route=%d)",
-             reason ? reason : "unknown", family, m_Route.load(std::memory_order_relaxed));
+        LOGW("Rebound UDP socket for path migration (reason=%s, family=%d, route=%d, rebinds=%u)",
+             reason ? reason : "unknown", family, m_Route.load(std::memory_order_relaxed),
+             m_RebindsWithoutRx.load(std::memory_order_relaxed));
         return true;
     }
 
@@ -2785,11 +2900,40 @@ namespace osmium::mobile
                 const uint64_t now = NowMillis();
                 if (deadline == 0) deadline = now + static_cast<uint64_t>(timeoutMs);
                 if (now >= deadline) return 0;
-                int rem = static_cast<int>(deadline - now);
-                pollfd pfd{activeSock, POLLIN, 0};
-                int sel = ::poll(&pfd, 1, std::max(1, rem));
+                int rem = std::min<int>(static_cast<int>(deadline - now), 15);
+                pollfd pfds[2]{};
+                pfds[0] = {activeSock, POLLIN, 0};
+                nfds_t nfds = 1;
+                if (m_WakePipe[0] >= 0)
+                {
+                    pfds[1] = {m_WakePipe[0], POLLIN, 0};
+                    nfds = 2;
+                }
+                int sel = ::poll(pfds, nfds, std::max(1, rem));
                 if (sel == 0) return 0;
                 if (sel < 0) return m_Closed.load(std::memory_order_acquire) ? -1 : 0;
+                if (nfds == 2 && (pfds[1].revents & POLLIN) != 0)
+                {
+                    DrainWakePipe();
+                    if (m_Closed.load(std::memory_order_acquire)) return -1;
+                    if (m_SocketNeedsRebind.load(std::memory_order_acquire) ||
+                        m_NetworkChangedHint.load(std::memory_order_acquire))
+                    {
+                        OpenPathForMigrationIfSilent(activeSock, NowMillis());
+                        activeSock = m_ActiveSock.load(std::memory_order_acquire);
+                        if (activeSock < 0) return -1;
+                    }
+                    continue;
+                }
+                if ((pfds[0].revents & (POLLERR | POLLNVAL | POLLHUP)) != 0)
+                {
+                    if (m_Closed.load(std::memory_order_acquire)) return -1;
+                    m_SocketNeedsRebind.store(true, std::memory_order_release);
+                    OpenPathForMigrationIfSilent(activeSock, NowMillis());
+                    activeSock = m_ActiveSock.load(std::memory_order_acquire);
+                    if (activeSock < 0) return -1;
+                    return 0;
+                }
                 continue;
             }
             if (n == 0) continue;
@@ -2850,6 +2994,10 @@ namespace osmium::mobile
                           : UnframePlaintext(wireBuf, static_cast<size_t>(n), outPlain);
             if (!ok) continue;
             m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
+            m_RebindsWithoutRx.store(0, std::memory_order_relaxed);
+            m_ConsecutiveRouteErrors.store(0, std::memory_order_relaxed);
+            m_PostRebindRouteErrors.store(0, std::memory_order_relaxed);
+            m_NetworkChangedAtMs.store(0, std::memory_order_release);
             if (!udpConn && fromLen > 0)
             {
                 bool peerChanged = false;

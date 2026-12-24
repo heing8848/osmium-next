@@ -672,6 +672,7 @@ class SignalingClient {
   }
 
   Future<void> _handleIncomingDirectTcp(Socket sock) async {
+    unawaited(sock.done.catchError((_) {}));
     try {
       sock.setOption(SocketOption.tcpNoDelay, true);
       final remoteIp = _normalizeRemoteIp(sock.remoteAddress.address);
@@ -1135,6 +1136,7 @@ class SignalingClient {
             t.$2,
             timeout: const Duration(milliseconds: 2200),
           );
+          unawaited(sock.done.catchError((_) {}));
           sock.setOption(SocketOption.tcpNoDelay, true);
           final lines = utf8.decoder
               .bind(sock)
@@ -1283,6 +1285,7 @@ class SignalingClient {
             t.$2,
             timeout: const Duration(milliseconds: 2400),
           );
+          unawaited(sock.done.catchError((_) {}));
           if (winner.isCompleted) return;
           sock.setOption(SocketOption.tcpNoDelay, true);
           final lines = utf8.decoder
@@ -1437,6 +1440,7 @@ class SignalingClient {
             t.$2,
             timeout: const Duration(milliseconds: 1800),
           );
+          unawaited(sock.done.catchError((_) {}));
           sock.setOption(SocketOption.tcpNoDelay, true);
           final lines = utf8.decoder
               .bind(sock)
@@ -1891,6 +1895,7 @@ class SignalingClient {
             t.$2,
             timeout: const Duration(milliseconds: 3500),
           );
+          unawaited(sock.done.catchError((_) {}));
           if (winnerChosen) {
             sock.destroy();
             return;
@@ -2457,7 +2462,7 @@ class SignalingClient {
       _ws = null;
     }
     try {
-      ws.close();
+      unawaited(ws.close().catchError((_) {}));
     } catch (_) {}
   }
 
@@ -2555,8 +2560,9 @@ class SignalingClient {
     _awaitingPong = false;
     _setState(SignalingConnectionState.connecting);
 
+    HttpClient? httpClient;
     try {
-      final httpClient = HttpClient()
+      httpClient = HttpClient()
         ..connectionTimeout = const Duration(seconds: 8)
         ..findProxy = (uri) => OsmiumHttpOverrides.bypassLocalProxy
             ? 'DIRECT'
@@ -2567,7 +2573,10 @@ class SignalingClient {
       ).timeout(const Duration(seconds: 8));
       if (!_running || epoch != _socketEpoch) {
         try {
-          await ws.close();
+          await ws.close().catchError((_) {});
+        } catch (_) {}
+        try {
+          httpClient.close(force: true);
         } catch (_) {}
         return;
       }
@@ -2638,6 +2647,9 @@ class SignalingClient {
         cancelOnError: true,
       );
     } catch (e) {
+      try {
+        httpClient?.close(force: true);
+      } catch (_) {}
       if (epoch == _socketEpoch) {
         _lastConnectError = e.toString();
         _connecting = false;

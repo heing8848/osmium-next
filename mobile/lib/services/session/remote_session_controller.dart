@@ -332,6 +332,7 @@ class RemoteSessionController extends ChangeNotifier {
 
   AuxTransferChannel? _auxChannel;
   StreamSubscription<NativeInputEvent>? _nativeInputSub;
+  StreamSubscription<String>? _networkEventsSub;
   StreamSubscription<(String, String)>? _sessionEndSub;
   StreamSubscription<String>? _sessionEstablishedSub;
   StreamSubscription<String>? _auxClipSub;
@@ -368,7 +369,8 @@ class RemoteSessionController extends ChangeNotifier {
   String _lastLtoken = '';
   int _autoReconnectAttempts = 0;
   Timer? _autoReconnectTimer;
-  static const int _maxAutoReconnectAttempts = 3;
+  bool _handlingRemoteEnd = false;
+  static const int _maxAutoReconnectAttempts = 5;
 
   // Every connect() run gets a generation. Stale runs may finish their awaits
   // but must never mutate session state or tear down a newer session.
@@ -570,6 +572,7 @@ class RemoteSessionController extends ChangeNotifier {
 
     final epoch = ++_connectEpoch;
     _cancelling = false;
+    _handlingRemoteEnd = false;
     _request = req;
     _hostName = req.targetDeviceName;
     _viewOnly = req.viewOnly;
@@ -1333,7 +1336,10 @@ class RemoteSessionController extends ChangeNotifier {
               _relayPumpTimer?.cancel();
               _relaySilenceTimer?.cancel();
               _videoRelayLocation = '';
-              unawaited(_relayWs?.close());
+              final ws = _relayWs;
+              if (ws != null) {
+                unawaited(ws.close().catchError((_) {}));
+              }
             },
             onExhausted: () {
               final tx = _transportHandle;
@@ -1890,7 +1896,7 @@ class RemoteSessionController extends ChangeNotifier {
             if (mediaAllowed &&
                 ackClock.elapsedMilliseconds - lastRxMs >= 10000) {
               timer.cancel();
-              unawaited(ws.close());
+              unawaited(ws.close().catchError((_) {}));
               ended();
             }
           },
@@ -1902,7 +1908,7 @@ class RemoteSessionController extends ChangeNotifier {
         _relayPumpTimer?.cancel();
         _relaySilenceTimer?.cancel();
         _relayWs = null;
-        unawaited(opened.close());
+        unawaited(opened.close().catchError((_) {}));
       }
       return false;
     }
@@ -2038,7 +2044,10 @@ class RemoteSessionController extends ChangeNotifier {
               ),
               () {
                 _audioRelayPumpTimer?.cancel();
-                unawaited(_audioRelayWs?.close());
+                final ws = _audioRelayWs;
+                if (ws != null) {
+                  unawaited(ws.close().catchError((_) {}));
+                }
               },
               onExhausted: () {
                 if (_audioTransportHandle?.address == audioAddr &&
@@ -2208,7 +2217,7 @@ class RemoteSessionController extends ChangeNotifier {
       if (opened != null && identical(_audioRelayWs, opened)) {
         _audioRelayPumpTimer?.cancel();
         _audioRelayWs = null;
-        unawaited(opened.close());
+        unawaited(opened.close().catchError((_) {}));
       }
       return false;
     }
@@ -2307,6 +2316,11 @@ class RemoteSessionController extends ChangeNotifier {
     if (!isFileOnly) {
       _nativeInputSub = platformBridge.events.listen(_handleNativeInput);
     }
+
+    _networkEventsSub?.cancel();
+    _networkEventsSub = platformBridge.networkEvents.listen((_) {
+      _onNetworkChangedDuringSession();
+    });
 
     _sessionEndSub?.cancel();
     _sessionEndSub = signaling.sessionEndedStream.listen((evt) {
@@ -2640,6 +2654,22 @@ class RemoteSessionController extends ChangeNotifier {
     }
   }
 
+  void _onNetworkChangedDuringSession() {
+    if (_disposed || _cancelling || _backgrounded) return;
+    if (_phase != SessionPhase.streaming) return;
+    final sess = _sessionHandle;
+    if (sess != null) {
+      engine.notifyNetworkChanged(sess);
+    }
+    final relayWs = _relayWs;
+    if (relayWs != null && relayWs.readyState != WebSocket.open) {
+      _handleRemoteEnded('Network changed - reconnecting');
+    }
+  }
+
+  @visibleForTesting
+  void triggerNetworkChangedForTest() => _onNetworkChangedDuringSession();
+
   @visibleForTesting
   static bool isTransientMidSessionDisconnectReason(String reason) {
     final lower = reason.trim().toLowerCase();
@@ -2660,12 +2690,17 @@ class RemoteSessionController extends ChangeNotifier {
     return lower.contains('timed out') ||
         lower.contains('timeout') ||
         lower.contains('transport closed') ||
+        lower.contains('network changed') ||
+        lower.contains('reconnecting') ||
         lower.contains('连接已断开') ||
         lower.contains('连接超时') ||
         lower.contains('link lost');
   }
 
   void _handleRemoteEnded(String reason) {
+    if (_disposed || _cancelling || _handlingRemoteEnd) return;
+    if (_phase == SessionPhase.ended || _phase == SessionPhase.idle) return;
+    _handlingRemoteEnd = true;
     final lower = reason.trim().toLowerCase();
     final peerExplicitlyEnded =
         lower.contains('host disconnected') ||
@@ -2699,13 +2734,17 @@ class RemoteSessionController extends ChangeNotifier {
     if (canAutoReconnect) {
       final attempt = ++_autoReconnectAttempts;
       final epoch = _connectEpoch;
+      final isNetSwitch = lower.contains('network changed');
       _phase = SessionPhase.connectingRelay;
-      _statusText = '网络波动，正在自动重连 ($attempt/$_maxAutoReconnectAttempts)...';
+      _statusText = isNetSwitch
+          ? '检测到网络切换，正在自动恢复连接 ($attempt/$_maxAutoReconnectAttempts)...'
+          : '网络波动，正在自动重连 ($attempt/$_maxAutoReconnectAttempts)...';
       _errorMessage = null;
       notifyListeners();
       _autoReconnectTimer?.cancel();
+      final delayMs = (700 * attempt).clamp(700, 3500);
       _autoReconnectTimer = Timer(
-        Duration(milliseconds: 900 * attempt),
+        Duration(milliseconds: delayMs),
         () async {
           if (_disposed || _cancelling || epoch != _connectEpoch) return;
           var nextLtoken = _lastLtoken;
@@ -3577,6 +3616,7 @@ class RemoteSessionController extends ChangeNotifier {
     if (_disposed || _sessionHandle == null) return;
     final handleId = await platformBridge.rebindSurface();
     if (_disposed || _sessionHandle == null || handleId == 0) return;
+    if (handleId == _surfaceHandleId) return;
     _surfaceHandleId = handleId;
     engine.updateSurface(_sessionHandle, handleId);
   }
@@ -3913,6 +3953,8 @@ class RemoteSessionController extends ChangeNotifier {
 
     await _nativeInputSub?.cancel();
     _nativeInputSub = null;
+    await _networkEventsSub?.cancel();
+    _networkEventsSub = null;
     await _sessionEndSub?.cancel();
     _sessionEndSub = null;
     await _sessionEstablishedSub?.cancel();

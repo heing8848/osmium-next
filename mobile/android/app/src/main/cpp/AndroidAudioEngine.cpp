@@ -137,7 +137,30 @@ namespace osmium::mobile
 
     void AndroidAudioEngine::StopAll()
     {
+        m_MicRebuildStop.store(true, std::memory_order_release);
+        m_MicRebuildCv.notify_all();
         StopMicCapture();
+        {
+            std::thread rebuildToJoin;
+            {
+                std::lock_guard<std::mutex> rl(m_MicRebuildMutex);
+                if (m_MicRebuildThread.joinable())
+                {
+                    rebuildToJoin = std::move(m_MicRebuildThread);
+                }
+            }
+            if (rebuildToJoin.joinable())
+            {
+                if (rebuildToJoin.get_id() == std::this_thread::get_id())
+                {
+                    rebuildToJoin.detach();
+                }
+                else
+                {
+                    rebuildToJoin.join();
+                }
+            }
+        }
 
         std::thread workerToJoin;
         {
@@ -1398,36 +1421,87 @@ namespace osmium::mobile
         aaudio_result_t error)
     {
         auto* self = static_cast<AndroidAudioEngine*>(userData);
-        if (!self || !self->m_MicRunning.load(std::memory_order_acquire)) return;
-        LOGW("AAudio mic stream disconnected/error (%d); rebuilding asynchronously", error);
-        std::thread([self]()
+        if (!self ||
+            self->m_MicRebuildStop.load(std::memory_order_acquire) ||
+            !self->m_MicRunning.load(std::memory_order_acquire))
         {
-            MicFrameCallback savedCb;
+            return;
+        }
+        if (self->m_MicRebuildPending.exchange(true, std::memory_order_acq_rel))
+        {
+            return;
+        }
+        LOGW("AAudio mic stream disconnected/error (%d); scheduling safe async rebuild", error);
+        std::thread oldRebuild;
+        {
+            std::lock_guard<std::mutex> rl(self->m_MicRebuildMutex);
+            if (self->m_MicRebuildStop.load(std::memory_order_acquire))
             {
-                std::lock_guard<std::mutex> lock(self->m_MicMutex);
-                if (!self->m_MicRunning.load(std::memory_order_acquire)) return;
-                savedCb = self->m_MicCb;
-                if (self->m_MicStream)
-                {
-                    AAudioStream_requestStop(self->m_MicStream);
-                    AAudioStream_close(self->m_MicStream);
-                    self->m_MicStream = nullptr;
-                }
-                if (self->m_Encoder)
-                {
-                    opus_encoder_destroy(self->m_Encoder);
-                    self->m_Encoder = nullptr;
-                }
+                self->m_MicRebuildPending.store(false, std::memory_order_release);
+                return;
             }
-            if (savedCb && self->m_MicRunning.load(std::memory_order_acquire))
+            if (self->m_MicRebuildThread.joinable())
             {
-                std::this_thread::sleep_for(std::chrono::milliseconds(150));
-                if (self->m_MicRunning.load(std::memory_order_acquire))
-                {
-                    self->StartMicCapture(std::move(savedCb));
-                }
+                oldRebuild = std::move(self->m_MicRebuildThread);
             }
-        }).detach();
+            self->m_MicRebuildThread = std::thread([self]()
+            {
+                MicFrameCallback savedCb;
+                {
+                    std::lock_guard<std::mutex> lock(self->m_MicMutex);
+                    if (self->m_MicRebuildStop.load(std::memory_order_acquire) ||
+                        !self->m_MicRunning.load(std::memory_order_acquire))
+                    {
+                        self->m_MicRebuildPending.store(false, std::memory_order_release);
+                        return;
+                    }
+                    savedCb = self->m_MicCb;
+                    if (self->m_MicStream)
+                    {
+                        AAudioStream_requestStop(self->m_MicStream);
+                        AAudioStream_close(self->m_MicStream);
+                        self->m_MicStream = nullptr;
+                    }
+                    if (self->m_Encoder)
+                    {
+                        opus_encoder_destroy(self->m_Encoder);
+                        self->m_Encoder = nullptr;
+                    }
+                }
+                if (savedCb &&
+                    !self->m_MicRebuildStop.load(std::memory_order_acquire) &&
+                    self->m_MicRunning.load(std::memory_order_acquire))
+                {
+                    std::unique_lock<std::mutex> waitLock(self->m_MicRebuildMutex);
+                    self->m_MicRebuildCv.wait_for(
+                        waitLock,
+                        std::chrono::milliseconds(150),
+                        [self]()
+                        {
+                            return self->m_MicRebuildStop.load(std::memory_order_acquire) ||
+                                   !self->m_MicRunning.load(std::memory_order_acquire);
+                        });
+                    waitLock.unlock();
+                    if (!self->m_MicRebuildStop.load(std::memory_order_acquire) &&
+                        self->m_MicRunning.load(std::memory_order_acquire))
+                    {
+                        self->StartMicCapture(std::move(savedCb));
+                    }
+                }
+                self->m_MicRebuildPending.store(false, std::memory_order_release);
+            });
+        }
+        if (oldRebuild.joinable())
+        {
+            if (oldRebuild.get_id() == std::this_thread::get_id())
+            {
+                oldRebuild.detach();
+            }
+            else
+            {
+                oldRebuild.join();
+            }
+        }
     }
 
     aaudio_data_callback_result_t AndroidAudioEngine::MicCallback(

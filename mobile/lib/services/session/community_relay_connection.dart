@@ -173,7 +173,7 @@ Future<WebSocket> openRelaySocket(Future<WebSocket> opening) async {
     return await opening
         .then((socket) {
           if (expired) {
-            unawaited(socket.close());
+            unawaited(socket.close().catchError((_) {}));
           } else {
             socket.pingInterval = const Duration(seconds: 12);
           }
@@ -216,7 +216,7 @@ Future<Stream<dynamic>> authenticateRelayNode(
       throw const FormatException('Relay proof rejected');
     }
   } catch (_) {
-    unawaited(socket.close());
+    unawaited(socket.close().catchError((_) {}));
     await messages.cancel();
     rethrow;
   }

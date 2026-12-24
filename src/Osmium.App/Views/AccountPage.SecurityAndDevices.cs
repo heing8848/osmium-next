@@ -1757,8 +1757,32 @@ public sealed partial class AccountPage : Page
                 IsEnabled = !hostControlled
             };
             string targetId = dev.DeviceId;
+            string capturedRemoveLabel = $"{dev.DeviceName} ({dev.FormattedDeviceId})";
             removeBtn.Click += async (_, _) =>
             {
+                if (XamlRoot != null)
+                {
+                    var confirmDlg = new ContentDialog
+                    {
+                        XamlRoot = XamlRoot,
+                        RequestedTheme = ActualTheme,
+                        Title = LocalizationService.GetString("Acc_RemoveDeviceBtn"),
+                        Content = new TextBlock
+                        {
+                            Text = $"确定要将设备「{capturedRemoveLabel}」从当前账号移除吗？移除后需重新登录或通过设备码连接。",
+                            FontSize = 13,
+                            TextWrapping = TextWrapping.Wrap,
+                            MaxWidth = 380
+                        },
+                        PrimaryButtonText = LocalizationService.GetString("Acc_RemoveDeviceBtn"),
+                        CloseButtonText = LocalizationService.GetString("Dialog_Cancel"),
+                        DefaultButton = ContentDialogButton.Close
+                    };
+                    if (await confirmDlg.ShowAsync() != ContentDialogResult.Primary)
+                    {
+                        return;
+                    }
+                }
                 removeBtn.IsEnabled = false;
                 await App.Engine.AccountService.RemoveDeviceAsync(targetId);
             };

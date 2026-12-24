@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreVideo
 import Flutter
+import Network
 import Photos
 import PhotosUI
 import QuickLook
@@ -189,7 +190,13 @@ private final class OsmiumIosPlatformBridge: NSObject {
   private let sharedFilesHandler = OsmiumSimpleStreamHandler()
   private let clipboardHandler = OsmiumSimpleStreamHandler()
   private let lifecycleHandler = OsmiumSimpleStreamHandler()
+  private let networkHandler = OsmiumSimpleStreamHandler()
   private let voiceHandler = OsmiumSimpleStreamHandler()
+
+  private var pathMonitor: NWPathMonitor?
+  private let pathMonitorQueue = DispatchQueue(label: "com.osmium.mobile.netmonitor")
+  private var lastPathSignature: String?
+  private var pendingNetworkWorkItem: DispatchWorkItem?
 
   private var audioEngine: AVAudioEngine?
   private var speechRecognizer: SFSpeechRecognizer?
@@ -263,6 +270,9 @@ private final class OsmiumIosPlatformBridge: NSObject {
   }
 
   deinit {
+    pendingNetworkWorkItem?.cancel()
+    pathMonitor?.cancel()
+    pathMonitor = nil
     stopVoiceRecognition(cancel: true)
     endBackgroundGraceTask()
     destroySurface()
@@ -796,8 +806,11 @@ private final class OsmiumIosPlatformBridge: NSObject {
       .setStreamHandler(clipboardHandler)
     FlutterEventChannel(name: "com.osmium.mobile/lifecycle_events", binaryMessenger: messenger)
       .setStreamHandler(lifecycleHandler)
+    FlutterEventChannel(name: "com.osmium.mobile/network_events", binaryMessenger: messenger)
+      .setStreamHandler(networkHandler)
     FlutterEventChannel(name: "com.osmium.mobile/voice_events", binaryMessenger: messenger)
       .setStreamHandler(voiceHandler)
+    startNetworkPathMonitor()
 
     let nc = NotificationCenter.default
     lifecycleObservers.append(
@@ -1378,6 +1391,32 @@ private final class OsmiumIosPlatformBridge: NSObject {
         }
       }
     }
+  }
+
+  private func startNetworkPathMonitor() {
+    let monitor = NWPathMonitor()
+    monitor.pathUpdateHandler = { [weak self] path in
+      guard let self = self else { return }
+      let ifaces = path.availableInterfaces.map { "\($0.name):\($0.type)" }.sorted().joined(separator: ",")
+      let sig = "\(path.status)|\(ifaces)|\(path.isExpensive)|\(path.isConstrained)"
+      if self.lastPathSignature == nil {
+        self.lastPathSignature = sig
+        return
+      }
+      if self.lastPathSignature == sig { return }
+      self.lastPathSignature = sig
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self else { return }
+        self.pendingNetworkWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+          self?.networkHandler.emit("network_changed")
+        }
+        self.pendingNetworkWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: item)
+      }
+    }
+    monitor.start(queue: pathMonitorQueue)
+    pathMonitor = monitor
   }
 
   private func applyOrientationLock(_ mode: Int) {

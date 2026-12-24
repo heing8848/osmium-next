@@ -107,6 +107,17 @@ namespace osmium::mobile
             std::string& outError);
 
         void Close();
+        // Fast non-blocking I/O cancellation safe to call from UI threads and OS
+        // emergency lifecycle hooks: sets closed state and wakes any poll()/CV waits
+        // without joining background threads or closing FDs currently in use.
+        void CancelIo();
+        // Signals that the OS switched network interfaces (e.g. Wi-Fi <-> 5G / VPN).
+        // Wakes RecvLoop immediately so the UDP socket rebinds onto the new route.
+        void NotifyNetworkChanged();
+        // Returns true when direct UDP has been completely silent after a network
+        // switch or repeated post-rebind route errors, indicating an unrecoverable
+        // path change (e.g. LAN -> 5G) that should trigger fast reconnect.
+        bool ShouldAbortForNetworkSwitch(uint64_t nowMs, uint64_t effectiveRxMs) const;
         bool IsConnected() const
         {
             return m_Connected.load(std::memory_order_acquire) && !m_Closed.load(std::memory_order_acquire);
@@ -137,6 +148,8 @@ namespace osmium::mobile
         void OpenPathForMigrationIfSilent(int sock, uint64_t nowMs);
         bool RebindUdpSocketForMigration(uint64_t nowMs, const char* reason);
         void AdoptPeerAddress(int sock, const sockaddr_storage& from, socklen_t fromLen, bool allowChange);
+        void WakeIo();
+        void DrainWakePipe();
         bool EncryptFrame(const uint8_t* plain, size_t plainLen, uint8_t* outWire, size_t& outWireLen);
         bool FramePlaintext(const uint8_t* plain, size_t plainLen, uint8_t* outWire, size_t& outWireLen);
         bool DecryptFrame(const uint8_t* wire, size_t wireLen, std::vector<uint8_t>& outPlain);
@@ -157,6 +170,7 @@ namespace osmium::mobile
 
         int m_Sock4 = -1;
         int m_Sock6 = -1;
+        int m_WakePipe[2]{-1, -1};
         std::atomic<int> m_ActiveSock{-1};
         std::atomic<bool> m_UdpConnected{false};
         uint16_t m_LocalPort4 = 0;
@@ -174,6 +188,11 @@ namespace osmium::mobile
         std::atomic<uint64_t> m_LastAuthRxMs{0};
         std::atomic<bool> m_SocketNeedsRebind{false};
         std::atomic<uint64_t> m_LastSocketRebindMs{0};
+        std::atomic<bool> m_NetworkChangedHint{false};
+        std::atomic<uint64_t> m_NetworkChangedAtMs{0};
+        std::atomic<uint32_t> m_ConsecutiveRouteErrors{0};
+        std::atomic<uint32_t> m_PostRebindRouteErrors{0};
+        std::atomic<uint32_t> m_RebindsWithoutRx{0};
 
         uint8_t m_SessionToken[16]{};
         uint8_t m_NoncePrefix[4]{};

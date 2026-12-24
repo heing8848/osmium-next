@@ -1,9 +1,19 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 class CrashLog {
+  static bool isTransientNetworkError(Object error) {
+    return error is SocketException ||
+        error is WebSocketException ||
+        error is HandshakeException ||
+        error is TlsException ||
+        error is HttpException ||
+        error is TimeoutException;
+  }
+
   static Future<void> initialize() async {
     late final File log;
     try {
@@ -23,6 +33,11 @@ class CrashLog {
     final previousPlatformHandler = dispatcher.onError;
     dispatcher.onError = (error, stack) {
       _write(log, 'PlatformDispatcher', error, stack);
+      // Never allow transient roaming network/socket errors (e.g. SocketException
+      // when switching Wi-Fi <-> 5G mid-flush) to terminate the Flutter isolate.
+      if (isTransientNetworkError(error)) {
+        return true;
+      }
       return previousPlatformHandler?.call(error, stack) ?? false;
     };
   }

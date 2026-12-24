@@ -182,6 +182,11 @@ namespace osmium::mobile
         std::vector<float> m_DecodeScratch;
 
         std::mutex m_MicMutex;
+        std::mutex m_MicRebuildMutex;
+        std::condition_variable m_MicRebuildCv;
+        std::thread m_MicRebuildThread;
+        std::atomic<bool> m_MicRebuildStop{false};
+        std::atomic<bool> m_MicRebuildPending{false};
         OpusEncoder* m_Encoder = nullptr;
         AAudioStream* m_MicStream = nullptr;
         MicFrameCallback m_MicCb;

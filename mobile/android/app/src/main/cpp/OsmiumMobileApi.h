@@ -193,6 +193,10 @@ OSMIUM_MOBILE_API void OsmiumMobile_StopSession(void* session);
 // while the mobile app sits in a background grace window.
 OSMIUM_MOBILE_API void OsmiumMobile_SetBackgroundPaused(void* session, int32_t paused);
 
+// Hints the active session that the OS switched network interfaces (e.g. Wi-Fi <-> 5G).
+// Non-blocking: wakes the transport to rebind UDP immediately and sends a Ping burst.
+OSMIUM_MOBILE_API void OsmiumMobile_NotifyNetworkChanged(void* session);
+
 // Emergency synchronous teardown safe to invoke from OS lifecycle hooks
 // (iOS applicationWillTerminate/sceneDidDisconnect/backgroundTaskExpiration,
 //  macOS windowWillClose/applicationWillTerminate, Android onTaskRemoved/onDestroy).

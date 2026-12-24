@@ -37,14 +37,13 @@ extern "C"
     int32_t OsmiumApple_DeliverPixelBuffer(int64_t handleId, CVPixelBufferRef pixelBuffer)
     {
         if (handleId <= 0 || !pixelBuffer) return 0;
-        RegisteredAppleSurface target{};
-        {
-            std::lock_guard<std::mutex> lock(g_AppleSurfaceMutex);
-            auto it = g_AppleSurfaces.find(handleId);
-            if (it == g_AppleSurfaces.end() || !it->second.callback) return 0;
-            target = it->second;
-        }
-        target.callback(target.userData, pixelBuffer);
+        // Hold g_AppleSurfaceMutex across the lightweight texture callback so
+        // OsmiumApple_UnregisterSurface can never free the Swift texture object
+        // while a VideoToolbox callback is mid-invocation.
+        std::lock_guard<std::mutex> lock(g_AppleSurfaceMutex);
+        auto it = g_AppleSurfaces.find(handleId);
+        if (it == g_AppleSurfaces.end() || !it->second.callback) return 0;
+        it->second.callback(it->second.userData, pixelBuffer);
         return 1;
     }
 
