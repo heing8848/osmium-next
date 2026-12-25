@@ -2,8 +2,10 @@ import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_miuix/miuix.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/localization/app_localizations.dart';
 import 'core/models/osmium_settings.dart';
 import 'core/theme/osmium_motion.dart';
 import 'core/theme/osmium_theme.dart';
@@ -38,6 +40,9 @@ class OsmiumApp extends ConsumerWidget {
     final pref = ref.watch(
       appControllerProvider.select((c) => c.settings.themePreference),
     );
+    final languageCode = ref.watch(
+      appControllerProvider.select((c) => c.settings.languageCode),
+    );
     final themeMode = _resolveThemeMode(pref);
     OsmiumHaptics.enabled = ref.watch(
       appControllerProvider.select((c) => c.settings.enableHaptics),
@@ -50,6 +55,14 @@ class OsmiumApp extends ConsumerWidget {
       title: 'Osmium',
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
+      locale: AppLocalizations.localeFromCode(languageCode),
+      supportedLocales: AppLocalizations.supportedLocales,
+      localizationsDelegates: const [
+        AppLocalizations.delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+      ],
       theme: ThemeData(
         useMaterial3: true,
         brightness: Brightness.light,

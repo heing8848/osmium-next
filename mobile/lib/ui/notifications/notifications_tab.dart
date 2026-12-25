@@ -8,6 +8,7 @@ import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/layout/device_form_factor.dart';
+import '../../core/localization/app_localizations.dart';
 import '../../core/models/device_identity.dart';
 import '../../core/models/mirrored_notification.dart';
 import '../../core/theme/osmium_motion.dart';
@@ -123,7 +124,7 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
     OsmiumHaptics.selection();
     final res = await app.broadcastLocalNotificationDetailed(
       appName: 'Osmium Next',
-      title: '跨设备通知测试',
+      title: context.tr('跨设备通知测试'),
       body: '验证码 648291 · 来自 ${app.identity.deviceName}',
       kind: 'test',
       force: true,
@@ -181,14 +182,16 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
     }
 
     final allItems = app.notifications;
-    final filtered = allItems.where((n) {
-      return switch (_filter) {
-        'otp' => n.hasOtp,
-        'message' => n.kind == 'message' || n.kind == 'test',
-        'notification' => n.kind == 'notification',
-        _ => true,
-      };
-    }).toList(growable: false);
+    final filtered = allItems
+        .where((n) {
+          return switch (_filter) {
+            'otp' => n.hasOtp,
+            'message' => n.kind == 'message' || n.kind == 'test',
+            'notification' => n.kind == 'notification',
+            _ => true,
+          };
+        })
+        .toList(growable: false);
 
     final cardColor = isDark
         ? Colors.white.withValues(alpha: 0.055)
@@ -683,7 +686,7 @@ class _NotificationsTabState extends ConsumerState<NotificationsTab>
             left: 0,
             right: 0,
             child: OsmiumTopHeader(
-              title: '跨设备通知',
+              title: context.tr('跨设备通知'),
               scrolled: _scrolled,
               layout: layout,
               actions: [
@@ -1134,7 +1137,9 @@ class _NotificationAppLogo extends StatelessWidget {
     if (lower.contains('discord')) {
       return (const Color(0xFF5865F2), 'DC', null);
     }
-    if (lower.contains('飞书') || lower.contains('lark') || lower.contains('feishu')) {
+    if (lower.contains('飞书') ||
+        lower.contains('lark') ||
+        lower.contains('feishu')) {
       return (const Color(0xFF3370FF), '飞', null);
     }
     if (lower.contains('钉钉') || lower.contains('dingtalk')) {

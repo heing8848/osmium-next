@@ -8,6 +8,7 @@ import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/osmium_constants.dart';
+import '../../core/localization/app_localizations.dart';
 import '../../core/layout/device_form_factor.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
@@ -170,9 +171,9 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
 
   Future<void> _openStorageManager() async {
     OsmiumHaptics.selection();
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => const StorageManagerPage()),
-    );
+    await Navigator.of(
+      context,
+    ).push<void>(MaterialPageRoute(builder: (_) => const StorageManagerPage()));
     if (mounted) {
       unawaited(_refreshStorageSummary());
     }
@@ -622,7 +623,9 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
       if (mounted) setState(() => _accountError = '头像上传失败');
     } finally {
       if (mounted) setState(() => _avatarBusy = false);
-      unawaited(FilePicker.platform.clearTemporaryFiles().catchError((_) => null));
+      unawaited(
+        FilePicker.platform.clearTemporaryFiles().catchError((_) => null),
+      );
     }
   }
 
@@ -651,7 +654,9 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
       }
     } finally {
       if (mounted) setState(() => _avatarBusy = false);
-      unawaited(FilePicker.platform.clearTemporaryFiles().catchError((_) => null));
+      unawaited(
+        FilePicker.platform.clearTemporaryFiles().catchError((_) => null),
+      );
     }
   }
 
@@ -1235,7 +1240,10 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   void _openRecoveryEmailDialog() {
     final app = ref.read(appControllerProvider);
     final acct = app.account;
-    if (!app.isLoggedIn || acct == null || acct.locked || !app.isProfileComplete) {
+    if (!app.isLoggedIn ||
+        acct == null ||
+        acct.locked ||
+        !app.isProfileComplete) {
       return;
     }
     OsmiumHaptics.selection();
@@ -1256,7 +1264,8 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   }
 
   void _dismissRecoveryEmailDialog() {
-    if (!_recEmailVisible || _recEmailSubmitting || _recEmailSendingCode) return;
+    if (!_recEmailVisible || _recEmailSubmitting || _recEmailSendingCode)
+      return;
     FocusScope.of(context).unfocus();
     setState(() {
       _recEmailVisible = false;
@@ -1268,7 +1277,9 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   void _startRecEmailCooldown() {
     _recEmailCooldownTimer?.cancel();
     setState(() => _recEmailCooldown = 60);
-    _recEmailCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+    _recEmailCooldownTimer = Timer.periodic(const Duration(seconds: 1), (
+      timer,
+    ) {
       if (!mounted) {
         timer.cancel();
         return;
@@ -1543,15 +1554,17 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
         : OsmiumSettings.normalizeSignalingUrl(rawSig);
     OsmiumHaptics.confirm();
     _dismissNetworkConfigDialog();
-    ref.read(appControllerProvider).updateSettings(
-      cur.copyWith(
-        signalingServerUrl: nextSig,
-        stunServerUrls: stunList,
-        turnServerUrls: turnList,
-        turnUsername: turnUser,
-        turnPassword: turnPwd,
-      ),
-    );
+    ref
+        .read(appControllerProvider)
+        .updateSettings(
+          cur.copyWith(
+            signalingServerUrl: nextSig,
+            stunServerUrls: stunList,
+            turnServerUrls: turnList,
+            turnUsername: turnUser,
+            turnPassword: turnPwd,
+          ),
+        );
   }
 
   @override
@@ -1650,9 +1663,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
     final formFactorSection = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        OsmiumSectionHeader(
-          PlatformInfo.isApple ? '大屏与外接键盘适配' : '设备形态与折叠屏适配',
-        ),
+        OsmiumSectionHeader(PlatformInfo.isApple ? '大屏与外接键盘适配' : '设备形态与折叠屏适配'),
         OsmiumSurfaceCard(
           child: Column(
             children: [
@@ -1672,10 +1683,11 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 onSelectedIndexChange: (i) {
                   _update(
                     s.copyWith(
-                      formFactorOverride: FormFactorOverride.values[i.clamp(
-                        0,
-                        FormFactorOverride.values.length - 1,
-                      )],
+                      formFactorOverride:
+                          FormFactorOverride.values[i.clamp(
+                            0,
+                            FormFactorOverride.values.length - 1,
+                          )],
                     ),
                   );
                 },
@@ -1694,10 +1706,8 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 onSelectedIndexChange: (i) {
                   _update(
                     s.copyWith(
-                      foldableDefaultDockTab: FoldDockTab.values[i.clamp(
-                        0,
-                        FoldDockTab.values.length - 1,
-                      )],
+                      foldableDefaultDockTab: FoldDockTab
+                          .values[i.clamp(0, FoldDockTab.values.length - 1)],
                     ),
                   );
                 },
@@ -1736,12 +1746,8 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 MiuixOverlayDropdownPreference(
                   title: '${layout.deviceNoun}操控栏位置布局',
                   summary: s.tabletDockPlacement.description,
-                  startAction: const OsmiumPrefIcon(
-                    Icons.pan_tool_alt_rounded,
-                  ),
-                  items: [
-                    for (final p in TabletDockPlacement.values) p.label,
-                  ],
+                  startAction: const OsmiumPrefIcon(Icons.pan_tool_alt_rounded),
+                  items: [for (final p in TabletDockPlacement.values) p.label],
                   selectedIndex: s.tabletDockPlacement.index.clamp(
                     0,
                     TabletDockPlacement.values.length - 1,
@@ -1805,8 +1811,11 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 onSelectedIndexChange: (i) {
                   _update(
                     s.copyWith(
-                      preferredKeyboardType: PreferredKeyboardType
-                          .values[i.clamp(0, PreferredKeyboardType.values.length - 1)],
+                      preferredKeyboardType:
+                          PreferredKeyboardType.values[i.clamp(
+                            0,
+                            PreferredKeyboardType.values.length - 1,
+                          )],
                     ),
                   );
                 },
@@ -1840,10 +1849,11 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               MiuixSwitchPreference(
                 title: '3D 游戏自动切相对视角',
                 summary: '检测到电脑游戏隐藏/锁定光标时自动启用 360° 转向',
-                startAction: const OsmiumPrefIcon(Icons.sports_esports_outlined),
+                startAction: const OsmiumPrefIcon(
+                  Icons.sports_esports_outlined,
+                ),
                 value: s.autoGameRelativeMouse,
-                onChanged: (v) =>
-                    _update(s.copyWith(autoGameRelativeMouse: v)),
+                onChanged: (v) => _update(s.copyWith(autoGameRelativeMouse: v)),
               ),
               const OsmiumCardDivider(),
               MiuixSwitchPreference(
@@ -1865,12 +1875,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               MiuixOverlayDropdownPreference(
                 title: '滚轮灵敏度',
                 startAction: const OsmiumPrefIcon(Icons.swap_vert_rounded),
-                items: const [
-                  '0.6x（精细）',
-                  '1.0x（默认）',
-                  '1.5x（较快）',
-                  '2.0x（极速）',
-                ],
+                items: const ['0.6x（精细）', '1.0x（默认）', '1.5x（较快）', '2.0x（极速）'],
                 selectedIndex: s.scrollSensitivity <= 0.75
                     ? 0
                     : (s.scrollSensitivity <= 1.25
@@ -1985,7 +1990,9 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               const OsmiumCardDivider(),
               MiuixSwitchPreference(
                 title: 'HDR',
-                startAction: const OsmiumPrefIcon(Icons.brightness_high_rounded),
+                startAction: const OsmiumPrefIcon(
+                  Icons.brightness_high_rounded,
+                ),
                 value: s.enableHdr,
                 onChanged: (v) => _update(s.copyWith(enableHdr: v)),
               ),
@@ -2065,9 +2072,15 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                   '10 线程',
                   '12 线程（满速）',
                 ],
-                selectedIndex: const [0, 2, 4, 6, 8, 10, 12]
-                    .indexOf(s.fileTransferThreads)
-                    .clamp(0, 6),
+                selectedIndex: const [
+                  0,
+                  2,
+                  4,
+                  6,
+                  8,
+                  10,
+                  12,
+                ].indexOf(s.fileTransferThreads).clamp(0, 6),
                 onSelectedIndexChange: (i) {
                   const vals = [0, 2, 4, 6, 8, 10, 12];
                   _update(s.copyWith(fileTransferThreads: vals[i]));
@@ -2093,9 +2106,13 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                   '512 KB',
                   '1024 KB（大文件优化）',
                 ],
-                selectedIndex: const [64, 128, 256, 512, 1024]
-                    .indexOf(s.fileTransferBufferSizeKb)
-                    .clamp(0, 4),
+                selectedIndex: const [
+                  64,
+                  128,
+                  256,
+                  512,
+                  1024,
+                ].indexOf(s.fileTransferBufferSizeKb).clamp(0, 4),
                 onSelectedIndexChange: (i) {
                   const vals = [64, 128, 256, 512, 1024];
                   _update(s.copyWith(fileTransferBufferSizeKb: vals[i]));
@@ -2105,11 +2122,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               MiuixOverlayDropdownPreference(
                 title: '传输滑动窗口规模',
                 startAction: const OsmiumPrefIcon(Icons.network_check_rounded),
-                items: const [
-                  '均衡 1.0x（推荐）',
-                  '稳健省内存 0.5x',
-                  '高吞吐 2.0x（高速局域网）',
-                ],
+                items: const ['均衡 1.0x（推荐）', '稳健省内存 0.5x', '高吞吐 2.0x（高速局域网）'],
                 selectedIndex: s.fileTransferWindowScale.clamp(0, 2),
                 onSelectedIndexChange: (i) =>
                     _update(s.copyWith(fileTransferWindowScale: i)),
@@ -2119,9 +2132,13 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 title: '多线程分片阈值',
                 startAction: const OsmiumPrefIcon(Icons.splitscreen_rounded),
                 items: const ['自动（2 MB）', '1 MB', '4 MB', '8 MB', '16 MB'],
-                selectedIndex: const [0, 1, 4, 8, 16]
-                    .indexOf(s.fileTransferMultiThreadMinMb)
-                    .clamp(0, 4),
+                selectedIndex: const [
+                  0,
+                  1,
+                  4,
+                  8,
+                  16,
+                ].indexOf(s.fileTransferMultiThreadMinMb).clamp(0, 4),
                 onSelectedIndexChange: (i) {
                   const vals = [0, 1, 4, 8, 16];
                   _update(s.copyWith(fileTransferMultiThreadMinMb: vals[i]));
@@ -2132,9 +2149,12 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 title: '单次传输大小上限',
                 startAction: const OsmiumPrefIcon(Icons.data_saver_off_rounded),
                 items: const ['无上限', '500 MB', '2 GB', '10 GB'],
-                selectedIndex: const [0, 500, 2048, 10240]
-                    .indexOf(s.fileTransferMaxSizeMb)
-                    .clamp(0, 3),
+                selectedIndex: const [
+                  0,
+                  500,
+                  2048,
+                  10240,
+                ].indexOf(s.fileTransferMaxSizeMb).clamp(0, 3),
                 onSelectedIndexChange: (i) {
                   const vals = [0, 500, 2048, 10240];
                   _update(s.copyWith(fileTransferMaxSizeMb: vals[i]));
@@ -2147,7 +2167,9 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 summary: _storageSnapshot == null
                     ? '查看删除列表、一键清理暂存/残片或清空并删除'
                     : '已接收 ${StorageManagerService.formatBytes(_storageSnapshot!.receivedBytes)} · 暂存/缓存 ${StorageManagerService.formatBytes(_storageSnapshot!.cacheAndTempBytes)}',
-                startAction: const OsmiumPrefIcon(Icons.cleaning_services_rounded),
+                startAction: const OsmiumPrefIcon(
+                  Icons.cleaning_services_rounded,
+                ),
                 endActions: [
                   MiuixText(
                     _storageSnapshot == null
@@ -2187,9 +2209,11 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 onSelectedIndexChange: (i) {
                   _update(
                     s.copyWith(
-                      backgroundSessionPolicy: BackgroundSessionPolicy.values[
-                        i.clamp(0, BackgroundSessionPolicy.values.length - 1)
-                      ],
+                      backgroundSessionPolicy:
+                          BackgroundSessionPolicy.values[i.clamp(
+                            0,
+                            BackgroundSessionPolicy.values.length - 1,
+                          )],
                     ),
                   );
                 },
@@ -2255,9 +2279,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                   s.virtualDisplayProjectionMode,
                   deviceNoun: layout.deviceNoun,
                 ),
-                startAction: const OsmiumPrefIcon(
-                  Icons.connected_tv_rounded,
-                ),
+                startAction: const OsmiumPrefIcon(Icons.connected_tv_rounded),
                 items: VirtualDisplayProjectionModes.fullLabels,
                 selectedIndex: s.virtualDisplayProjectionMode.clamp(0, 3),
                 onSelectedIndexChange: (i) {
@@ -2410,8 +2432,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                   final res = await app.broadcastLocalNotificationDetailed(
                     appName: 'Osmium Next',
                     title: '跨设备通知测试',
-                    body:
-                        '来自「${app.identity.deviceName}」的直连推送（验证码示例 849201）',
+                    body: '来自「${app.identity.deviceName}」的直连推送（验证码示例 849201）',
                     kind: 'test',
                     force: true,
                   );
@@ -2435,9 +2456,12 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 title: '通知历史保留上限',
                 startAction: const OsmiumPrefIcon(Icons.history_rounded),
                 items: const ['50 条', '100 条', '200 条', '500 条'],
-                selectedIndex: const [50, 100, 200, 500]
-                    .indexOf(s.notificationHistoryLimit)
-                    .clamp(0, 3),
+                selectedIndex: const [
+                  50,
+                  100,
+                  200,
+                  500,
+                ].indexOf(s.notificationHistoryLimit).clamp(0, 3),
                 onSelectedIndexChange: (i) {
                   const vals = [50, 100, 200, 500];
                   _update(s.copyWith(notificationHistoryLimit: vals[i]));
@@ -2599,8 +2623,20 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                 },
               ),
               const OsmiumCardDivider(),
+              MiuixOverlayDropdownPreference(
+                title: context.tr('语言'),
+                startAction: const OsmiumPrefIcon(Icons.language_rounded),
+                items: [context.tr('中文'), context.tr('英文')],
+                selectedIndex: s.languageCode.toLowerCase().startsWith('en')
+                    ? 1
+                    : 0,
+                onSelectedIndexChange: (i) {
+                  _update(s.copyWith(languageCode: i == 1 ? 'en-US' : 'zh-CN'));
+                },
+              ),
+              const OsmiumCardDivider(),
               MiuixBasicComponent(
-                title: '当前版本',
+                title: context.tr('当前版本'),
                 startAction: const OsmiumPrefIcon(Icons.info_outline_rounded),
                 endActions: [
                   MiuixText(
@@ -2634,12 +2670,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
         : const SizedBox.shrink();
 
     final tabletCategories = <(IconData, String, String, List<Widget>)>[
-      (
-        Icons.keyboard_rounded,
-        '操控与键盘',
-        '默认键盘 · 操控方式 · 滚轮',
-        [controlSection],
-      ),
+      (Icons.keyboard_rounded, '操控与键盘', '默认键盘 · 操控方式 · 滚轮', [controlSection]),
       (
         PlatformInfo.isMacOS
             ? Icons.laptop_mac_rounded
@@ -2768,7 +2799,9 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                                       alpha: 0.16,
                                                     )
                                                   : colors.surfaceContainer
-                                                      .withValues(alpha: 0.55),
+                                                        .withValues(
+                                                          alpha: 0.55,
+                                                        ),
                                               borderRadius:
                                                   BorderRadius.circular(15),
                                               border: Border.all(
@@ -2787,7 +2820,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                                   color: safeCatIdx == i
                                                       ? colors.primary
                                                       : colors
-                                                          .onSurfaceVariantSummary,
+                                                            .onSurfaceVariantSummary,
                                                 ),
                                                 const SizedBox(width: 12),
                                                 Expanded(
@@ -2813,7 +2846,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                                           color: safeCatIdx == i
                                                               ? colors.primary
                                                               : colors
-                                                                  .onSurface,
+                                                                    .onSurface,
                                                         ),
                                                       ),
                                                       const SizedBox(height: 2),
@@ -2906,7 +2939,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               left: 0,
               right: 0,
               child: OsmiumTopHeader(
-                title: '设置',
+                title: context.tr('设置'),
                 scrolled: _scrolled,
                 layout: layout,
                 actions: [
@@ -2926,7 +2959,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                         Icons.qr_code_scanner_rounded,
                         size: ui.topBarIconSize + 1,
                         color: colors.onSurface,
-                        semanticLabel: '扫码登录',
+                        semanticLabel: context.tr('扫码登录'),
                       ),
                     ),
                 ],
@@ -3056,10 +3089,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
             const SizedBox(height: 16),
             Row(
               children: [
-                MiuixTextButton(
-                  '恢复默认',
-                  onPressed: _resetNetworkConfigFields,
-                ),
+                MiuixTextButton('恢复默认', onPressed: _resetNetworkConfigFields),
                 const SizedBox(width: 8),
                 Expanded(
                   child: MiuixTextButton(
@@ -3106,10 +3136,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
             Row(
               children: [
                 Expanded(
-                  child: MiuixTextButton(
-                    '取消',
-                    onPressed: _dismissSelfName,
-                  ),
+                  child: MiuixTextButton('取消', onPressed: _dismissSelfName),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -3196,7 +3223,10 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildChangeEmailDialog(BuildContext context, AccountSessionData? acct) {
+  Widget _buildChangeEmailDialog(
+    BuildContext context,
+    AccountSessionData? acct,
+  ) {
     final theme = MiuixTheme.of(context);
     final colors = theme.colors;
     final isDark = theme.brightness == Brightness.dark;
@@ -3338,7 +3368,10 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
     );
   }
 
-  Widget _buildSetPasswordDialog(BuildContext context, AccountSessionData? acct) {
+  Widget _buildSetPasswordDialog(
+    BuildContext context,
+    AccountSessionData? acct,
+  ) {
     final theme = MiuixTheme.of(context);
     final colors = theme.colors;
     final isDark = theme.brightness == Brightness.dark;
@@ -3504,12 +3537,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
       onDismissRequest: _closeLogout,
       content: Row(
         children: [
-          Expanded(
-            child: MiuixTextButton(
-              '取消',
-              onPressed: _closeLogout,
-            ),
-          ),
+          Expanded(child: MiuixTextButton('取消', onPressed: _closeLogout)),
           const SizedBox(width: 10),
           Expanded(
             child: MiuixTextButton(
@@ -3571,10 +3599,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
           Row(
             children: [
               Expanded(
-                child: MiuixTextButton(
-                  '取消',
-                  onPressed: _cancelOAuthBindFlow,
-                ),
+                child: MiuixTextButton('取消', onPressed: _cancelOAuthBindFlow),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -4387,7 +4412,9 @@ class _LoggedInAccountCard extends StatelessWidget {
         : (acct.hasEmail && acct.email.isNotEmpty ? acct.email : 'Osmium用户');
     final emailSubtitle = !acct.hasEmail
         ? '未绑定邮箱'
-        : (acct.email.isNotEmpty && acct.email != displayName ? acct.email : '');
+        : (acct.email.isNotEmpty && acct.email != displayName
+              ? acct.email
+              : '');
     final profileComplete = acct.isProfileComplete;
     final canManageEmail = !acct.hasEmail || profileComplete;
     final canSetPassword = acct.hasEmail && !acct.hasPassword;
@@ -4654,11 +4681,7 @@ class _LoggedInAccountCard extends StatelessWidget {
                       ],
                       if (oauthBindings != null &&
                           oauthBindings!.hasAnyVisible) ...[
-                        for (final provider in const [
-                          'google',
-                          'qq',
-                          'wechat',
-                        ])
+                        for (final provider in const ['google', 'qq', 'wechat'])
                           if (oauthBindings!.isVisible(provider)) ...[
                             const OsmiumCardDivider(),
                             _buildOAuthBindingRow(
@@ -4703,9 +4726,7 @@ class _LoggedInAccountCard extends StatelessWidget {
     };
     final String trailingTag = isBound
         ? '已绑定'
-        : (!profileComplete
-              ? (acct.hasEmail ? '需先设密码' : '请先完善账号')
-              : '去绑定');
+        : (!profileComplete ? (acct.hasEmail ? '需先设密码' : '请先完善账号') : '去绑定');
 
     return _AccountDropdownItem(
       leading: Opacity(opacity: enabled ? 1.0 : 0.45, child: brandIcon),

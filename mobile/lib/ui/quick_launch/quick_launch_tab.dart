@@ -7,6 +7,7 @@ import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/layout/device_form_factor.dart';
+import '../../core/localization/app_localizations.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
 import '../../core/theme/osmium_motion.dart';
@@ -68,9 +69,7 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
         .toList(growable: false);
     if (eligibleHosts.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('暂无已在线且开启「快速启动」的电脑设备，请先在电脑端启用快速启动'),
-        ),
+        const SnackBar(content: Text('暂无已在线且开启「快速启动」的电脑设备，请先在电脑端启用快速启动')),
       );
       return;
     }
@@ -88,7 +87,10 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
     );
   }
 
-  Future<void> _confirmDeleteApp(AppController app, QuickLaunchAppDto item) async {
+  Future<void> _confirmDeleteApp(
+    AppController app,
+    QuickLaunchAppDto item,
+  ) async {
     OsmiumHaptics.selection();
     final confirm = await showDialog<bool>(
       context: context,
@@ -122,9 +124,8 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
   }
 
   Future<void> _openLogin() async {
-    await Navigator.of(context).push<bool>(
-      MaterialPageRoute(builder: (_) => const LoginPage()),
-    );
+    await Navigator.of(context)
+        .push<bool>(MaterialPageRoute(builder: (_) => const LoginPage()));
   }
 
   void _dismissLaunchDialog() {
@@ -211,7 +212,8 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
     final headerHeight = topPad + ui.topBarHeight;
     final allApps = app.quickLaunchApps;
     // Build unique device filter pills across all configured devices (Device A, Device B, ...)
-    final deviceMap = <String, ({String id, String name, bool online, int count})>{};
+    final deviceMap =
+        <String, ({String id, String name, bool online, int count})>{};
     for (final item in allApps) {
       final norm = DeviceIdentity.normalizeDeviceId(item.deviceId);
       final liveDev = app.findAccountDevice(item.deviceId);
@@ -229,23 +231,25 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
       _selectedDeviceId = '';
     }
     final q = _searchQuery.trim().toLowerCase();
-    final apps = allApps.where((item) {
-      if (_selectedDeviceId.isNotEmpty &&
-          DeviceIdentity.normalizeDeviceId(item.deviceId) !=
-              _selectedDeviceId) {
-        return false;
-      }
-      if (q.isNotEmpty) {
-        final devName =
-            (app.findAccountDevice(item.deviceId)?.displayName ??
-                    item.deviceName)
-                .toLowerCase();
-        if (!item.name.toLowerCase().contains(q) && !devName.contains(q)) {
-          return false;
-        }
-      }
-      return true;
-    }).toList(growable: false);
+    final apps = allApps
+        .where((item) {
+          if (_selectedDeviceId.isNotEmpty &&
+              DeviceIdentity.normalizeDeviceId(item.deviceId) !=
+                  _selectedDeviceId) {
+            return false;
+          }
+          if (q.isNotEmpty) {
+            final devName =
+                (app.findAccountDevice(item.deviceId)?.displayName ??
+                        item.deviceName)
+                    .toLowerCase();
+            if (!item.name.toLowerCase().contains(q) && !devName.contains(q)) {
+              return false;
+            }
+          }
+          return true;
+        })
+        .toList(growable: false);
 
     return MiuixScaffold(
       content: (_) {
@@ -276,8 +280,11 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                 refreshTexts: const ['下拉刷新', '松开刷新', '刷新中…', '已刷新'],
                 child: Center(
                   child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: layout.contentMaxWidth),
-                    child: (layout.useTwoPaneDetail &&
+                    constraints: BoxConstraints(
+                      maxWidth: layout.contentMaxWidth,
+                    ),
+                    child:
+                        (layout.useTwoPaneDetail &&
                             app.isLoggedIn &&
                             allApps.isNotEmpty)
                         ? Row(
@@ -391,8 +398,10 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                                         onPressed: () => unawaited(
                                           _openAddQuickAppSheet(app),
                                         ),
-                                        colors: MiuixButtonDefaults
-                                            .buttonColorsPrimary(context),
+                                        colors:
+                                            MiuixButtonDefaults.buttonColorsPrimary(
+                                              context,
+                                            ),
                                       ),
                                     ),
                                   ],
@@ -417,8 +426,7 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                                                 icon: Icons
                                                     .filter_list_off_rounded,
                                                 title: '当前筛选下无匹配程序',
-                                                subtitle:
-                                                    '可切换「全部设备」或清空关键词查看所有已配置的快捷启动项。',
+                                                subtitle: '可切换「全部设备」或清空关键词查看所有已配置的快捷启动项。',
                                                 actionLabel: '显示全部',
                                                 onAction: () {
                                                   _searchCtrl.clear();
@@ -444,70 +452,59 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                                                         crossAxisSpacing: 16,
                                                         childAspectRatio: 0.84,
                                                       ),
-                                                  delegate:
-                                                      SliverChildBuilderDelegate(
-                                                        (context, index) {
-                                                          final item =
-                                                              apps[index];
-                                                          final liveDev = app
-                                                              .findAccountDevice(
-                                                                item.deviceId,
-                                                              );
-                                                          final isCached =
-                                                              liveDev != null ||
-                                                              (app.refreshingDevices &&
-                                                                  item.deviceCached);
-                                                          final online =
-                                                              liveDev
-                                                                  ?.isOnline ??
-                                                              (isCached &&
-                                                                  item.deviceOnline);
-                                                          final enabled =
-                                                              liveDev
-                                                                  ?.allowQuickLaunch ??
-                                                              (isCached &&
-                                                                  item.allowQuickLaunch);
-                                                          final allowRemote =
-                                                              liveDev
-                                                                  ?.allowRemote ??
-                                                              (isCached &&
-                                                                  item.allowRemote);
-                                                          final busy =
-                                                              liveDev
-                                                                  ?.isBeingControlled ??
-                                                              false;
-                                                          final deviceName =
-                                                              liveDev
-                                                                  ?.displayName ??
-                                                              item.deviceName;
-                                                          return _LauncherIconTile(
-                                                            key: _tileKey(
-                                                              item.id,
-                                                            ),
-                                                            app: item,
-                                                            ui: ui,
-                                                            deviceName:
-                                                                deviceName,
-                                                            isCached: isCached,
-                                                            isOnline: online,
-                                                            isEnabled: enabled,
-                                                            allowRemote:
-                                                                allowRemote,
-                                                            isBusy: busy,
-                                                            isDark: isDark,
-                                                            onTap: () =>
-                                                                _handleAppTap(
-                                                                  item,
-                                                                ),
-                                                            onLongPress: () =>
-                                                                _confirmDeleteApp(
-                                                                  app,
-                                                                  item,
-                                                                ),
-                                                          );
-                                                        },
-                                                        childCount: apps.length,
-                                                      ),
+                                                  delegate: SliverChildBuilderDelegate((
+                                                    context,
+                                                    index,
+                                                  ) {
+                                                    final item = apps[index];
+                                                    final liveDev = app
+                                                        .findAccountDevice(
+                                                          item.deviceId,
+                                                        );
+                                                    final isCached =
+                                                        liveDev != null ||
+                                                        (app.refreshingDevices &&
+                                                            item.deviceCached);
+                                                    final online =
+                                                        liveDev?.isOnline ??
+                                                        (isCached &&
+                                                            item.deviceOnline);
+                                                    final enabled =
+                                                        liveDev
+                                                            ?.allowQuickLaunch ??
+                                                        (isCached &&
+                                                            item.allowQuickLaunch);
+                                                    final allowRemote =
+                                                        liveDev?.allowRemote ??
+                                                        (isCached &&
+                                                            item.allowRemote);
+                                                    final busy =
+                                                        liveDev
+                                                            ?.isBeingControlled ??
+                                                        false;
+                                                    final deviceName =
+                                                        liveDev?.displayName ??
+                                                        item.deviceName;
+                                                    return _LauncherIconTile(
+                                                      key: _tileKey(item.id),
+                                                      app: item,
+                                                      ui: ui,
+                                                      deviceName: deviceName,
+                                                      isCached: isCached,
+                                                      isOnline: online,
+                                                      isEnabled: enabled,
+                                                      allowRemote: allowRemote,
+                                                      isBusy: busy,
+                                                      isDark: isDark,
+                                                      onTap: () =>
+                                                          _handleAppTap(item),
+                                                      onLongPress: () =>
+                                                          _confirmDeleteApp(
+                                                            app,
+                                                            item,
+                                                          ),
+                                                    );
+                                                  }, childCount: apps.length),
                                                 );
                                               },
                                             ),
@@ -641,8 +638,7 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                                         child: _EmptyPromptCard(
                                           icon: Icons.apps_rounded,
                                           title: '登录账号以聚合多设备快速启动',
-                                          subtitle:
-                                              '登录同一账户后，可把多台电脑上的常用游戏与应用集合在同一面板，一键直达目标设备。',
+                                          subtitle: '登录同一账户后，可把多台电脑上的常用游戏与应用集合在同一面板，一键直达目标设备。',
                                           actionLabel: '前往登录',
                                           onAction: _openLogin,
                                         ),
@@ -671,8 +667,7 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                                         child: _EmptyPromptCard(
                                           icon: Icons.rocket_launch_rounded,
                                           title: '暂无快速启动程序',
-                                          subtitle:
-                                              '点击右上角「+」即可直接选择任意在线电脑并浏览添加程序，所有设备的应用都会汇总于此。',
+                                          subtitle: '点击右上角「+」即可直接选择任意在线电脑并浏览添加程序，所有设备的应用都会汇总于此。',
                                           actionLabel: '添加程序',
                                           onAction: () => unawaited(
                                             _openAddQuickAppSheet(app),
@@ -716,60 +711,58 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
                                                       ? 0.82
                                                       : 0.72,
                                                 ),
-                                            delegate:
-                                                SliverChildBuilderDelegate((
-                                                  context,
-                                                  index,
-                                                ) {
-                                                  final item = apps[index];
-                                                  final liveDev = app
-                                                      .findAccountDevice(
-                                                        item.deviceId,
-                                                      );
-                                                  final isCached =
-                                                      liveDev != null ||
-                                                      (app.refreshingDevices &&
-                                                          item.deviceCached);
-                                                  final online =
-                                                      liveDev?.isOnline ??
-                                                      (isCached &&
-                                                          item.deviceOnline);
-                                                  final enabled =
-                                                      liveDev
-                                                          ?.allowQuickLaunch ??
-                                                      (isCached &&
-                                                          item.allowQuickLaunch);
-                                                  final allowRemote =
-                                                      liveDev?.allowRemote ??
-                                                      (isCached &&
-                                                          item.allowRemote);
-                                                  final busy =
-                                                      liveDev
-                                                          ?.isBeingControlled ??
-                                                      false;
-                                                  final deviceName =
-                                                      liveDev?.displayName ??
-                                                      item.deviceName;
-                                                  return _LauncherIconTile(
-                                                    key: _tileKey(item.id),
-                                                    app: item,
-                                                    ui: ui,
-                                                    deviceName: deviceName,
-                                                    isCached: isCached,
-                                                    isOnline: online,
-                                                    isEnabled: enabled,
-                                                    allowRemote: allowRemote,
-                                                    isBusy: busy,
-                                                    isDark: isDark,
-                                                    onTap: () =>
-                                                        _handleAppTap(item),
-                                                    onLongPress: () =>
-                                                        _confirmDeleteApp(
-                                                          app,
-                                                          item,
-                                                        ),
-                                                  );
-                                                }, childCount: apps.length),
+                                            delegate: SliverChildBuilderDelegate(
+                                              (context, index) {
+                                                final item = apps[index];
+                                                final liveDev = app
+                                                    .findAccountDevice(
+                                                      item.deviceId,
+                                                    );
+                                                final isCached =
+                                                    liveDev != null ||
+                                                    (app.refreshingDevices &&
+                                                        item.deviceCached);
+                                                final online =
+                                                    liveDev?.isOnline ??
+                                                    (isCached &&
+                                                        item.deviceOnline);
+                                                final enabled =
+                                                    liveDev?.allowQuickLaunch ??
+                                                    (isCached &&
+                                                        item.allowQuickLaunch);
+                                                final allowRemote =
+                                                    liveDev?.allowRemote ??
+                                                    (isCached &&
+                                                        item.allowRemote);
+                                                final busy =
+                                                    liveDev
+                                                        ?.isBeingControlled ??
+                                                    false;
+                                                final deviceName =
+                                                    liveDev?.displayName ??
+                                                    item.deviceName;
+                                                return _LauncherIconTile(
+                                                  key: _tileKey(item.id),
+                                                  app: item,
+                                                  ui: ui,
+                                                  deviceName: deviceName,
+                                                  isCached: isCached,
+                                                  isOnline: online,
+                                                  isEnabled: enabled,
+                                                  allowRemote: allowRemote,
+                                                  isBusy: busy,
+                                                  isDark: isDark,
+                                                  onTap: () =>
+                                                      _handleAppTap(item),
+                                                  onLongPress: () =>
+                                                      _confirmDeleteApp(
+                                                        app,
+                                                        item,
+                                                      ),
+                                                );
+                                              },
+                                              childCount: apps.length,
+                                            ),
                                           );
                                         },
                                       ),
@@ -785,7 +778,7 @@ class _QuickLaunchTabState extends ConsumerState<QuickLaunchTab> {
               left: 0,
               right: 0,
               child: OsmiumTopHeader(
-                title: '快速启动',
+                title: context.tr('快速启动'),
                 scrolled: _scrolled,
                 layout: layout,
                 actions: [
@@ -926,7 +919,9 @@ class _TabletDeviceFilterTile extends StatelessWidget {
               Icon(
                 Icons.apps_rounded,
                 size: 18,
-                color: selected ? colors.primary : colors.onSurfaceVariantSummary,
+                color: selected
+                    ? colors.primary
+                    : colors.onSurfaceVariantSummary,
               ),
               const SizedBox(width: 9),
             ],
@@ -1048,90 +1043,90 @@ class _LauncherIconTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(isLarge ? 22 : 18),
         feedbackType: MiuixPressFeedbackType.sink,
         sinkAmount: 0.93,
-      child: Opacity(
-        opacity: isCacheLost ? 1.0 : (ready ? 1.0 : 0.66),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: tileSize,
-              height: tileSize,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Container(
-                    width: tileSize,
-                    height: tileSize,
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? const Color(0xFF2B2B2E)
-                          : const Color(0xFFFFFFFF),
-                      borderRadius: BorderRadius.circular(isLarge ? 20 : 16),
-                      border: Border.all(
-                        color: OsmiumColors.cardBorder(isDark),
-                        width: 0.9,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: OsmiumColors.cardShadow(isDark),
-                          blurRadius: 10,
-                          offset: const Offset(0, 3),
-                        ),
-                      ],
-                    ),
-                    alignment: Alignment.center,
-                    child: iconVisual,
-                  ),
-                  Positioned(
-                    right: -2,
-                    bottom: -2,
-                    child: Container(
-                      width: isLarge ? 16 : 13,
-                      height: isLarge ? 16 : 13,
+        child: Opacity(
+          opacity: isCacheLost ? 1.0 : (ready ? 1.0 : 0.66),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: tileSize,
+                height: tileSize,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Container(
+                      width: tileSize,
+                      height: tileSize,
                       decoration: BoxDecoration(
-                        color: dotColor,
-                        shape: BoxShape.circle,
+                        color: isDark
+                            ? const Color(0xFF2B2B2E)
+                            : const Color(0xFFFFFFFF),
+                        borderRadius: BorderRadius.circular(isLarge ? 20 : 16),
                         border: Border.all(
-                          color: colors.background,
-                          width: 2.2,
+                          color: OsmiumColors.cardBorder(isDark),
+                          width: 0.9,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: OsmiumColors.cardShadow(isDark),
+                            blurRadius: 10,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      alignment: Alignment.center,
+                      child: iconVisual,
+                    ),
+                    Positioned(
+                      right: -2,
+                      bottom: -2,
+                      child: Container(
+                        width: isLarge ? 16 : 13,
+                        height: isLarge ? 16 : 13,
+                        decoration: BoxDecoration(
+                          color: dotColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: colors.background,
+                            width: 2.2,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            SizedBox(height: isLarge ? 9 : 7),
-            Text(
-              app.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontFamily: OsmiumTheme.fontFamily,
-                fontSize: isLarge ? 14 : 12,
-                fontWeight: FontWeight.w500,
-                height: 1.25,
-                color: colors.onSurface,
+              SizedBox(height: isLarge ? 9 : 7),
+              Text(
+                app.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontFamily: OsmiumTheme.fontFamily,
+                  fontSize: isLarge ? 14 : 12,
+                  fontWeight: FontWeight.w500,
+                  height: 1.25,
+                  color: colors.onSurface,
+                ),
               ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              deviceName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontFamily: OsmiumTheme.fontFamily,
-                fontSize: isLarge ? 11.5 : 10,
-                height: 1.2,
-                color: colors.onSurface.withValues(alpha: 0.54),
+              const SizedBox(height: 2),
+              Text(
+                deviceName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontFamily: OsmiumTheme.fontFamily,
+                  fontSize: isLarge ? 11.5 : 10,
+                  height: 1.2,
+                  color: colors.onSurface.withValues(alpha: 0.54),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-    ),
     );
   }
 }
@@ -1374,8 +1369,8 @@ class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
   }
 
   Future<void> _save() async {
-    final exePath = (_validatedPath.isNotEmpty ? _validatedPath : _pathCtrl.text)
-        .trim();
+    final exePath =
+        (_validatedPath.isNotEmpty ? _validatedPath : _pathCtrl.text).trim();
     final name = _nameCtrl.text.trim();
     if (exePath.isEmpty || name.isEmpty) {
       setState(() => _error = '请选择程序并填写显示名称');
@@ -1394,9 +1389,8 @@ class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
     if (!mounted) return;
     if (res.ok) {
       Navigator.of(context).pop();
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('已添加「$name」至快速启动')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已添加「$name」至快速启动')));
     } else {
       setState(() {
         _saving = false;
@@ -1623,7 +1617,10 @@ class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
                         children: [
                           CircularProgressIndicator(strokeWidth: 2),
                           SizedBox(height: 8),
-                          Text('正在扫描目标电脑已安装程序…', style: TextStyle(fontSize: 12)),
+                          Text(
+                            '正在扫描目标电脑已安装程序…',
+                            style: TextStyle(fontSize: 12),
+                          ),
                         ],
                       ),
                     )
@@ -1632,12 +1629,16 @@ class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
                       final filtered = q.isEmpty
                           ? _scannedApps
                           : _scannedApps
-                              .where((a) {
-                                final n = (a['name'] ?? '').toString().toLowerCase();
-                                final p = (a['exePath'] ?? '').toString().toLowerCase();
-                                return n.contains(q) || p.contains(q);
-                              })
-                              .toList(growable: false);
+                                .where((a) {
+                                  final n = (a['name'] ?? '')
+                                      .toString()
+                                      .toLowerCase();
+                                  final p = (a['exePath'] ?? '')
+                                      .toString()
+                                      .toLowerCase();
+                                  return n.contains(q) || p.contains(q);
+                                })
+                                .toList(growable: false);
                       if (filtered.isEmpty) {
                         return Center(
                           child: Text(
@@ -1660,7 +1661,8 @@ class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
                           final iconBytes = _tryDecodeIcon(
                             (app['iconData'] ?? '').toString(),
                           );
-                          final isSelected = _validatedPath.isNotEmpty &&
+                          final isSelected =
+                              _validatedPath.isNotEmpty &&
                               _validatedPath.toLowerCase() ==
                                   exePath.toLowerCase();
                           return ListTile(
@@ -1797,10 +1799,7 @@ class _AddRemoteQuickAppSheetState extends State<_AddRemoteQuickAppSheet> {
           const SizedBox(height: 8),
           TextField(
             controller: _nameCtrl,
-            decoration: const InputDecoration(
-              labelText: '显示名称',
-              isDense: true,
-            ),
+            decoration: const InputDecoration(labelText: '显示名称', isDense: true),
           ),
           if (_error.isNotEmpty) ...[
             const SizedBox(height: 6),

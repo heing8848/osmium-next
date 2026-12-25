@@ -7,6 +7,7 @@ import 'package:flutter_miuix/miuix.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/osmium_constants.dart';
+import '../../core/localization/app_localizations.dart';
 import '../../core/models/account_models.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
@@ -142,7 +143,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       case 'qq':
         return 'QQ';
       case 'wechat':
-        return '微信';
+        return context.tr('微信');
       default:
         return provider;
     }
@@ -199,7 +200,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     if (!res.ok || res.data == null || res.data!.authorizeUrl.isEmpty) {
       setState(() {
         _oauthBusy = false;
-        _error = res.message.isNotEmpty ? res.message : '发起登录失败，请重试';
+        _error = res.message.isNotEmpty
+            ? res.message
+            : context.tr('发起登录失败，请重试');
       });
       return;
     }
@@ -215,7 +218,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       _stopOAuthPolling(cancelRemote: true);
       setState(() {
         _oauthBusy = false;
-        _error = '未能打开浏览器，请检查系统默认浏览器设置';
+        _error = context.tr('未能打开浏览器，请检查系统默认浏览器设置');
       });
       return;
     }
@@ -278,7 +281,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
         setState(() {
           _oauthDialogVisible = false;
           _oauthBusy = false;
-          _error = res.message.isNotEmpty ? res.message : '登录授权未完成，请重试';
+          _error = res.message.isNotEmpty
+              ? res.message
+              : context.tr('登录授权未完成，请重试');
         });
       }
     } finally {
@@ -360,7 +365,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     if (_twoFaSubmitting || _twoFaToken.isEmpty) return;
     final digits = _twoFaCtrl.text.replaceAll(RegExp(r'\D'), '');
     if (digits.length != 6) {
-      setState(() => _twoFaError = '请输入6位动态验证码');
+      setState(() => _twoFaError = context.tr('请输入6位动态验证码'));
       return;
     }
     OsmiumHaptics.confirm();
@@ -398,12 +403,16 @@ class _LoginPageState extends ConsumerState<LoginPage> {
           _twoFaVisible = false;
           _twoFaToken = '';
           _twoFaError = null;
-          _error = res.message.isNotEmpty ? res.message : '两步验证已超时，请重新登录';
+          _error = res.message.isNotEmpty
+              ? res.message
+              : context.tr('两步验证已超时，请重新登录');
         });
         return;
       }
       setState(
-        () => _twoFaError = res.message.isNotEmpty ? res.message : '动态验证码不正确，请重试',
+        () => _twoFaError = res.message.isNotEmpty
+            ? res.message
+            : context.tr('动态验证码不正确，请重试'),
       );
     } finally {
       if (mounted) setState(() => _twoFaSubmitting = false);
@@ -500,7 +509,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
   }
 
   void _dismissRecoveryDialog() {
-    if (!_recoveryVisible || _recoverySubmitting || _recoverySendingCode) return;
+    if (!_recoveryVisible || _recoverySubmitting || _recoverySendingCode)
+      return;
     FocusScope.of(context).unfocus();
     setState(() {
       _recoveryVisible = false;
@@ -720,9 +730,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
             _error = null;
             _passwordCtrl.clear();
           });
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            const SnackBar(content: Text('密码已重置，请使用新密码登录')),
-          );
+          ScaffoldMessenger.maybeOf(context)
+              ?.showSnackBar(const SnackBar(content: Text('密码已重置，请使用新密码登录')));
           return;
         }
         setState(() {
@@ -831,7 +840,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
           Navigator.of(context).pop(true);
         } else {
           setState(
-            () => _error = res.message.isNotEmpty ? res.message : '登录失败',
+            () => _error = res.message.isNotEmpty
+                ? res.message
+                : context.tr('登录失败'),
           );
         }
       }
@@ -955,7 +966,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                               const SizedBox(height: 16),
                               MiuixTextField(
                                 controller: _emailCtrl,
-                                label: '邮箱',
+                                label: context.tr('邮箱'),
                                 singleLine: true,
                                 colors: fieldColors,
                                 cornerRadius: OsmiumFieldDefaults.cornerRadius,
@@ -973,7 +984,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                                     const SizedBox(height: 10),
                                     MiuixTextField(
                                       controller: _usernameCtrl,
-                                      label: '昵称',
+                                      label: context.tr('昵称'),
                                       singleLine: true,
                                       colors: fieldColors,
                                       cornerRadius:
@@ -988,7 +999,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                                         Expanded(
                                           child: MiuixTextField(
                                             controller: _codeCtrl,
-                                            label: '验证码',
+                                            label: context.tr('验证码'),
                                             singleLine: true,
                                             colors: fieldColors,
                                             cornerRadius: OsmiumFieldDefaults
@@ -1028,7 +1039,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                               const SizedBox(height: 10),
                               MiuixTextField(
                                 controller: _passwordCtrl,
-                                label: '密码',
+                                label: context.tr('密码'),
                                 singleLine: true,
                                 colors: fieldColors,
                                 cornerRadius: OsmiumFieldDefaults.cornerRadius,
@@ -1076,7 +1087,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                                       children: [
                                         Expanded(
                                           child: MiuixText(
-                                            '当前无法连接到服务器，暂不支持登录，请检查网络后重试。',
+                                            context.tr(
+                                              '当前无法连接到服务器，暂不支持登录，请检查网络后重试。',
+                                            ),
                                             style: theme.textStyles.body2,
                                             color: OsmiumColors.dangerFg(
                                               isDark,
@@ -1085,7 +1098,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                                         ),
                                         const SizedBox(width: 8),
                                         MiuixTextButton(
-                                          '重试',
+                                          context.tr('重试'),
                                           enabled: !_checkingAuthApi,
                                           onPressed: _checkAuthAvailability,
                                           minHeight: 32,
@@ -1157,7 +1170,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                                           ),
                                         )
                                       : Text(
-                                          _isRegister ? '注册并登录' : '登录',
+                                          _isRegister
+                                              ? context.tr('注册并登录')
+                                              : context.tr('登录'),
                                           key: const ValueKey('idle'),
                                         ),
                                 ),
@@ -1167,7 +1182,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                                 child: Padding(
                                   padding: const EdgeInsets.only(top: 10),
                                   child: MiuixTextButton(
-                                    '使用登录密钥登录',
+                                    context.tr('使用登录密钥登录'),
                                     enabled:
                                         _canLogin &&
                                         !_submitting &&
@@ -1272,7 +1287,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
             ),
             MiuixOverlayDialog(
               show: _oauthDialogVisible,
-              title: '使用${_oauthProviderLabel(_oauthProvider)}登录',
+              title:
+                  '${context.tr('使用')}${_oauthProviderLabel(_oauthProvider)}${context.tr('登录')}',
               onDismissRequest: _cancelOAuthFlow,
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1293,7 +1309,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   ),
                   const SizedBox(height: 8),
                   MiuixText(
-                    '请在浏览器中完成${_oauthProviderLabel(_oauthProvider)}登录授权，完成后将自动返回Osmium。',
+                    '${context.tr('请在浏览器中完成')}${_oauthProviderLabel(_oauthProvider)}${context.tr('登录授权，完成后将自动返回Osmium。')}',
                     style: theme.textStyles.body2,
                     color: colors.onSurfaceVariantSummary,
                     textAlign: TextAlign.center,
@@ -1303,14 +1319,14 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     children: [
                       Expanded(
                         child: MiuixTextButton(
-                          '取消',
+                          context.tr('取消'),
                           onPressed: _cancelOAuthFlow,
                         ),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: MiuixTextButton(
-                          '重新打开',
+                          context.tr('重新打开'),
                           onPressed: () {
                             final url = _oauthSession?.authorizeUrl;
                             if (url != null && url.isNotEmpty) {
@@ -1347,7 +1363,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 
     return MiuixOverlayDialog(
       show: _loginKeyVisible,
-      title: '使用登录密钥登录',
+      title: context.tr('使用登录密钥登录'),
       onDismissRequest: _dismissLoginKeyDialog,
       content: SingleChildScrollView(
         child: Column(
@@ -1355,7 +1371,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             MiuixText(
-              '输入已创建的登录密钥即可快速登录账号。',
+              context.tr('输入已创建的登录密钥即可快速登录账号。'),
               style: theme.textStyles.body2,
               color: colors.onSurfaceVariantSummary,
             ),
@@ -1364,7 +1380,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
               cornerRadius: OsmiumFieldDefaults.cornerRadius,
               insideMargin: OsmiumFieldDefaults.floatingMargin,
               controller: _loginKeyCtrl,
-              label: '登录密钥',
+              label: context.tr('登录密钥'),
               singleLine: true,
               obscureText: _obscureLoginKey,
               autofocus: true,
@@ -1441,7 +1457,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 
     return MiuixOverlayDialog(
       show: _twoFaVisible,
-      title: '两步验证',
+      title: context.tr('两步验证'),
       onDismissRequest: _dismissTwoFaDialog,
       content: SingleChildScrollView(
         child: Column(
@@ -1449,7 +1465,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             MiuixText(
-              '当前账号已开启2FA，请输入身份验证器中的6位动态验证码。',
+              context.tr('当前账号已开启2FA，请输入身份验证器中的6位动态验证码。'),
               style: theme.textStyles.body2,
               color: colors.onSurfaceVariantSummary,
             ),
@@ -1458,7 +1474,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
               cornerRadius: OsmiumFieldDefaults.cornerRadius,
               insideMargin: OsmiumFieldDefaults.floatingMargin,
               controller: _twoFaCtrl,
-              label: '6位动态验证码',
+              label: context.tr('6位动态验证码'),
               singleLine: true,
               autofocus: true,
               keyboardType: TextInputType.number,
@@ -1499,7 +1515,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: MiuixTextButton(
-                    _twoFaSubmitting ? '验证中…' : '验证并登录',
+                    _twoFaSubmitting ? context.tr('验证中…') : context.tr('验证并登录'),
                     enabled: !_twoFaSubmitting,
                     onPressed: _submitTwoFa,
                     colors: MiuixButtonDefaults.buttonColorsPrimary(context),
@@ -1523,7 +1539,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 
     return MiuixOverlayDialog(
       show: _recoveryVisible,
-      title: '找回账号',
+      title: context.tr('找回账号'),
       onDismissRequest: _dismissRecoveryDialog,
       content: SingleChildScrollView(
         child: Column(
@@ -1532,7 +1548,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
           children: [
             if (_recoveryStep == 0) ...[
               MiuixText(
-                '输入账号邮箱或保密邮箱',
+                context.tr('输入账号邮箱或保密邮箱'),
                 style: theme.textStyles.body2,
                 color: colors.onSurfaceVariantSummary,
               ),
@@ -1541,7 +1557,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                 cornerRadius: OsmiumFieldDefaults.cornerRadius,
                 insideMargin: OsmiumFieldDefaults.floatingMargin,
                 controller: _recoveryLookupCtrl,
-                label: '邮箱地址',
+                label: context.tr('邮箱地址'),
                 singleLine: true,
                 keyboardType: TextInputType.emailAddress,
                 textInputAction: TextInputAction.done,
@@ -1550,7 +1566,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
             ] else if (_recoveryStep == 1) ...[
               if (_recoveryChannels.length > 1) ...[
                 MiuixText(
-                  '验证邮箱',
+                  context.tr('验证邮箱'),
                   style: theme.textStyles.footnote1,
                   color: colors.onSurfaceVariantSummary,
                 ),
@@ -1561,7 +1577,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                       if (i > 0) const SizedBox(width: 8),
                       Expanded(
                         child: MiuixTextButton(
-                          _recoveryChannels[i].isRecovery ? '保密邮箱' : '主邮箱',
+                          _recoveryChannels[i].isRecovery
+                              ? context.tr('保密邮箱')
+                              : context.tr('主邮箱'),
                           onPressed: () {
                             setState(() {
                               _recoveryChannelIdx = i;
@@ -1585,7 +1603,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
               ],
               if (isRecChannel) ...[
                 MiuixText(
-                  '验证后操作',
+                  context.tr('验证后操作'),
                   style: theme.textStyles.footnote1,
                   color: colors.onSurfaceVariantSummary,
                 ),
@@ -1594,7 +1612,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   children: [
                     Expanded(
                       child: MiuixTextButton(
-                        '重置密码',
+                        context.tr('重置密码'),
                         onPressed: () =>
                             setState(() => _recoveryActionLogin = false),
                         minHeight: 36,
@@ -1606,7 +1624,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: MiuixTextButton(
-                        '登录账号',
+                        context.tr('登录账号'),
                         onPressed: () =>
                             setState(() => _recoveryActionLogin = true),
                         minHeight: 36,
@@ -1620,7 +1638,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                 const SizedBox(height: 10),
               ],
               MiuixText(
-                '接收邮箱：${ch?.masked ?? ''}',
+                '${context.tr('接收邮箱：')}${ch?.masked ?? ''}',
                 style: theme.textStyles.body2,
                 color: colors.onSurface,
               ),
@@ -1629,7 +1647,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                 cornerRadius: OsmiumFieldDefaults.cornerRadius,
                 insideMargin: OsmiumFieldDefaults.floatingMargin,
                 controller: _recoveryConfirmEmailCtrl,
-                label: '确认完整邮箱',
+                label: context.tr('确认完整邮箱'),
                 singleLine: true,
                 keyboardType: TextInputType.emailAddress,
                 textInputAction: TextInputAction.done,
@@ -1637,7 +1655,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
               ),
             ] else ...[
               MiuixText(
-                '验证码已发送至 ${ch?.masked ?? ''}',
+                '${context.tr('验证码已发送至')}${ch?.masked ?? ''}',
                 style: theme.textStyles.body2,
                 color: colors.onSurfaceVariantSummary,
               ),
@@ -1649,7 +1667,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                       cornerRadius: OsmiumFieldDefaults.cornerRadius,
                       insideMargin: OsmiumFieldDefaults.floatingMargin,
                       controller: _recoveryOtpCtrl,
-                      label: '6位邮箱验证码',
+                      label: context.tr('6位邮箱验证码'),
                       singleLine: true,
                       keyboardType: TextInputType.number,
                       textInputAction: isLoginAction
@@ -1664,7 +1682,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   MiuixTextButton(
                     _recoveryCooldown > 0
                         ? '${_recoveryCooldown}s'
-                        : (_recoverySendingCode ? '…' : '重发'),
+                        : (_recoverySendingCode ? '…' : context.tr('重发')),
                     enabled: !_recoverySendingCode && _recoveryCooldown == 0,
                     onPressed: () => _sendRecoveryCode(advanceOnSuccess: false),
                     minHeight: 44,
@@ -1677,7 +1695,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   cornerRadius: OsmiumFieldDefaults.cornerRadius,
                   insideMargin: OsmiumFieldDefaults.floatingMargin,
                   controller: _recoveryNewPwdCtrl,
-                  label: '新密码（8-128位）',
+                  label: context.tr('新密码（8-128位）'),
                   singleLine: true,
                   obscureText: _obscureRecPwd,
                   textInputAction: TextInputAction.next,
@@ -1700,7 +1718,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   cornerRadius: OsmiumFieldDefaults.cornerRadius,
                   insideMargin: OsmiumFieldDefaults.floatingMargin,
                   controller: _recoveryConfirmPwdCtrl,
-                  label: '确认新密码',
+                  label: context.tr('确认新密码'),
                   singleLine: true,
                   obscureText: _obscureRecConfirmPwd,
                   textInputAction: TextInputAction.done,
@@ -1775,7 +1793,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                                           : '发送验证码'))
                               : (_recoverySubmitting
                                     ? '提交中…'
-                                    : (isLoginAction ? '登录' : '重置密码'))),
+                                    : (isLoginAction
+                                          ? '登录'
+                                          : context.tr('重置密码')))),
                     enabled:
                         !_recoverySubmitting &&
                         !_recoverySendingCode &&
@@ -1840,7 +1860,7 @@ class _OAuthProviderButton extends StatelessWidget {
           const SizedBox(width: 6),
           Flexible(
             child: Text(
-              label,
+              context.tr(label),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -2064,7 +2084,7 @@ class _ModeToggleState extends State<_ModeToggle>
             children: [
               Expanded(
                 child: _TabPill(
-                  label: '登录',
+                  label: context.tr('登录'),
                   register: false,
                   animation: _slide,
                   onTap: () => _select(false),
@@ -2072,7 +2092,7 @@ class _ModeToggleState extends State<_ModeToggle>
               ),
               Expanded(
                 child: _TabPill(
-                  label: '注册',
+                  label: context.tr('注册'),
                   register: true,
                   animation: _slide,
                   onTap: () => _select(true),
@@ -2116,7 +2136,7 @@ class _TabPill extends StatelessWidget {
           final double active = register ? value : 1 - value;
           return Center(
             child: Text(
-              label,
+              context.tr(label),
               style: TextStyle(
                 fontFamily: OsmiumTheme.fontFamily,
                 fontSize: 14,

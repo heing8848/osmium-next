@@ -4,17 +4,18 @@ class OsmiumConstants {
   static const String defaultSignalingUrl = 'wss://api.osmiumremote.org';
   static const String defaultApiBaseUrl = 'https://api.osmiumremote.org';
   static const String protocolVersion = '1.3.0.0';
-  static const String displayVersion = 'next-2.33';
+  static const String displayVersion = 'next-3.0';
   static const String defaultGitHubUpdateRepo = 'heing8848/osmium-next';
   static const String minimumSupportedVersion = '1.3.0.0';
   static const String userAgent = 'Osmium-Mobile/1.3.0.0';
+  static const String clientVersionHeader = 'X-Client-Version';
+  static const String appVersionHeader = 'X-Osmium-App-Version';
 
   static bool isVersionSupported(String? raw) {
     if (raw == null) return false;
     final clean = raw.trim().replaceFirst(RegExp(r'^[vV]'), '');
-    final m = RegExp(
-      r'^(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?',
-    ).firstMatch(clean);
+    final m = RegExp(r'^(\d+)\.(\d+)(?:\.(\d+))?(?:\.(\d+))?')
+        .firstMatch(clean);
     if (m == null) return false;
     final maj = int.parse(m.group(1)!);
     final min = int.parse(m.group(2)!);
@@ -165,7 +166,11 @@ class WinKeys {
   static const numpadAdd = WinKeySpec(vk: 0x6B, scan: 0x4E);
   static const numpadSubtract = WinKeySpec(vk: 0x6D, scan: 0x4A);
   static const numpadDecimal = WinKeySpec(vk: 0x6E, scan: 0x53);
-  static const numpadDivide = WinKeySpec(vk: 0x6F, scan: 0x35, isExtended: true);
+  static const numpadDivide = WinKeySpec(
+    vk: 0x6F,
+    scan: 0x35,
+    isExtended: true,
+  );
   static const numpadEnter = WinKeySpec(vk: 0x0D, scan: 0x1C, isExtended: true);
 
   static const arrowUp = WinKeySpec(vk: 0x26, scan: 0x48, isExtended: true);
@@ -187,13 +192,21 @@ class WinKeys {
   static const f12 = WinKeySpec(vk: 0x7B, scan: 0x58);
 
   static const browserBack = WinKeySpec(vk: 0xA6, scan: 0x6A, isExtended: true);
-  static const browserForward = WinKeySpec(vk: 0xA7, scan: 0x69, isExtended: true);
+  static const browserForward = WinKeySpec(
+    vk: 0xA7,
+    scan: 0x69,
+    isExtended: true,
+  );
   static const volumeMute = WinKeySpec(vk: 0xAD, scan: 0x20, isExtended: true);
   static const volumeDown = WinKeySpec(vk: 0xAE, scan: 0x2E, isExtended: true);
   static const volumeUp = WinKeySpec(vk: 0xAF, scan: 0x30, isExtended: true);
   static const mediaNext = WinKeySpec(vk: 0xB0, scan: 0x19, isExtended: true);
   static const mediaPrev = WinKeySpec(vk: 0xB1, scan: 0x10, isExtended: true);
-  static const mediaPlayPause = WinKeySpec(vk: 0xB3, scan: 0x22, isExtended: true);
+  static const mediaPlayPause = WinKeySpec(
+    vk: 0xB3,
+    scan: 0x22,
+    isExtended: true,
+  );
 
   static const Map<String, WinKeySpec> byLabel = {
     '1': WinKeySpec(vk: 0x31, scan: 0x02),

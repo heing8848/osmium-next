@@ -76,7 +76,8 @@ class AndroidUpdateService {
     final androidBlock = rawData['android'] is Map<String, dynamic>
         ? rawData['android'] as Map<String, dynamic>
         : rawData;
-    final vc = (androidBlock['versionCode'] as num?)?.toInt() ??
+    final vc =
+        (androidBlock['versionCode'] as num?)?.toInt() ??
         (rawData['buildNumber'] as num?)?.toInt() ??
         0;
     if (version.isEmpty || vc <= installedVersionCode || vc > 2147483647) {
@@ -86,17 +87,13 @@ class AndroidUpdateService {
         ? androidBlock['downloads'] as Map<String, dynamic>
         : androidBlock;
     final notes = (rawData['notes'] ?? '').toString().trim();
-    return AndroidUpdate(
-      version,
-      vc,
-      notes,
-      _preferChinaMirrorUri(downloads),
-    );
+    return AndroidUpdate(version, vc, notes, _preferChinaMirrorUri(downloads));
   }
 
   static Future<AndroidUpdate?> check(
     int installedVersionCode, {
     String? githubRepoSlug,
+    String languageCode = 'zh-CN',
     Dio? client,
   }) async {
     final http = client ?? _client;
@@ -140,7 +137,10 @@ class AndroidUpdateService {
     // 2) Fallback to legacy signaling server /api/update
     final response = await http.get<Map<String, dynamic>>(
       '/api/update',
-      queryParameters: {'platform': 'android', 'lang': 'zh-CN'},
+      queryParameters: {
+        'platform': 'android',
+        'lang': languageCode.toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN',
+      },
     );
     final manifest = response.data;
     final release = manifest?['data'];

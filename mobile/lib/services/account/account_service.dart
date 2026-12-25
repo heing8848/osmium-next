@@ -21,14 +21,18 @@ class AccountService {
             baseUrl: OsmiumConstants.defaultApiBaseUrl,
             connectTimeout: const Duration(seconds: 15),
             receiveTimeout: const Duration(seconds: 25),
-            headers: {
-              'User-Agent': OsmiumConstants.userAgent,
-              'X-Client-Version': OsmiumConstants.protocolVersion,
-              'Content-Type': 'application/json',
-            },
             validateStatus: (_) => true,
           ),
         );
+    // Keep the protocol version used by the server's compatibility gate and
+    // send the human-facing release version separately so mobile builds can be
+    // identified without breaking the four-part protocol parser.
+    _dio.options.headers.addAll({
+      'User-Agent': OsmiumConstants.userAgent,
+      OsmiumConstants.clientVersionHeader: OsmiumConstants.protocolVersion,
+      OsmiumConstants.appVersionHeader: OsmiumConstants.displayVersion,
+      'Content-Type': 'application/json',
+    });
   }
 
   final SecureStorageService _secureStorage;
@@ -67,7 +71,8 @@ class AccountService {
         hostLower == 'osmium.fufu.skin') {
       return OsmiumConstants.defaultApiBaseUrl;
     }
-    final portPart = uri.hasPort &&
+    final portPart =
+        uri.hasPort &&
             !((uri.scheme == 'https' && uri.port == 443) ||
                 (uri.scheme == 'http' && uri.port == 80))
         ? ':${uri.port}'
@@ -194,9 +199,7 @@ class AccountService {
             ? '邮箱每24小时最多更换一次，请在$wait后重试'
             : '邮箱每24小时最多更换一次，请稍后再试';
       case OsmiumErrorCode.recoveryEmailChangeCooldown:
-        return wait.isNotEmpty
-            ? '请在$wait后再修改保密邮箱'
-            : '保密邮箱每24小时仅可修改一次';
+        return wait.isNotEmpty ? '请在$wait后再修改保密邮箱' : '保密邮箱每24小时仅可修改一次';
       case OsmiumErrorCode.passwordResetCooldown:
         return wait.isNotEmpty
             ? '密码每24小时最多重置一次，请在$wait后重试'
@@ -786,11 +789,14 @@ class AccountService {
             hasRecoveryEmail: nextHasRecovery,
             username: (d['username'] ?? latest.username).toString(),
             avatarData:
-                (hasAvatarKey && trimmedAvatar != null && trimmedAvatar.isNotEmpty)
-                    ? trimmedAvatar
-                    : null,
+                (hasAvatarKey &&
+                    trimmedAvatar != null &&
+                    trimmedAvatar.isNotEmpty)
+                ? trimmedAvatar
+                : null,
             clearAvatar:
-                hasAvatarKey && (trimmedAvatar == null || trimmedAvatar.isEmpty),
+                hasAvatarKey &&
+                (trimmedAvatar == null || trimmedAvatar.isEmpty),
             ltoken: ltok,
             ltokenExpiresAtUnix: exp > 0 ? now + exp : 0,
             accountStatus: (d['account_status'] ?? latest.accountStatus)
@@ -803,8 +809,8 @@ class AccountService {
                 : latest.twoFaEnabled,
             assignedDeviceId:
                 (serverDeviceId != null && serverDeviceId.isNotEmpty)
-                    ? serverDeviceId
-                    : latest.assignedDeviceId,
+                ? serverDeviceId
+                : latest.assignedDeviceId,
           );
           await _setSession(updated);
           return AccountApiResult(ok: true, httpStatusCode: 200, data: updated);
@@ -821,7 +827,8 @@ class AccountService {
   }
 
   Future<bool> ensureAuthenticated({bool forceRotate = false}) async {
-    if (!forceRotate && _session != null && _session!.isLtokenValid) return true;
+    if (!forceRotate && _session != null && _session!.isLtokenValid)
+      return true;
     if (!isLoggedIn) return false;
     final res = await rotateLtoken();
     return res.ok && currentLtoken.isNotEmpty;
@@ -839,10 +846,7 @@ class AccountService {
       data: body,
       options: Options(
         method: method,
-        headers: {
-          ...?extraHeaders,
-          'X-LToken': currentLtoken,
-        },
+        headers: {...?extraHeaders, 'X-LToken': currentLtoken},
       ),
     );
 
@@ -875,10 +879,7 @@ class AccountService {
       data: body,
       options: Options(
         method: method,
-        headers: {
-          ...?extraHeaders,
-          'X-LToken': currentLtoken,
-        },
+        headers: {...?extraHeaders, 'X-LToken': currentLtoken},
       ),
     );
 
@@ -1074,9 +1075,7 @@ class AccountService {
             parsed.httpStatusCode,
             parsed.message,
           ),
-          data: retryAfterSec != null
-              ? {'retry_after': retryAfterSec}
-              : null,
+          data: retryAfterSec != null ? {'retry_after': retryAfterSec} : null,
         );
       }
       return parsed;
@@ -1137,9 +1136,11 @@ class AccountService {
           hasRecoveryEmail: nextHasRecovery,
           username: (d['username'] ?? latest.username).toString(),
           avatarData:
-              (hasAvatarKey && trimmedAvatar != null && trimmedAvatar.isNotEmpty)
-                  ? trimmedAvatar
-                  : null,
+              (hasAvatarKey &&
+                  trimmedAvatar != null &&
+                  trimmedAvatar.isNotEmpty)
+              ? trimmedAvatar
+              : null,
           clearAvatar:
               hasAvatarKey && (trimmedAvatar == null || trimmedAvatar.isEmpty),
           accountStatus: status,
@@ -1219,13 +1220,14 @@ class AccountService {
             .trim();
         final hasAvatarInResp = d.containsKey('avatar_data');
         final respAvatar = (d['avatar_data'] as String?)?.trim();
-        final bool shouldClear = clearAvatar ||
+        final bool shouldClear =
+            clearAvatar ||
             (hasAvatarInResp && (respAvatar == null || respAvatar.isEmpty));
         final String? nextAvatar = shouldClear
             ? null
             : (hasAvatarInResp
-                ? respAvatar
-                : (avatarData ?? latest.avatarData));
+                  ? respAvatar
+                  : (avatarData ?? latest.avatarData));
         final updated = latest.copyWith(
           username: nextUsername.isNotEmpty ? nextUsername : latest.username,
           avatarData: nextAvatar,
@@ -1582,7 +1584,8 @@ class AccountService {
     }
   }
 
-  Future<AccountApiResult<Map<String, dynamic>>> startBindRecoveryEmailSendCode({
+  Future<AccountApiResult<Map<String, dynamic>>>
+  startBindRecoveryEmailSendCode({
     required String password,
     required String currentEmail,
     required String recoveryEmail,
@@ -1695,7 +1698,8 @@ class AccountService {
     }
   }
 
-  Future<AccountApiResult<Map<String, dynamic>>> startRemoveRecoveryEmailSendCode({
+  Future<AccountApiResult<Map<String, dynamic>>>
+  startRemoveRecoveryEmailSendCode({
     required String password,
     required String confirmEmail,
   }) async {
@@ -1710,10 +1714,7 @@ class AccountService {
       final resp = await _sendAuthed(
         'POST',
         '/api/account/recovery-email/remove/send-code',
-        body: {
-          'password': password,
-          'confirm_email': confirmEmail.trim(),
-        },
+        body: {'password': password, 'confirm_email': confirmEmail.trim()},
       );
       final parsed = _parseEnvelope<Map<String, dynamic>>(resp, (m) => m);
       if (!parsed.ok && !parsed.needsCaptcha) {
@@ -1756,10 +1757,7 @@ class AccountService {
       final resp = await _sendAuthed(
         'POST',
         '/api/account/recovery-email/remove/confirm',
-        body: {
-          'password': password,
-          'code': code.trim(),
-        },
+        body: {'password': password, 'code': code.trim()},
       );
       final parsed = _parseEnvelope<Map<String, dynamic>>(resp, (m) => m);
       if (parsed.ok) {
@@ -1860,10 +1858,7 @@ class AccountService {
       final resp = await _sendAuthed(
         'POST',
         '/api/account/password/confirm',
-        body: {
-          'code': code.trim(),
-          'new_password': newPassword,
-        },
+        body: {'code': code.trim(), 'new_password': newPassword},
       );
       final parsed = _parseEnvelope<Map<String, dynamic>>(resp, (m) => m);
       if (parsed.ok) {
@@ -1946,7 +1941,8 @@ class AccountService {
     }
   }
 
-  Future<AccountApiResult<List<QuickLaunchAppDto>>> fetchQuickLaunchApps() async {
+  Future<AccountApiResult<List<QuickLaunchAppDto>>>
+  fetchQuickLaunchApps() async {
     if (!isLoggedIn) {
       return const AccountApiResult(
         ok: false,
@@ -1966,11 +1962,7 @@ class AccountService {
             .whereType<Map<String, dynamic>>()
             .map(QuickLaunchAppDto.fromJson)
             .toList();
-        return AccountApiResult(
-          ok: true,
-          httpStatusCode: status,
-          data: apps,
-        );
+        return AccountApiResult(ok: true, httpStatusCode: status, data: apps);
       }
       return AccountApiResult(
         ok: false,
@@ -2075,10 +2067,7 @@ class AccountService {
       final resp = await _sendAuthed(
         'POST',
         '/api/account/devices/rename',
-        body: {
-          'device_id': normalizedId,
-          'custom_name': customName.trim(),
-        },
+        body: {'device_id': normalizedId, 'custom_name': customName.trim()},
       );
       final parsed = _parseEnvelope<List<AccountDeviceDto>>(resp, (m) {
         final rawList = m['devices'] as List<dynamic>? ?? const [];
@@ -2210,10 +2199,7 @@ class AccountService {
     try {
       final resp = await _dio.post<dynamic>(
         '/api/auth/login/2fa/verify',
-        data: {
-          'two_fa_token': twoFaToken.trim(),
-          'code': code.trim(),
-        },
+        data: {'two_fa_token': twoFaToken.trim(), 'code': code.trim()},
       );
       final parsed = _parseEnvelope<AccountSessionData>(
         resp,
@@ -2378,10 +2364,7 @@ class AccountService {
       final resp = await _sendAuthed(
         'POST',
         '/api/account/login-keys/create',
-        body: {
-          'code': code.trim(),
-          'name': name.trim(),
-        },
+        body: {'code': code.trim(), 'name': name.trim()},
       );
       final parsed = _parseEnvelope<LoginKeyCreateData>(
         resp,

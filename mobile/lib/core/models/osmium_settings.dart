@@ -52,8 +52,7 @@ extension BackgroundSessionPolicyLabels on BackgroundSessionPolicy {
   String get description => switch (this) {
     BackgroundSessionPolicy.grace15s =>
       '切出去回消息或看验证码不会掉线，离开 15 秒后自动彻底断开并释放电脑；划掉应用立即断开',
-    BackgroundSessionPolicy.immediate =>
-      '回到桌面或切换应用时立即彻底断开，防止误留后台连接；划掉应用立即断开',
+    BackgroundSessionPolicy.immediate => '回到桌面或切换应用时立即彻底断开，防止误留后台连接；划掉应用立即断开',
     BackgroundSessionPolicy.keepAlive =>
       PlatformInfo.isIOS
           ? '退回后台尽可能保持连接，在 iOS 系统冻结前自动干净断开；划掉应用立即断开'
@@ -81,8 +80,7 @@ extension PreferredKeyboardTypeLabels on PreferredKeyboardType {
   };
 
   String get description => switch (this) {
-    PreferredKeyboardType.systemIme =>
-      '点击输入框或键盘按钮时默认弹出系统输入法，适合中英文与语音输入',
+    PreferredKeyboardType.systemIme => '点击输入框或键盘按钮时默认弹出系统输入法，适合中英文与语音输入',
     PreferredKeyboardType.pcVirtual =>
       '点击输入框或键盘按钮时默认弹出虚拟电脑全键盘（Esc/Tab/Ctrl/Alt/Win/Fn/方向键）',
   };
@@ -121,12 +119,9 @@ extension TabletDockPlacementLabels on TabletDockPlacement {
   String get description => switch (this) {
     TabletDockPlacement.dualThumbSides =>
       '双手握持平板时左右拇指自然落点分翼排布：右侧常用主控胶囊、左侧可展开 PC 快捷键翼，画面顶部零遮挡',
-    TabletDockPlacement.rightSide =>
-      '将主控与 PC 快捷键收纳到右侧边缘拇指区，适合右手单手操作',
-    TabletDockPlacement.leftSide =>
-      '将主控与 PC 快捷键收纳到左侧边缘拇指区，适合左手习惯操作',
-    TabletDockPlacement.topBar =>
-      '经典顶部横向快捷条，适合平板配外接键盘放桌面使用时点击',
+    TabletDockPlacement.rightSide => '将主控与 PC 快捷键收纳到右侧边缘拇指区，适合右手单手操作',
+    TabletDockPlacement.leftSide => '将主控与 PC 快捷键收纳到左侧边缘拇指区，适合左手习惯操作',
+    TabletDockPlacement.topBar => '经典顶部横向快捷条，适合平板配外接键盘放桌面使用时点击',
   };
 }
 
@@ -145,12 +140,7 @@ class VirtualDisplayProjectionModes {
   static const int extendPrimary = 2;
   static const int extendSecondary = 3;
 
-  static const List<String> shortLabels = [
-    '仅超级屏',
-    '同步镜像',
-    '扩展主屏',
-    '无线副屏',
-  ];
+  static const List<String> shortLabels = ['仅超级屏', '同步镜像', '扩展主屏', '无线副屏'];
 
   static const List<String> fullLabels = [
     '仅超级屏（独立主屏 · 推荐）',
@@ -305,6 +295,7 @@ class OsmiumSettings {
     this.tabletRightWingAlignY = 0.26,
     this.mapCmdToCtrlOnRemote = true,
     this.backgroundSessionPolicy = BackgroundSessionPolicy.grace15s,
+    this.languageCode = 'zh-CN',
     this.settingsSchemaVersion = 4,
   });
 
@@ -473,6 +464,9 @@ class OsmiumSettings {
   final double tabletRightWingAlignY;
   final bool mapCmdToCtrlOnRemote;
   final BackgroundSessionPolicy backgroundSessionPolicy;
+
+  /// Persisted UI language. Chinese is the default for existing installs.
+  final String languageCode;
   final int settingsSchemaVersion;
 
   List<CustomKeyCombo> get effectiveKeyCombos =>
@@ -555,7 +549,9 @@ class OsmiumSettings {
     }
     if (rest.isEmpty || rest.contains('/') || rest.contains('?')) return null;
     final parsed = Uri.tryParse('http://$rest');
-    if (parsed == null || parsed.host.trim().isEmpty || parsed.userInfo.isNotEmpty) {
+    if (parsed == null ||
+        parsed.host.trim().isEmpty ||
+        parsed.userInfo.isNotEmpty) {
       return null;
     }
     final port = parsed.hasPort ? parsed.port : defaultPort;
@@ -585,7 +581,9 @@ class OsmiumSettings {
     }
     if (rest.isEmpty) return false;
     final parsed = Uri.tryParse('http://$rest');
-    if (parsed == null || parsed.host.trim().isEmpty || parsed.userInfo.isNotEmpty) {
+    if (parsed == null ||
+        parsed.host.trim().isEmpty ||
+        parsed.userInfo.isNotEmpty) {
       return false;
     }
     if (parsed.path.isNotEmpty && parsed.path != '/') return false;
@@ -601,7 +599,10 @@ class OsmiumSettings {
     return port >= 1 && port <= 65535;
   }
 
-  (String, int) resolvePrimaryStunEndpoint(String fallbackHost, int fallbackPort) {
+  (String, int) resolvePrimaryStunEndpoint(
+    String fallbackHost,
+    int fallbackPort,
+  ) {
     for (final raw in stunServerUrls) {
       final parsed = tryParseStunEndpoint(raw);
       if (parsed != null) return parsed;
@@ -702,6 +703,7 @@ class OsmiumSettings {
     double? tabletRightWingAlignY,
     bool? mapCmdToCtrlOnRemote,
     BackgroundSessionPolicy? backgroundSessionPolicy,
+    String? languageCode,
     int? settingsSchemaVersion,
   }) {
     return OsmiumSettings(
@@ -831,6 +833,7 @@ class OsmiumSettings {
       mapCmdToCtrlOnRemote: mapCmdToCtrlOnRemote ?? this.mapCmdToCtrlOnRemote,
       backgroundSessionPolicy:
           backgroundSessionPolicy ?? this.backgroundSessionPolicy,
+      languageCode: languageCode ?? this.languageCode,
       settingsSchemaVersion:
           settingsSchemaVersion ?? this.settingsSchemaVersion,
     );
@@ -928,6 +931,7 @@ class OsmiumSettings {
     'tabletRightWingAlignY': tabletRightWingAlignY,
     'mapCmdToCtrlOnRemote': mapCmdToCtrlOnRemote,
     'backgroundSessionPolicy': backgroundSessionPolicy.index,
+    'languageCode': languageCode,
     'settingsSchemaVersion': settingsSchemaVersion,
   };
 
@@ -941,9 +945,7 @@ class OsmiumSettings {
     List<String> stringList(dynamic raw) {
       if (raw is! List) return const <String>[];
       return List<String>.unmodifiable(
-        raw
-            .map((e) => e?.toString().trim() ?? '')
-            .where((s) => s.isNotEmpty),
+        raw.map((e) => e?.toString().trim() ?? '').where((s) => s.isNotEmpty),
       );
     }
 
@@ -972,6 +974,10 @@ class OsmiumSettings {
     final resolvedEnableNotificationMirroring = schemaVer < 4
         ? true
         : (json['enableNotificationMirroring'] != false);
+    final rawLanguageCode = (json['languageCode'] ?? 'zh-CN').toString().trim();
+    final resolvedLanguageCode = rawLanguageCode.toLowerCase().startsWith('en')
+        ? 'en-US'
+        : 'zh-CN';
 
     return OsmiumSettings(
       controlMode: enumAt(
@@ -987,16 +993,10 @@ class OsmiumSettings {
           (json['cursorSensitivity'] as num?)?.toDouble() ?? 1.15,
       precisionMagnifierEnabled: json['precisionMagnifierEnabled'] != false,
       showPrecisionMousePad: json['showPrecisionMousePad'] != false,
-      mousePadAlignX:
-          ((json['mousePadAlignX'] as num?)?.toDouble() ?? -0.92).clamp(
-            -1.0,
-            1.0,
-          ),
-      mousePadAlignY:
-          ((json['mousePadAlignY'] as num?)?.toDouble() ?? 0.72).clamp(
-            -1.0,
-            1.0,
-          ),
+      mousePadAlignX: ((json['mousePadAlignX'] as num?)?.toDouble() ?? -0.92)
+          .clamp(-1.0, 1.0),
+      mousePadAlignY: ((json['mousePadAlignY'] as num?)?.toDouble() ?? 0.72)
+          .clamp(-1.0, 1.0),
       pinchZoomEnabled: json['pinchZoomEnabled'] != false,
       autoShowIme: resolvedAutoShowIme,
       preferredKeyboardType: enumAt(
@@ -1053,8 +1053,8 @@ class OsmiumSettings {
       ),
       sharedClipboardEnabled: json['sharedClipboardEnabled'] != false,
       fileTransferEnabled: json['fileTransferEnabled'] != false,
-      fileTransferThreads:
-          ((json['fileTransferThreads'] as num?)?.toInt() ?? 0).clamp(0, 12),
+      fileTransferThreads: ((json['fileTransferThreads'] as num?)?.toInt() ?? 0)
+          .clamp(0, 12),
       fileTransferBandwidthProfileMode:
           ((json['fileTransferBandwidthProfileMode'] as num?)?.toInt() ?? 0)
               .clamp(0, 2),
@@ -1070,11 +1070,8 @@ class OsmiumSettings {
             0,
             32,
           ),
-      keyboardOpacity:
-          ((json['keyboardOpacity'] as num?)?.toDouble() ?? 0.78).clamp(
-            0.35,
-            1.0,
-          ),
+      keyboardOpacity: ((json['keyboardOpacity'] as num?)?.toDouble() ?? 0.78)
+          .clamp(0.35, 1.0),
       signalingServerUrl: sigUrl,
       preferTailscale: json['preferTailscale'] != false,
       stunServerUrls: stringList(json['stunServerUrls'])
@@ -1091,14 +1088,20 @@ class OsmiumSettings {
       virtualDisplayAutoOrientation:
           json['virtualDisplayAutoOrientation'] != false,
       virtualDisplayDpiPercent:
-          ((json['virtualDisplayDpiPercent'] as num?)?.toInt() ?? 125)
-              .clamp(100, 350),
+          ((json['virtualDisplayDpiPercent'] as num?)?.toInt() ?? 125).clamp(
+            100,
+            350,
+          ),
       virtualDisplayOrientation:
-          ((json['virtualDisplayOrientation'] as num?)?.toInt() ?? 0)
-              .clamp(0, 3),
+          ((json['virtualDisplayOrientation'] as num?)?.toInt() ?? 0).clamp(
+            0,
+            3,
+          ),
       virtualDisplayProjectionMode:
-          ((json['virtualDisplayProjectionMode'] as num?)?.toInt() ?? 0)
-              .clamp(0, 3),
+          ((json['virtualDisplayProjectionMode'] as num?)?.toInt() ?? 0).clamp(
+            0,
+            3,
+          ),
       muteHostSpeakers: json['muteHostSpeakers'] != false,
       bypassLocalProxy: json['bypassLocalProxy'] != false,
       screenOrientationMode:
@@ -1114,23 +1117,33 @@ class OsmiumSettings {
         ToolbarLayoutStyle.floatingBubble,
       ),
       floatingBubbleOpacity:
-          ((json['floatingBubbleOpacity'] as num?)?.toDouble() ?? 0.82)
-              .clamp(0.25, 1.0),
+          ((json['floatingBubbleOpacity'] as num?)?.toDouble() ?? 0.82).clamp(
+            0.25,
+            1.0,
+          ),
       floatingBubbleAlignX:
-          ((json['floatingBubbleAlignX'] as num?)?.toDouble() ?? 0.94)
-              .clamp(-1.0, 1.0),
+          ((json['floatingBubbleAlignX'] as num?)?.toDouble() ?? 0.94).clamp(
+            -1.0,
+            1.0,
+          ),
       floatingBubbleAlignY:
-          ((json['floatingBubbleAlignY'] as num?)?.toDouble() ?? 0.55)
-              .clamp(-1.0, 1.0),
+          ((json['floatingBubbleAlignY'] as num?)?.toDouble() ?? 0.55).clamp(
+            -1.0,
+            1.0,
+          ),
       autoSwitchScenario: json['autoSwitchScenario'] != false,
       scenarioActions: _parseScenarioActions(json['scenarioActions']),
-      appScenarioMappings: _parseAppScenarioMappings(json['appScenarioMappings']),
+      appScenarioMappings: _parseAppScenarioMappings(
+        json['appScenarioMappings'],
+      ),
       peerPreviewLiveScreen: json['peerPreviewLiveScreen'] != false,
       customKeyCombos: _parseCustomKeyCombos(json['customKeyCombos']),
       gameOverlayEnabled: json['gameOverlayEnabled'] == true,
       gameOverlayOpacity:
-          ((json['gameOverlayOpacity'] as num?)?.toDouble() ?? 0.62)
-              .clamp(0.15, 1.0),
+          ((json['gameOverlayOpacity'] as num?)?.toDouble() ?? 0.62).clamp(
+            0.15,
+            1.0,
+          ),
       gameOverlayPresetId: (json['gameOverlayPresetId'] ?? GameKeyPresets.fps)
           .toString(),
       gameKeyItems: _parseGameKeyItems(json['gameKeyItems']),
@@ -1161,17 +1174,22 @@ class OsmiumSettings {
         TabletDockPlacement.dualThumbSides,
       ),
       tabletLeftWingAlignY:
-          ((json['tabletLeftWingAlignY'] as num?)?.toDouble() ?? 0.26)
-              .clamp(-0.85, 0.85),
+          ((json['tabletLeftWingAlignY'] as num?)?.toDouble() ?? 0.26).clamp(
+            -0.85,
+            0.85,
+          ),
       tabletRightWingAlignY:
-          ((json['tabletRightWingAlignY'] as num?)?.toDouble() ?? 0.26)
-              .clamp(-0.85, 0.85),
+          ((json['tabletRightWingAlignY'] as num?)?.toDouble() ?? 0.26).clamp(
+            -0.85,
+            0.85,
+          ),
       mapCmdToCtrlOnRemote: json['mapCmdToCtrlOnRemote'] != false,
       backgroundSessionPolicy: enumAt(
         BackgroundSessionPolicy.values,
         json['backgroundSessionPolicy'],
         BackgroundSessionPolicy.grace15s,
       ),
+      languageCode: resolvedLanguageCode,
       settingsSchemaVersion: 4,
     );
   }
