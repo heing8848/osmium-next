@@ -108,6 +108,9 @@ class AppController extends ChangeNotifier {
   bool _initialized = false;
   bool get initialized => _initialized;
 
+  bool _needsInitialLanguageSelection = false;
+  bool get needsInitialLanguageSelection => _needsInitialLanguageSelection;
+
   DeviceIdentity _identity = const DeviceIdentity(
     deviceId: '000000000',
     deviceName: 'Osmium Mobile',
@@ -355,6 +358,8 @@ class AppController extends ChangeNotifier {
         await settingsRepo.saveDeviceName(betterName);
       }
     }
+    _needsInitialLanguageSelection =
+        await settingsRepo.needsInitialLanguageSelection();
     _settings = await settingsRepo.loadSettings();
     if (!PlatformInfo.isAndroid && _settings.allowRemoteControl) {
       _settings = _settings.copyWith(allowRemoteControl: false);
@@ -912,6 +917,18 @@ class AppController extends ChangeNotifier {
       unawaited(refreshAccountDevices());
     }
     return res;
+  }
+
+  Future<void> completeInitialLanguageSelection(String preference) async {
+    final normalized = switch (preference.trim().toLowerCase()) {
+      'en' || 'en-us' || 'english' => 'en-US',
+      'zh' || 'zh-cn' || 'chinese' => 'zh-CN',
+      _ => 'system',
+    };
+    await updateSettings(_settings.copyWith(languageCode: normalized));
+    _needsInitialLanguageSelection = false;
+    await settingsRepo.markInitialLanguageSelectionComplete();
+    notifyListeners();
   }
 
   Future<void> updateSettings(OsmiumSettings next) async {

@@ -15,6 +15,7 @@ class SettingsRepository {
   static const _kDeviceSecret = 'osmium_device_secret';
   static const _kDeviceName = 'osmium_device_name';
   static const _kSettings = 'osmium_settings_v1';
+  static const _kInitialLanguageSelection = 'osmium_initial_language_selection_v1';
   static const _kHistory = 'osmium_conn_history_v1';
   static const _kLastAnnouncedUpdate = 'osmium_last_announced_update';
   static const _kLastLocalTransferPath = 'osmium_ft_last_local_path_v1';
@@ -75,14 +76,28 @@ class SettingsRepository {
     await prefs.setString(_kDeviceName, name.trim());
   }
 
+  Future<bool> needsInitialLanguageSelection() async {
+    final prefs = await _ensurePrefs();
+    // Existing installs already have a settings blob. Only a fresh install
+    // gets the first-launch language picker.
+    return !prefs.containsKey(_kSettings) &&
+        prefs.getBool(_kInitialLanguageSelection) != true;
+  }
+
+  Future<void> markInitialLanguageSelectionComplete() async {
+    final prefs = await _ensurePrefs();
+    await prefs.setBool(_kInitialLanguageSelection, true);
+  }
+
   Future<OsmiumSettings> loadSettings() async {
     final prefs = await _ensurePrefs();
     final raw = prefs.getString(_kSettings);
     final turnPwd = await _secureStorage.loadTurnPassword();
     if (raw == null || raw.isEmpty) {
-      return turnPwd.isEmpty
-          ? const OsmiumSettings()
-          : OsmiumSettings(turnPassword: turnPwd);
+      // Fresh installs start in system mode. The model default stays Chinese
+      // for in-memory callers and legacy behavior outside persisted storage.
+      const fresh = OsmiumSettings(languageCode: 'system');
+      return turnPwd.isEmpty ? fresh : fresh.copyWith(turnPassword: turnPwd);
     }
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;

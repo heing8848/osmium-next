@@ -465,7 +465,7 @@ class OsmiumSettings {
   final bool mapCmdToCtrlOnRemote;
   final BackgroundSessionPolicy backgroundSessionPolicy;
 
-  /// Persisted UI language. Chinese is the default for existing installs.
+  /// Persisted UI language: `system`, `zh-CN`, or `en-US`.
   final String languageCode;
   final int settingsSchemaVersion;
 
@@ -974,10 +974,19 @@ class OsmiumSettings {
     final resolvedEnableNotificationMirroring = schemaVer < 4
         ? true
         : (json['enableNotificationMirroring'] != false);
-    final rawLanguageCode = (json['languageCode'] ?? 'zh-CN').toString().trim();
-    final resolvedLanguageCode = rawLanguageCode.toLowerCase().startsWith('en')
-        ? 'en-US'
-        : 'zh-CN';
+    // A missing field means an older saved settings blob. Keep its historical
+    // Chinese UI instead of changing an existing installation to system mode.
+    final rawLanguageCode = (json.containsKey('languageCode')
+            ? json['languageCode']
+            : 'zh-CN')
+        .toString()
+        .trim();
+    final normalizedLanguageCode = rawLanguageCode.toLowerCase();
+    final resolvedLanguageCode = normalizedLanguageCode == 'system'
+        ? 'system'
+        : (normalizedLanguageCode.startsWith('en')
+              ? 'en-US'
+              : (normalizedLanguageCode.startsWith('zh') ? 'zh-CN' : 'en-US'));
 
     return OsmiumSettings(
       controlMode: enumAt(

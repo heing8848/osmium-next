@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 /// Lightweight app localization used by the mobile client.
@@ -24,9 +26,32 @@ class AppLocalizations {
   }
 
   static Locale localeFromCode(String? code) {
-    return (code ?? '').toLowerCase().startsWith('en')
-        ? const Locale('en', 'US')
-        : const Locale('zh', 'CN');
+    final normalized = (code ?? '').trim().toLowerCase();
+    if (normalized.startsWith('zh')) return const Locale('zh', 'CN');
+    if (normalized.startsWith('en')) return const Locale('en', 'US');
+    return const Locale('en', 'US');
+  }
+
+  /// A null locale lets Flutter provide the device locale to the resolver.
+  /// The resolver below keeps Chinese and English, with English as the safe
+  /// fallback for every other system language.
+  static Locale? localeFromPreference(String? preference) {
+    final normalized = (preference ?? '').trim().toLowerCase();
+    if (normalized.isEmpty || normalized == 'system') return null;
+    return localeFromCode(normalized);
+  }
+
+  static Locale resolveSystemLocale(Locale? systemLocale) {
+    final language = systemLocale?.languageCode.toLowerCase() ?? '';
+    return language == 'zh'
+        ? const Locale('zh', 'CN')
+        : const Locale('en', 'US');
+  }
+
+  static String apiLanguageCode(String? preference, {Locale? systemLocale}) {
+    final locale = localeFromPreference(preference) ??
+        resolveSystemLocale(systemLocale ?? ui.PlatformDispatcher.instance.locale);
+    return locale.languageCode == 'zh' ? 'zh-CN' : 'en-US';
   }
 
   String text(String source) {
@@ -123,6 +148,13 @@ class AppLocalizations {
     '浅色': 'Light',
     '深色': 'Dark',
     '语言': 'Language',
+    '选择语言': 'Choose a language',
+    '首次使用语言设置': 'Choose the language for your first launch',
+    '以后可在设置中更改。': 'You can change this later in Settings.',
+    '系统语言支持时自动跟随，否则使用 English。':
+        'Follow the system language when supported; otherwise use English.',
+    '继续使用 Osmium': 'Continue to Osmium',
+    '跟随系统': 'Follow system',
     '中文': 'Chinese',
     '英文': 'English',
     '当前版本': 'Current version',
@@ -210,7 +242,7 @@ class _AppLocalizationsDelegate
 
   @override
   Future<AppLocalizations> load(Locale locale) async =>
-      AppLocalizations(AppLocalizations.localeFromCode(locale.toLanguageTag()));
+      AppLocalizations(AppLocalizations.resolveSystemLocale(locale));
 
   @override
   bool shouldReload(_AppLocalizationsDelegate old) => false;

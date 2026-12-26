@@ -20,6 +20,7 @@ import '../connect/connect_tab.dart';
 import '../devices/devices_tab.dart';
 import '../files/standalone_file_transfer_page.dart';
 import '../me/me_tab.dart';
+import '../onboarding/language_picker.dart';
 import '../notifications/notifications_tab.dart';
 import '../quick_launch/quick_launch_tab.dart';
 import '../session/remote_session_page.dart';
@@ -81,6 +82,8 @@ class _HomeShellState extends ConsumerState<HomeShell>
       if (!mounted) return;
       unawaited(_checkForUpdate());
       await app.initialize();
+      if (!mounted) return;
+      await _showInitialLanguagePicker();
       final initialLink = await bridge.getInitialDeepLink();
       if (initialLink != null && mounted) {
         await _handleExternalDeepLink(initialLink);
@@ -90,6 +93,21 @@ class _HomeShellState extends ConsumerState<HomeShell>
         await _handleSharedFiles(initialShared);
       }
     });
+  }
+
+  Future<void> _showInitialLanguagePicker() async {
+    final app = ref.read(appControllerProvider);
+    if (!app.needsInitialLanguageSelection || !mounted) return;
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const InitialLanguagePickerSheet(),
+    );
+    if (!mounted) return;
+    await app.completeInitialLanguageSelection(selected ?? 'system');
   }
 
   Future<void> _handleSharedFiles(List<String> paths) async {
@@ -249,7 +267,9 @@ class _HomeShellState extends ConsumerState<HomeShell>
       if (!mounted || installed == null) return;
       final update = await AndroidUpdateService.check(
         installed,
-        languageCode: ref.read(appControllerProvider).settings.languageCode,
+        languageCode: AppLocalizations.apiLanguageCode(
+          ref.read(appControllerProvider).settings.languageCode,
+        ),
       );
       final lastAnnounced = await settings.loadLastAnnouncedUpdate();
       if (mounted) {

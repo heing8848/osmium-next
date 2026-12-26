@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Osmium Next is a free, open source remote desktop suite for Windows, macOS, iPhone, iPad, Android and HarmonyOS NEXT.">
+  <meta name="theme-color" content="#070b14">
+  <title>Osmium Next — Open source remote desktop</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top"><img src="media/osmium-logo.png" alt="Osmium Next logo">Osmium Next</a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#screens">Screens</a>
+        <a href="#foldable">Foldable UX</a>
+      </nav>
+      <a class="nav-cta" href="https://github.com/heing8848/osmium-next/releases">Download</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1>Remote control that feels <span>local.</span></h1>
+          <p>Osmium Next is a free, open source remote desktop suite built for high frame rate control, direct Tailscale connections, fast file transfer and purpose-built phone, tablet and foldable interfaces.</p>
+          <div class="hero-actions">
+            <a class="button-primary" href="https://github.com/heing8848/osmium-next/releases">Get next-3.0</a>
+            <a class="button-secondary" href="https://github.com/heing8848/osmium-next">View on GitHub</a>
+          </div>
+          <div class="hero-meta">
+            <span class="pill">Windows</span><span class="pill">macOS ARM + Intel</span><span class="pill">iPhone / iPad</span><span class="pill">Android</span><span class="pill">HarmonyOS NEXT</span>
+          </div>
+        </div>
+        <div class="hero-art"><img src="media/product-montage.png" alt="Osmium Next product interface montage"></div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-heading"><h2>One workspace across every screen.</h2><p>Designed around the job each device needs to do, with the same secure session model and a clear control surface.</p></div>
+        <div class="feature-grid">
+          <article class="feature"><small>01 / CONNECTION</small><strong>Direct by default</strong><p>Native Tailscale and mesh routes keep your devices close to the shortest path, with relay fallback when a direct route is unavailable.</p></article>
+          <article class="feature"><small>02 / INPUT</small><strong>Game ready control</strong><p>High rate HID input, touch control, virtual keyboard and trackpad modes share one session without forcing a phone layout onto a tablet.</p></article>
+          <article class="feature"><small>03 / TRANSFER</small><strong>Files and messages</strong><p>Move files over parallel lanes and keep notifications, clipboard text and agent approvals available between connected devices.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="screens">
+      <div class="container">
+        <div class="section-heading"><h2>Real screens from the product.</h2><p>These captures come from the Osmium Next interface and show the three form factors in context. Open any image for a larger view.</p></div>
+        <div class="showcase">
+          <figure class="shot"><button data-shot data-src="media/desktop-tailscale.png" data-alt="Osmium Next desktop Tailscale console" data-title="Desktop / Tailscale device console"><img src="media/desktop-tailscale.png" alt="Desktop Tailscale device console"></button><figcaption><strong>Desktop control console</strong><span>Device wall, route status and direct connection controls for a large screen.</span></figcaption></figure>
+          <figure class="shot"><button data-shot data-src="media/tablet-dock.png" data-alt="Osmium Next tablet iPad dock" data-title="Tablet / iPad dock"><img src="media/tablet-dock.png" alt="Tablet iPad dock interface"></button><figcaption><strong>Tablet / iPad workspace</strong><span>Expanded navigation and an ergonomic PC shortcut dock for larger touch screens.</span></figcaption></figure>
+          <figure class="shot"><button data-shot data-src="media/foldable-dock.png" data-alt="Osmium Next foldable 2 plus 1 side dock" data-title="Foldable / 2+1 side dock"><img src="media/foldable-dock.png" alt="Foldable 2 plus 1 side dock interface"></button><figcaption><strong>Foldable / 2+1 dock</strong><span>Keyboard, trackpad and shortcut controls move into the auxiliary fold pane.</span></figcaption></figure>
+          <figure class="shot"><button data-shot data-src="media/file-transfer.png" data-alt="Osmium Next parallel file transfer and AI agent panel" data-title="Parallel file transfer and message hub"><img src="media/file-transfer.png" alt="Parallel file transfer and message hub"></button><figcaption><strong>File transfer and message hub</strong><span>Parallel transfer lanes beside cross-device assistant actions.</span></figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="foldable">
+      <div class="container">
+        <div class="section-heading"><h2>Fold the interface around the device.</h2><p>The foldable workspace keeps the remote stream clear while the secondary pane becomes the control surface. This preview mirrors the product's mode changes.</p></div>
+        <div class="fold-demo">
+          <div class="fold-controls">
+            <h3>Choose a form factor</h3>
+            <p>Switch modes to see how the control surface changes. The motion is intentionally short and follows the same reduced-motion preference as the app.</p>
+            <div class="fold-options" role="tablist" aria-label="Form factor preview">
+              <button class="fold-option" aria-selected="false" data-mode="phone" data-label="Phone / compact dock"><span>Phone</span><span>one hand</span></button>
+              <button class="fold-option" aria-selected="true" data-mode="tablet" data-label="Tablet / expanded dock"><span>Tablet / iPad</span><span>two pane</span></button>
+              <button class="fold-option" aria-selected="false" data-mode="fold" data-label="Foldable / 2+1 dock"><span>Foldable</span><span>auxiliary pane</span></button>
+            </div>
+          </div>
+          <div class="fold-stage" aria-live="polite"><div class="fold-device" data-mode="tablet"><div class="fold-screen"></div></div><span class="pill" style="position:absolute;right:18px;bottom:18px" data-fold-label>Tablet / expanded dock</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container"><div class="download-panel"><div><h3>Download the free MIT licensed build.</h3><p>Start with next-3.0, read the release notes and report feedback on GitHub.</p></div><a class="button-primary" href="https://github.com/heing8848/osmium-next/releases">Open releases</a></div></div>
+    </section>
+  </main>
+
+  <footer class="site-footer"><div class="container footer-inner"><span>© 2026 Osmium Next · MIT License</span><span><a href="https://github.com/heing8848/osmium-next">GitHub</a> · <a href="https://github.com/heing8848/osmium-next/issues">Issues</a> · <a href="https://github.com/heing8848/osmium-next/releases">Releases</a></span></div></footer>
+
+  <dialog id="lightbox" aria-label="Screenshot preview"><div class="lightbox"><img id="lightbox-image" src="media/desktop-tailscale.png" alt="Screenshot preview"><div class="lightbox-bar"><span id="lightbox-title"></span><button type="button" data-close-modal>Close</button></div></div></dialog>
+  <script src="script.js"></script>
+</body>
+</html>

@@ -55,7 +55,9 @@ class OsmiumApp extends ConsumerWidget {
       title: 'Osmium',
       debugShowCheckedModeBanner: false,
       themeMode: themeMode,
-      locale: AppLocalizations.localeFromCode(languageCode),
+      locale: AppLocalizations.localeFromPreference(languageCode),
+      localeResolutionCallback: (deviceLocale, _) =>
+          AppLocalizations.resolveSystemLocale(deviceLocale),
       supportedLocales: AppLocalizations.supportedLocales,
       localizationsDelegates: const [
         AppLocalizations.delegate,

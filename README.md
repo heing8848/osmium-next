@@ -216,3 +216,17 @@ Yes. Run `node scripts/selfhost-signaling-server.mjs --port 8787 --stun-host tur
 
 - Released under the **[MIT License](./LICENSE)** (Upstream Copyright © 2026 Dev. CodeCubist).
 - Security reports: [SECURITY.md](./SECURITY.md) · Usage & troubleshooting: [SUPPORT.md](./SUPPORT.md)
+
+## Product screenshots
+
+The project includes real interface captures for the main device classes and the cross-device workflow:
+
+| Desktop console | Tablet / iPad dock |
+|---|---|
+| ![Desktop Tailscale console](./docs/media/desktop-tailscale.png) | ![Tablet iPad dock](./docs/media/tablet-dock.png) |
+
+| Foldable 2+1 dock | File transfer and message hub |
+|---|---|
+| ![Foldable dock](./docs/media/foldable-dock.png) | ![File transfer](./docs/media/file-transfer.png) |
+
+More screenshots and an interactive form-factor preview are available on the [Osmium Next GitHub Pages site](https://heing8848.github.io/osmium-next/).

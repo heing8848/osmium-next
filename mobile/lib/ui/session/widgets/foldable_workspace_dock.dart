@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../../core/constants/osmium_constants.dart';
 import '../../../core/layout/device_form_factor.dart';
 import '../../../core/models/osmium_settings.dart';
+import '../../../core/theme/osmium_motion.dart';
 import '../../../services/session/remote_session_controller.dart';
 import 'session_signals.dart';
 
@@ -397,14 +398,35 @@ class _FoldableWorkspaceDockState extends State<FoldableWorkspaceDock> {
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                switch (widget.activeTab) {
-                  case FoldDockTab.keyboard:
-                    return _buildKeyboardPane(constraints, isSideWing);
-                  case FoldDockTab.trackpad:
-                    return _buildTrackpadPane(constraints, isSideWing);
-                  case FoldDockTab.macros:
-                    return _buildMacrosPane(constraints, isSideWing);
-                }
+                final reduced = OsmiumMotion.reduced(context);
+                return AnimatedSwitcher(
+                  duration: reduced
+                      ? Duration.zero
+                      : const Duration(milliseconds: 220),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  transitionBuilder: (child, animation) {
+                    final offset = Tween<Offset>(
+                      begin: const Offset(0, 0.08),
+                      end: Offset.zero,
+                    ).animate(animation);
+                    return FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(position: offset, child: child),
+                    );
+                  },
+                  child: KeyedSubtree(
+                    key: ValueKey<FoldDockTab>(widget.activeTab),
+                    child: switch (widget.activeTab) {
+                      FoldDockTab.keyboard =>
+                        _buildKeyboardPane(constraints, isSideWing),
+                      FoldDockTab.trackpad =>
+                        _buildTrackpadPane(constraints, isSideWing),
+                      FoldDockTab.macros =>
+                        _buildMacrosPane(constraints, isSideWing),
+                    },
+                  ),
+                );
               },
             ),
           ),

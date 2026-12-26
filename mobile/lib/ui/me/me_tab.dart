@@ -2626,12 +2626,21 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               MiuixOverlayDropdownPreference(
                 title: context.tr('语言'),
                 startAction: const OsmiumPrefIcon(Icons.language_rounded),
-                items: [context.tr('中文'), context.tr('英文')],
-                selectedIndex: s.languageCode.toLowerCase().startsWith('en')
-                    ? 1
-                    : 0,
+                items: [
+                  context.tr('跟随系统'),
+                  context.tr('中文'),
+                  context.tr('英文'),
+                ],
+                selectedIndex: s.languageCode.toLowerCase() == 'system'
+                    ? 0
+                    : (s.languageCode.toLowerCase().startsWith('en') ? 2 : 1),
                 onSelectedIndexChange: (i) {
-                  _update(s.copyWith(languageCode: i == 1 ? 'en-US' : 'zh-CN'));
+                  final code = switch (i) {
+                    1 => 'zh-CN',
+                    2 => 'en-US',
+                    _ => 'system',
+                  };
+                  _update(s.copyWith(languageCode: code));
                 },
               ),
               const OsmiumCardDivider(),
