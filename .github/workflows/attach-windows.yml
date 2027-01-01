@@ -1,0 +1,58 @@
+name: Attach Windows packages to release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Build and Package run ID for the release tag
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: ${{ inputs.build_run }}
+    steps:
+      - name: Verify build, tag, draft and package checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          api="repos/$GH_REPO/actions/runs/$BUILD_RUN"
+          gh api "$api" > run.json
+          jq -e '.path == ".github/workflows/Build and Package.yml" and .event == "workflow_dispatch" and .conclusion == "success"' run.json
+          tag=$(jq -r .head_branch run.json)
+          sha=$(jq -r .head_sha run.json)
+          [[ "$tag" =~ ^next-[0-9]+(\.[0-9]+)+$ ]]
+          [[ $(gh api "repos/$GH_REPO/commits/$tag" --jq .sha) == "$sha" ]]
+          [[ $(gh release view "$tag" --json isDraft --jq .isDraft) == true ]]
+          gh api "$api/artifacts" > artifacts.json
+          for kind in Installer Portable; do
+            name="Osmium-$kind-v$tag-${sha:0:7}"
+            row=$(jq -ce --arg name "$name" '.artifacts[] | select(.name == $name and .expired == false)' artifacts.json)
+            id=$(jq -r .id <<< "$row")
+            digest=$(jq -r .digest <<< "$row")
+            [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > artifact.zip
+            echo "${digest#sha256:}  artifact.zip" | sha256sum -c -
+            if [[ $kind == Installer ]]; then
+              unzip -p artifact.zip '*.exe' > "Osmium-$tag-Windows-Setup.exe"
+              file "Osmium-$tag-Windows-Setup.exe" | grep -q PE32
+            else
+              unzip -p artifact.zip '*.zip' > "Osmium-$tag-Windows-Portable.zip"
+              unzip -tq "Osmium-$tag-Windows-Portable.zip"
+              unzip -Z1 "Osmium-$tag-Windows-Portable.zip" > entries.txt
+              grep -Fx Osmium.exe entries.txt
+              grep -Fx OsmiumEngine.dll entries.txt
+            fi
+          done
+          sha256sum Osmium-*-Windows-* | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release upload "$tag" "Osmium-$tag-Windows-Setup.exe" "Osmium-$tag-Windows-Portable.zip"
