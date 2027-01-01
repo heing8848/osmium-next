@@ -207,3 +207,18 @@
 
 - 基于 **[MIT License](./LICENSE)** 开源（上游版权归 Dev. CodeCubist / Osmium Dev Team 所有）。
 - 安全问题请参见 [SECURITY.md](./SECURITY.md)，使用帮助请参见 [SUPPORT.md](./SUPPORT.md)。
+
+
+## 当前 Flutter 界面实机渲染图
+
+以下图片由当前移动端 Flutter 界面使用脱敏示例设备渲染，包含首次语言选择、手机、平板、桌面与折叠屏键盘 Dock。
+
+| 手机设备墙 | 首次语言选择 |
+|---|---|
+| ![手机设备墙](./docs/media/phone-home.png) | ![首次语言选择](./docs/media/language-picker.png) |
+
+| 平板设备墙 | 折叠屏键盘 Dock |
+|---|---|
+| ![平板设备墙](./docs/media/tablet-home.png) | ![折叠屏键盘 Dock](./docs/media/foldable-keyboard.png) |
+
+更多截图及可交互的手机 / 平板 / 折叠屏形态预览，请访问 [Osmium Next GitHub Pages 介绍网站](https://heing8848.github.io/osmium-next/)。
