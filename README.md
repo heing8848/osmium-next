@@ -219,26 +219,19 @@ Yes. Run `node scripts/selfhost-signaling-server.mjs --port 8787 --stun-host tur
 
 ## Product screenshots
 
-The project includes real interface captures for the main device classes and the cross-device workflow:
+The next-3.0.1 client rendered these layouts with sample devices. Select an image to enlarge it.
 
-| Desktop console | Tablet / iPad dock |
+<p align="center">
+  <img src="./docs/media/phone-home.png" alt="Phone device list" width="32%" />
+  <img src="./docs/media/language-picker.png" alt="First launch language selection" width="32%" />
+</p>
+
+| Tablet device inspector | macOS desktop layout |
 |---|---|
-| ![Desktop Tailscale console](./docs/media/desktop-tailscale.png) | ![Tablet iPad dock](./docs/media/tablet-dock.png) |
+| ![Tablet device inspector](./docs/media/tablet-home.png) | ![macOS desktop layout](./docs/media/desktop-home.png) |
 
-| Foldable 2+1 dock | File transfer and message hub |
-|---|---|
-| ![Foldable dock](./docs/media/foldable-dock.png) | ![File transfer](./docs/media/file-transfer.png) |
+**Foldable controls: keyboard, trackpad and shortcuts**
 
-### Current Flutter UI captures
+![Foldable controls: keyboard, trackpad and shortcuts](./docs/media/foldable-controls.webp)
 
-These captures were rendered from the current mobile widgets with sanitized demo devices. They show the first-launch language picker, phone, tablet, desktop and foldable keyboard layouts.
-
-| Phone / language setup | Tablet / desktop |
-|---|---|
-| ![Phone device wall](./docs/media/phone-home.png) | ![Tablet device wall](./docs/media/tablet-home.png) |
-
-| First launch language picker | Foldable keyboard dock |
-|---|---|
-| ![Language picker](./docs/media/language-picker.png) | ![Foldable keyboard dock](./docs/media/foldable-keyboard.png) |
-
-More screenshots and an interactive form-factor preview are available on the [Osmium Next GitHub Pages site](https://heing8848.github.io/osmium-next/).
+[Explore the layouts →](https://heing8848.github.io/osmium-next/#foldable)
