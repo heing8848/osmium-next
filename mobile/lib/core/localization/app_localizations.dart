@@ -49,8 +49,11 @@ class AppLocalizations {
   }
 
   static String apiLanguageCode(String? preference, {Locale? systemLocale}) {
-    final locale = localeFromPreference(preference) ??
-        resolveSystemLocale(systemLocale ?? ui.PlatformDispatcher.instance.locale);
+    final locale =
+        localeFromPreference(preference) ??
+        resolveSystemLocale(
+          systemLocale ?? ui.PlatformDispatcher.instance.locale,
+        );
     return locale.languageCode == 'zh' ? 'zh-CN' : 'en-US';
   }
 
@@ -144,7 +147,6 @@ class AppLocalizations {
     '端到端加密': 'End to end encryption',
     '性能浮窗': 'Performance overlay',
     '外观': 'Appearance',
-    '跟随系统': 'System default',
     '浅色': 'Light',
     '深色': 'Dark',
     '语言': 'Language',
@@ -171,7 +173,14 @@ class AppLocalizations {
     '请在浏览器中完成': 'Complete ',
     '登录授权，完成后将自动返回Osmium。':
         ' sign in in the browser. You will return to Osmium automatically.',
-    '重新打开': 'Open again',
+    '重新授权': 'Try again',
+    '授权链接已失效或已取消，请重新授权。': 'This link expired or authorization was canceled. Try again for a new link.',
+    '登录授权已超时，请重试': 'Sign in timed out. Please try again.',
+    '账号绑定未完成，请重试': 'Could not link the account. Please try again.',
+    '登录凭证缺失，请重试': 'The sign-in response was incomplete. Try again.',
+    '发起绑定失败，请重试': 'Could not start account linking. Try again.',
+    '使用{provider}登录': 'Sign in with {provider}',
+    '请在浏览器中完成{provider}登录授权，完成后将自动返回Osmium。': 'Finish signing in with {provider} in your browser to return to Osmium.',
     '输入已创建的登录密钥即可快速登录账号。': 'Enter a login key you created to sign in quickly.',
     '登录中…': 'Signing in…',
     '当前账号已开启2FA，请输入身份验证器中的6位动态验证码。': 'Two factor authentication is enabled. Enter the 6 digit code from your authenticator.',

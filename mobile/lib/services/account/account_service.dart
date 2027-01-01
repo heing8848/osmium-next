@@ -520,24 +520,29 @@ class AccountService {
     required String pollSecret,
   }) async {
     try {
+      final endpoint = resolveUri(pollUrl);
+      final origin = Uri.parse(_apiBaseUrl);
+      if (!endpoint.hasAuthority ||
+          endpoint.userInfo.isNotEmpty ||
+          endpoint.scheme != origin.scheme ||
+          endpoint.origin != origin.origin ||
+          endpoint.hasFragment) {
+        return const AccountApiResult(ok: false, httpStatusCode: 400);
+      }
       final resp = await _dio.getUri<dynamic>(
-        resolveUri(pollUrl),
-        options: Options(headers: {'X-OAuth-Secret': pollSecret}),
+        endpoint,
+        options: Options(
+          headers: {'X-OAuth-Secret': pollSecret},
+          followRedirects: false,
+        ),
       );
       final parsed = _parseEnvelope<OAuthStatusData>(
         resp,
         OAuthStatusData.fromJson,
       );
-      if (parsed.ok &&
-          parsed.data != null &&
-          parsed.data!.state == 'completed' &&
-          parsed.data!.intent != 'bind' &&
-          parsed.data!.session != null) {
-        final sess = parsed.data!.session!;
-        if (sess.stoken.isNotEmpty && sess.ltoken.isNotEmpty) {
-          await _setSession(sess);
-        }
-      } else if (!parsed.ok) {
+      // A canceled attempt may still have a response in flight. The caller
+      // must verify ownership before committing the returned credentials.
+      if (!parsed.ok && !parsed.requiresTwoFa && !parsed.isPending) {
         return AccountApiResult(
           ok: false,
           httpStatusCode: parsed.httpStatusCode,
@@ -559,6 +564,22 @@ class AccountService {
     }
   }
 
+  Future<AccountApiResult<OAuthStatusData>> completeOAuthLogin(
+    AccountApiResult<OAuthStatusData> result,
+  ) {
+    final data = result.data;
+    if (data == null || data.intent != 'login' || data.state != 'completed') {
+      return Future.value(
+        const AccountApiResult(
+          ok: false,
+          httpStatusCode: 400,
+          message: '登录授权未完成，请重试',
+        ),
+      );
+    }
+    return _finishSignIn(result, data.session);
+  }
+
   Future<void> cancelOAuthLogin({
     required String state,
     required String pollSecret,
@@ -567,7 +588,10 @@ class AccountService {
       await _dio.post<dynamic>(
         '/api/auth/oauth/cancel',
         data: {'state': state},
-        options: Options(headers: {'X-OAuth-Secret': pollSecret}),
+        options: Options(
+          headers: {'X-OAuth-Secret': pollSecret},
+          followRedirects: false,
+        ),
       );
     } catch (_) {}
   }

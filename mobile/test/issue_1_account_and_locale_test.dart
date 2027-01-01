@@ -6,8 +6,37 @@ import 'package:osmium_mobile/core/localization/app_localizations.dart';
 import 'package:osmium_mobile/core/models/osmium_settings.dart';
 import 'package:osmium_mobile/services/account/account_service.dart';
 import 'package:osmium_mobile/services/storage/secure_storage_service.dart';
+import 'package:osmium_mobile/services/storage/settings_repository.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _InMemorySecrets extends SecureStorageService {
+  @override
+  Future<String> loadTurnPassword() async => '';
+  @override
+  Future<void> saveTurnPassword(String password) async {}
+}
 
 void main() {
+  test('first launch follows the OS until a preference is saved', () async {
+    SharedPreferences.setMockInitialValues({});
+    final repo = SettingsRepository(_InMemorySecrets());
+    expect(await repo.needsInitialLanguageSelection(), isTrue);
+    final fresh = await repo.loadSettings();
+    expect(fresh.languageCode, 'system');
+    await repo.saveSettings(fresh.copyWith(languageCode: 'en-US'));
+    await repo.markInitialLanguageSelectionComplete();
+    final reopened = SettingsRepository(_InMemorySecrets());
+    expect(await reopened.needsInitialLanguageSelection(), isFalse);
+    expect((await reopened.loadSettings()).languageCode, 'en-US');
+  });
+
+  test('older settings skip onboarding and preserve Chinese', () async {
+    SharedPreferences.setMockInitialValues({'osmium_settings_v1': '{}'});
+    final repo = SettingsRepository(_InMemorySecrets());
+    expect(await repo.needsInitialLanguageSelection(), isFalse);
+    expect((await repo.loadSettings()).languageCode, 'zh-CN');
+  });
+
   test(
     'persists the selected mobile language and supports system fallback',
     () {
@@ -42,11 +71,17 @@ void main() {
       const Locale('en', 'US'),
     );
     expect(
-      AppLocalizations.apiLanguageCode('system', systemLocale: const Locale('fr')),
+      AppLocalizations.apiLanguageCode(
+        'system',
+        systemLocale: const Locale('fr'),
+      ),
       'en-US',
     );
     expect(
-      AppLocalizations.apiLanguageCode('system', systemLocale: const Locale('zh')),
+      AppLocalizations.apiLanguageCode(
+        'system',
+        systemLocale: const Locale('zh'),
+      ),
       'zh-CN',
     );
   });

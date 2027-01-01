@@ -17,6 +17,7 @@ import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
 import '../../core/utils/platform_info.dart';
 import '../../services/storage/storage_manager_service.dart';
+import '../../services/account/browser_oauth_attempt.dart';
 import '../../state/app_controller.dart';
 import '../auth/captcha_webview_page.dart';
 import '../auth/login_page.dart';
@@ -70,11 +71,8 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
 
   bool _oauthBindBusy = false;
   bool _oauthBindDialogVisible = false;
-  bool _oauthBindPolling = false;
   String _oauthBindProvider = '';
-  OAuthStartData? _oauthBindSession;
-  Timer? _oauthBindPollTimer;
-  StreamSubscription<String>? _oauthBindDeepLinkSub;
+  BrowserOAuthAttempt? _bindAttempt;
 
   bool _oauthUnbindVisible = false;
   bool _oauthUnbindSubmitting = false;
@@ -258,7 +256,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _dockHidden?.value = false;
-    _stopOAuthBindPolling(cancelRemote: true);
+    _bindAttempt?.cancel();
     _accountSuccessTimer?.cancel();
     _copiedTimer?.cancel();
     _emailCooldownTimer?.cancel();
@@ -370,32 +368,21 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
     });
   }
 
-  void _stopOAuthBindPolling({required bool cancelRemote}) {
-    _oauthBindPollTimer?.cancel();
-    _oauthBindPollTimer = null;
-    _oauthBindDeepLinkSub?.cancel();
-    _oauthBindDeepLinkSub = null;
-    _oauthBindPolling = false;
-    final sess = _oauthBindSession;
-    _oauthBindSession = null;
-    if (cancelRemote && sess != null) {
-      unawaited(
-        ref
-            .read(accountServiceProvider)
-            .cancelOAuthLogin(state: sess.state, pollSecret: sess.pollSecret),
-      );
-    }
+  void _cancelOAuthBindFlow() {
+    if (_bindAttempt == null) return;
+    _bindAttempt!.cancel();
+    _bindAttempt = null;
+    setState(() {
+      _oauthBindDialogVisible = false;
+      _oauthBindBusy = false;
+    });
+    _syncDock();
   }
 
-  void _cancelOAuthBindFlow() {
-    _stopOAuthBindPolling(cancelRemote: true);
-    if (mounted) {
-      setState(() {
-        _oauthBindDialogVisible = false;
-        _oauthBindBusy = false;
-      });
-      _syncDock();
-    }
+  void _retryOAuthBind() {
+    if (!_oauthBindDialogVisible || _bindAttempt == null) return;
+    _cancelOAuthBindFlow();
+    unawaited(_startOAuthBind(_oauthBindProvider));
   }
 
   void _handleOAuthBindingTap(String provider) {
@@ -427,91 +414,38 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
       _accountSuccess = null;
     });
 
-    final res = await ref.read(appControllerProvider).startOAuthBind(provider);
-    if (!mounted) return;
-    if (!res.ok || res.data == null || res.data!.authorizeUrl.isEmpty) {
-      setState(() {
-        _oauthBindBusy = false;
-        _accountError = res.message.isNotEmpty ? res.message : '发起绑定失败，请重试';
-      });
-      return;
-    }
-
-    final session = res.data!;
-    _stopOAuthBindPolling(cancelRemote: false);
-    _oauthBindSession = session;
-
-    final bridge = ref.read(platformBridgeProvider);
-    final opened = await bridge.openExternalUrl(session.authorizeUrl);
-    if (!mounted) return;
-    if (!opened) {
-      _stopOAuthBindPolling(cancelRemote: true);
-      setState(() {
-        _oauthBindBusy = false;
-        _accountError = '未能打开浏览器，请检查系统默认浏览器设置';
-      });
-      return;
-    }
-
+    final app = ref.read(appControllerProvider);
+    final attempt = BrowserOAuthAttempt(
+      ref.read(accountServiceProvider),
+      ref.read(platformBridgeProvider),
+      intent: 'bind',
+    );
+    _bindAttempt = attempt;
+    final result = await attempt.run(
+      app.startOAuthBind(provider),
+      onOpened: () {
+        if (mounted) setState(() => _oauthBindDialogVisible = true);
+        _syncDock();
+      },
+    );
+    if (!mounted || _bindAttempt != attempt || result == null) return;
+    _bindAttempt = null;
     setState(() {
-      _oauthBindDialogVisible = true;
+      _oauthBindDialogVisible = false;
+      _oauthBindBusy = false;
     });
     _syncDock();
-
-    _oauthBindDeepLinkSub = bridge.deepLinks.listen((link) {
-      if (link.toLowerCase().startsWith('osmium://oauth-done')) {
-        unawaited(_pollOAuthBindOnce());
-      }
-    });
-
-    final intervalMs = session.pollIntervalMs.clamp(1000, 3000);
-    _oauthBindPollTimer = Timer.periodic(
-      Duration(milliseconds: intervalMs),
-      (_) => unawaited(_pollOAuthBindOnce()),
-    );
-  }
-
-  Future<void> _pollOAuthBindOnce() async {
-    final session = _oauthBindSession;
-    if (session == null || _oauthBindPolling || !mounted) return;
-    _oauthBindPolling = true;
-    try {
-      final accountSvc = ref.read(accountServiceProvider);
-      final res = await accountSvc.pollOAuthStatus(
-        pollUrl: session.pollUrl,
-        pollSecret: session.pollSecret,
+    unawaited(app.refreshOAuthBindings());
+    if (result.ok && result.data?.state == 'completed' && result.data!.bound) {
+      final label = _oauthProviderLabel(provider);
+      OsmiumHaptics.confirm();
+      _showAccountSuccess('已绑定$label账号，之后可直接使用$label登录');
+    } else {
+      setState(
+        () => _accountError = context.tr(
+          result.message.isNotEmpty ? result.message : '账号绑定未完成，请重试',
+        ),
       );
-      if (!mounted || _oauthBindSession?.state != session.state) return;
-
-      if (res.ok && res.data != null) {
-        if (res.data!.state == 'completed' && res.data!.bound) {
-          _stopOAuthBindPolling(cancelRemote: false);
-          final label = _oauthProviderLabel(_oauthBindProvider);
-          await ref.read(appControllerProvider).refreshOAuthBindings();
-          if (!mounted) return;
-          setState(() {
-            _oauthBindDialogVisible = false;
-            _oauthBindBusy = false;
-          });
-          _syncDock();
-          OsmiumHaptics.confirm();
-          _showAccountSuccess('已绑定$label账号，之后可直接使用$label登录');
-        }
-        return;
-      }
-
-      if (res.httpStatusCode > 0) {
-        _stopOAuthBindPolling(cancelRemote: false);
-        unawaited(ref.read(appControllerProvider).refreshOAuthBindings());
-        setState(() {
-          _oauthBindDialogVisible = false;
-          _oauthBindBusy = false;
-          _accountError = res.message.isNotEmpty ? res.message : '账号绑定未完成，请重试';
-        });
-        _syncDock();
-      }
-    } finally {
-      _oauthBindPolling = false;
     }
   }
 
@@ -1438,7 +1372,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
 
   Future<void> _logout() async {
     _closeLogout();
-    _stopOAuthBindPolling(cancelRemote: true);
+    _cancelOAuthBindFlow();
     _accountSuccessTimer?.cancel();
     setState(() {
       _accountMenuExpanded = false;
@@ -2626,11 +2560,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               MiuixOverlayDropdownPreference(
                 title: context.tr('语言'),
                 startAction: const OsmiumPrefIcon(Icons.language_rounded),
-                items: [
-                  context.tr('跟随系统'),
-                  context.tr('中文'),
-                  context.tr('英文'),
-                ],
+                items: [context.tr('跟随系统'), context.tr('中文'), context.tr('英文')],
                 selectedIndex: s.languageCode.toLowerCase() == 'system'
                     ? 0
                     : (s.languageCode.toLowerCase().startsWith('en') ? 2 : 1),
@@ -3613,15 +3543,8 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
               const SizedBox(width: 10),
               Expanded(
                 child: MiuixTextButton(
-                  '重新打开',
-                  onPressed: () {
-                    final url = _oauthBindSession?.authorizeUrl ?? '';
-                    if (url.isNotEmpty) {
-                      unawaited(
-                        ref.read(platformBridgeProvider).openExternalUrl(url),
-                      );
-                    }
-                  },
+                  context.tr('重新授权'),
+                  onPressed: _retryOAuthBind,
                   colors: MiuixButtonDefaults.buttonColorsPrimary(context),
                 ),
               ),

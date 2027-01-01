@@ -11,6 +11,7 @@ import '../../core/localization/app_localizations.dart';
 import '../../core/models/account_models.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
+import '../../services/account/browser_oauth_attempt.dart';
 import '../../state/app_controller.dart';
 import '../shared/home_widgets.dart';
 import '../widgets/osmium_motion_widgets.dart';
@@ -35,11 +36,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 
   bool _oauthBusy = false;
   bool _oauthDialogVisible = false;
-  bool _oauthPolling = false;
   String _oauthProvider = '';
-  OAuthStartData? _oauthSession;
-  Timer? _oauthPollTimer;
-  StreamSubscription<String>? _oauthDeepLinkSub;
+  BrowserOAuthAttempt? _attempt;
 
   bool _checkingAuthApi = true;
   bool _authApiReachable = false;
@@ -92,7 +90,7 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 
   @override
   void dispose() {
-    _stopOAuthPolling(cancelRemote: true);
+    _attempt?.cancel();
     _cooldownTimer?.cancel();
     _recoveryCooldownTimer?.cancel();
     _emailCtrl.dispose();
@@ -149,31 +147,20 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     }
   }
 
-  void _stopOAuthPolling({required bool cancelRemote}) {
-    _oauthPollTimer?.cancel();
-    _oauthPollTimer = null;
-    _oauthDeepLinkSub?.cancel();
-    _oauthDeepLinkSub = null;
-    _oauthPolling = false;
-    final sess = _oauthSession;
-    _oauthSession = null;
-    if (cancelRemote && sess != null) {
-      unawaited(
-        ref
-            .read(accountServiceProvider)
-            .cancelOAuthLogin(state: sess.state, pollSecret: sess.pollSecret),
-      );
-    }
+  void _cancelOAuthFlow() {
+    if (_attempt == null) return;
+    _attempt!.cancel();
+    _attempt = null;
+    setState(() {
+      _oauthDialogVisible = false;
+      _oauthBusy = false;
+    });
   }
 
-  void _cancelOAuthFlow() {
-    _stopOAuthPolling(cancelRemote: true);
-    if (mounted) {
-      setState(() {
-        _oauthDialogVisible = false;
-        _oauthBusy = false;
-      });
-    }
+  void _retryOAuthLogin() {
+    if (!_oauthDialogVisible || _attempt == null) return;
+    _cancelOAuthFlow();
+    unawaited(_startOAuthLogin(_oauthProvider));
   }
 
   Future<void> _startOAuthLogin(String provider) async {
@@ -184,111 +171,54 @@ class _LoginPageState extends ConsumerState<LoginPage> {
       return;
     }
     OsmiumHaptics.selection();
+    final account = ref.read(accountServiceProvider);
+    final attempt = BrowserOAuthAttempt(
+      account,
+      ref.read(platformBridgeProvider),
+      intent: 'login',
+    );
+    _attempt = attempt;
     setState(() {
       _oauthBusy = true;
       _oauthProvider = provider;
       _error = null;
     });
-
-    final app = ref.read(appControllerProvider);
-    final accountSvc = ref.read(accountServiceProvider);
-    final res = await accountSvc.startOAuthLogin(
-      provider: provider,
-      identity: app.identity,
+    final result = await attempt.run(
+      account.startOAuthLogin(
+        provider: provider,
+        identity: ref.read(appControllerProvider).identity,
+      ),
+      onOpened: () {
+        if (mounted) setState(() => _oauthDialogVisible = true);
+      },
     );
-    if (!mounted) return;
-    if (!res.ok || res.data == null || res.data!.authorizeUrl.isEmpty) {
-      setState(() {
-        _oauthBusy = false;
-        _error = res.message.isNotEmpty
-            ? res.message
-            : context.tr('发起登录失败，请重试');
-      });
-      return;
-    }
-
-    final session = res.data!;
-    _stopOAuthPolling(cancelRemote: false);
-    _oauthSession = session;
-
-    final bridge = ref.read(platformBridgeProvider);
-    final opened = await bridge.openExternalUrl(session.authorizeUrl);
-    if (!mounted) return;
-    if (!opened) {
-      _stopOAuthPolling(cancelRemote: true);
-      setState(() {
-        _oauthBusy = false;
-        _error = context.tr('未能打开浏览器，请检查系统默认浏览器设置');
-      });
-      return;
-    }
-
-    setState(() {
-      _oauthDialogVisible = true;
-    });
-
-    _oauthDeepLinkSub = bridge.deepLinks.listen((link) {
-      if (link.toLowerCase().startsWith('osmium://oauth-done')) {
-        unawaited(_pollOAuthOnce());
-      }
-    });
-
-    final intervalMs = session.pollIntervalMs.clamp(1000, 3000);
-    _oauthPollTimer = Timer.periodic(
-      Duration(milliseconds: intervalMs),
-      (_) => unawaited(_pollOAuthOnce()),
-    );
-  }
-
-  Future<void> _pollOAuthOnce() async {
-    final session = _oauthSession;
-    if (session == null || _oauthPolling || !mounted) return;
-    _oauthPolling = true;
-    try {
-      final accountSvc = ref.read(accountServiceProvider);
-      final res = await accountSvc.pollOAuthStatus(
-        pollUrl: session.pollUrl,
-        pollSecret: session.pollSecret,
+    if (!mounted || _attempt != attempt || result == null) return;
+    _attempt = null;
+    setState(() => _oauthDialogVisible = false);
+    final data = result.data;
+    if (result.requiresTwoFa ||
+        (data?.state == 'two_fa_required' && data!.twoFaToken.isNotEmpty)) {
+      setState(() => _oauthBusy = false);
+      _openTwoFaDialog(
+        result.requiresTwoFa ? result.twoFaToken : data!.twoFaToken,
       );
-      if (!mounted || _oauthSession?.state != session.state) return;
-
-      if (res.ok && res.data != null) {
-        if (res.data!.state == 'two_fa_required' &&
-            res.data!.twoFaToken.isNotEmpty) {
-          final twoFaToken = res.data!.twoFaToken;
-          _stopOAuthPolling(cancelRemote: false);
-          setState(() {
-            _oauthDialogVisible = false;
-            _oauthBusy = false;
-          });
-          _openTwoFaDialog(twoFaToken);
-          return;
-        }
-        if (res.data!.state == 'completed' && accountSvc.isLoggedIn) {
-          _stopOAuthPolling(cancelRemote: false);
-          setState(() {
-            _oauthDialogVisible = false;
-            _oauthBusy = false;
-          });
-          OsmiumHaptics.confirm();
-          Navigator.of(context).pop(true);
-        }
-        return;
-      }
-
-      if (res.httpStatusCode > 0) {
-        _stopOAuthPolling(cancelRemote: false);
-        setState(() {
-          _oauthDialogVisible = false;
-          _oauthBusy = false;
-          _error = res.message.isNotEmpty
-              ? res.message
-              : context.tr('登录授权未完成，请重试');
-        });
-      }
-    } finally {
-      _oauthPolling = false;
+      return;
     }
+    final outcome = result.ok
+        ? await account.completeOAuthLogin(result)
+        : result;
+    if (!mounted) return;
+    setState(() => _oauthBusy = false);
+    if (outcome.ok && account.isLoggedIn) {
+      OsmiumHaptics.confirm();
+      Navigator.of(context).pop(true);
+      return;
+    }
+    setState(
+      () => _error = context.tr(
+        outcome.message.isNotEmpty ? outcome.message : '登录授权未完成，请重试',
+      ),
+    );
   }
 
   void _startCooldown() {
@@ -1287,8 +1217,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
             ),
             MiuixOverlayDialog(
               show: _oauthDialogVisible,
-              title:
-                  '${context.tr('使用')}${_oauthProviderLabel(_oauthProvider)}${context.tr('登录')}',
+              title: AppLocalizations.of(context).format('使用{provider}登录', {
+                'provider': _oauthProviderLabel(_oauthProvider),
+              }),
               onDismissRequest: _cancelOAuthFlow,
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1309,7 +1240,10 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                   ),
                   const SizedBox(height: 8),
                   MiuixText(
-                    '${context.tr('请在浏览器中完成')}${_oauthProviderLabel(_oauthProvider)}${context.tr('登录授权，完成后将自动返回Osmium。')}',
+                    AppLocalizations.of(context).format(
+                      '请在浏览器中完成{provider}登录授权，完成后将自动返回Osmium。',
+                      {'provider': _oauthProviderLabel(_oauthProvider)},
+                    ),
                     style: theme.textStyles.body2,
                     color: colors.onSurfaceVariantSummary,
                     textAlign: TextAlign.center,
@@ -1326,17 +1260,8 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: MiuixTextButton(
-                          context.tr('重新打开'),
-                          onPressed: () {
-                            final url = _oauthSession?.authorizeUrl;
-                            if (url != null && url.isNotEmpty) {
-                              unawaited(
-                                ref
-                                    .read(platformBridgeProvider)
-                                    .openExternalUrl(url),
-                              );
-                            }
-                          },
+                          context.tr('重新授权'),
+                          onPressed: _retryOAuthLogin,
                           colors: MiuixButtonDefaults.buttonColorsPrimary(
                             context,
                           ),

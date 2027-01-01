@@ -80,10 +80,11 @@ class _HomeShellState extends ConsumerState<HomeShell>
     });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      unawaited(_checkForUpdate());
       await app.initialize();
       if (!mounted) return;
       await _showInitialLanguagePicker();
+      if (!mounted) return;
+      unawaited(_checkForUpdate());
       final initialLink = await bridge.getInitialDeepLink();
       if (initialLink != null && mounted) {
         await _handleExternalDeepLink(initialLink);
