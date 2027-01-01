@@ -195,7 +195,15 @@ public sealed partial class AccountPage : Page
 
     private async Task StartOAuthLoginFlowAsync(string provider)
     {
-        if (!CanAttemptAuth || !IsOAuthProviderAvailable(provider) || XamlRoot == null) return;
+        // Authorization URLs are single-use. Reopening must create a new session.
+        while (IsLoaded && XamlRoot != null && CanAttemptAuth && IsOAuthProviderAvailable(provider) && !App.Engine.AccountService.IsLoggedIn)
+        {
+            if (!await TryOAuthLoginAttemptAsync(provider)) return;
+        }
+    }
+
+    private async Task<bool> TryOAuthLoginAttemptAsync(string provider)
+    {
         var acc = App.Engine.AccountService;
         SetBusy(true);
         StatusInfoBar.IsOpen = false;
@@ -207,7 +215,7 @@ public sealed partial class AccountPage : Page
             {
                 ShowStatus(InfoBarSeverity.Error,
                     acc.FormatFriendlyError(startRes.Code, startRes.HttpStatusCode, startRes.RetryAfter));
-                return;
+                return false;
             }
 
             session = startRes.Data;
@@ -217,6 +225,11 @@ public sealed partial class AccountPage : Page
             SetBusy(false);
         }
 
+        if (!IsLoaded || XamlRoot == null || acc.IsLoggedIn)
+        {
+            _ = acc.CancelOAuthLoginAsync(session.State, session.PollSecret);
+            return false;
+        }
         OpenUrlInSystemBrowser(session.AuthorizeUrl);
 
         string providerName = GetOAuthProviderDisplayName(provider);
@@ -266,13 +279,6 @@ public sealed partial class AccountPage : Page
             DefaultButton = ContentDialogButton.Close
         };
 
-        string authUrl = session.AuthorizeUrl;
-        dlg.SecondaryButtonClick += (_, args) =>
-        {
-            args.Cancel = true;
-            OpenUrlInSystemBrowser(authUrl);
-        };
-
         StopOAuthLoginFlow();
         var cts = new CancellationTokenSource();
         _oauthCts = cts;
@@ -284,7 +290,7 @@ public sealed partial class AccountPage : Page
         bool finishedByPoll = false;
         var activeSession = session;
 
-        _ = Task.Run(async () =>
+        async Task PollAsync()
         {
             int intervalMs = Math.Clamp(activeSession.PollIntervalMs, 1000, 3000);
             int netErrs = 0;
@@ -305,7 +311,7 @@ public sealed partial class AccountPage : Page
                         {
                             terminalError = acc.FormatFriendlyError(pollRes.Code, pollRes.HttpStatusCode);
                             finishedByPoll = true;
-                            DispatcherQueue.TryEnqueue(() => dlg.Hide());
+                            dlg.Hide();
                             return;
                         }
 
@@ -321,7 +327,7 @@ public sealed partial class AccountPage : Page
                         {
                             pendingTwoFaToken = pollRes.Data.TwoFaToken.Trim();
                             finishedByPoll = true;
-                            DispatcherQueue.TryEnqueue(() => dlg.Hide());
+                            dlg.Hide();
                             return;
                         }
 
@@ -330,7 +336,7 @@ public sealed partial class AccountPage : Page
                         {
                             completedSession = pollRes.Data.Session;
                             finishedByPoll = true;
-                            DispatcherQueue.TryEnqueue(() => dlg.Hide());
+                            dlg.Hide();
                             return;
                         }
 
@@ -342,28 +348,33 @@ public sealed partial class AccountPage : Page
                     {
                         pendingTwoFaToken = pollRes.TwoFaChallenge.TwoFaToken.Trim();
                         finishedByPoll = true;
-                        DispatcherQueue.TryEnqueue(() => dlg.Hide());
+                        dlg.Hide();
                         return;
                     }
 
                     terminalError = acc.FormatFriendlyError(pollRes.Code, pollRes.HttpStatusCode, pollRes.RetryAfter);
                     finishedByPoll = true;
-                    DispatcherQueue.TryEnqueue(() => dlg.Hide());
+                    dlg.Hide();
                     return;
                 }
             }
             catch (OperationCanceledException)
             {
             }
-        }, ct);
+        }
 
+        // Serialize poll completion and dialog dismissal on the UI thread.
+        ContentDialogResult result;
         try
         {
-            await dlg.ShowAsync();
+            _ = PollAsync();
+            result = await dlg.ShowAsync();
+            if (ct.IsCancellationRequested) return false;
         }
         finally
         {
-            StopOAuthLoginFlow();
+            if (ReferenceEquals(_oauthCts, cts)) StopOAuthLoginFlow();
+            if (!finishedByPoll) _ = acc.CancelOAuthLoginAsync(activeSession.State, activeSession.PollSecret);
         }
 
         if (!string.IsNullOrEmpty(pendingTwoFaToken))
@@ -397,9 +408,11 @@ public sealed partial class AccountPage : Page
         }
         else if (!finishedByPoll)
         {
-            _ = acc.CancelOAuthLoginAsync(activeSession.State, activeSession.PollSecret);
+            if (result == ContentDialogResult.Secondary) return true;
             ShowStatus(InfoBarSeverity.Informational, LocalizationService.GetString("Acc_OAuthCancelled"));
         }
+
+        return false;
     }
 
     private void BtnRetryOAuthBindings_Click(object sender, RoutedEventArgs e)
@@ -611,7 +624,15 @@ public sealed partial class AccountPage : Page
 
     private async Task StartOAuthBindFlowAsync(string provider)
     {
-        if (XamlRoot == null) return;
+        // Authorization URLs are single-use. Reopening must create a new session.
+        while (IsLoaded && XamlRoot != null && !_isBusy && App.Engine.AccountService.IsLoggedIn)
+        {
+            if (!await TryOAuthBindAttemptAsync(provider)) return;
+        }
+    }
+
+    private async Task<bool> TryOAuthBindAttemptAsync(string provider)
+    {
         var acc = App.Engine.AccountService;
         SetBusy(true);
         StatusInfoBar.IsOpen = false;
@@ -623,7 +644,7 @@ public sealed partial class AccountPage : Page
             {
                 ShowStatus(InfoBarSeverity.Error,
                     acc.FormatFriendlyError(startRes.Code, startRes.HttpStatusCode, startRes.RetryAfter));
-                return;
+                return false;
             }
 
             session = startRes.Data;
@@ -633,6 +654,11 @@ public sealed partial class AccountPage : Page
             SetBusy(false);
         }
 
+        if (!IsLoaded || XamlRoot == null || !acc.IsLoggedIn)
+        {
+            _ = acc.CancelOAuthLoginAsync(session.State, session.PollSecret);
+            return false;
+        }
         OpenUrlInSystemBrowser(session.AuthorizeUrl);
 
         string providerName = GetOAuthProviderDisplayName(provider);
@@ -682,13 +708,6 @@ public sealed partial class AccountPage : Page
             DefaultButton = ContentDialogButton.Close
         };
 
-        string authUrl = session.AuthorizeUrl;
-        dlg.SecondaryButtonClick += (dialog, args) =>
-        {
-            args.Cancel = true;
-            OpenUrlInSystemBrowser(authUrl);
-        };
-
         StopOAuthLoginFlow();
         var cts = new CancellationTokenSource();
         _oauthCts = cts;
@@ -699,7 +718,7 @@ public sealed partial class AccountPage : Page
         bool finishedByPoll = false;
         var activeSession = session;
 
-        _ = Task.Run(async () =>
+        async Task PollAsync()
         {
             int intervalMs = Math.Clamp(activeSession.PollIntervalMs, 1000, 3000);
             int netErrs = 0;
@@ -720,7 +739,7 @@ public sealed partial class AccountPage : Page
                         {
                             terminalError = acc.FormatFriendlyError(pollRes.Code, pollRes.HttpStatusCode);
                             finishedByPoll = true;
-                            DispatcherQueue.TryEnqueue(() => dlg.Hide());
+                            dlg.Hide();
                             return;
                         }
 
@@ -736,7 +755,7 @@ public sealed partial class AccountPage : Page
                         {
                             bindSucceeded = true;
                             finishedByPoll = true;
-                            DispatcherQueue.TryEnqueue(() => dlg.Hide());
+                            dlg.Hide();
                             return;
                         }
 
@@ -745,22 +764,27 @@ public sealed partial class AccountPage : Page
 
                     terminalError = acc.FormatFriendlyError(pollRes.Code, pollRes.HttpStatusCode, pollRes.RetryAfter);
                     finishedByPoll = true;
-                    DispatcherQueue.TryEnqueue(() => dlg.Hide());
+                    dlg.Hide();
                     return;
                 }
             }
             catch (OperationCanceledException)
             {
             }
-        }, ct);
+        }
 
+        // Serialize poll completion and dialog dismissal on the UI thread.
+        ContentDialogResult result;
         try
         {
-            await dlg.ShowAsync();
+            _ = PollAsync();
+            result = await dlg.ShowAsync();
+            if (ct.IsCancellationRequested) return false;
         }
         finally
         {
-            StopOAuthLoginFlow();
+            if (ReferenceEquals(_oauthCts, cts)) StopOAuthLoginFlow();
+            if (!finishedByPoll) _ = acc.CancelOAuthLoginAsync(activeSession.State, activeSession.PollSecret);
         }
 
         if (bindSucceeded)
@@ -775,8 +799,10 @@ public sealed partial class AccountPage : Page
         }
         else if (!finishedByPoll)
         {
-            _ = acc.CancelOAuthLoginAsync(activeSession.State, activeSession.PollSecret);
+            if (result == ContentDialogResult.Secondary) return true;
             ShowStatus(InfoBarSeverity.Informational, LocalizationService.GetString("Acc_OAuthBindCancelled"));
         }
+
+        return false;
     }
 }
