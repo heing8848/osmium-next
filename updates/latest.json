@@ -5,27 +5,27 @@
   "notes": "Osmium Next next-3.0.1：修复 Google 登录及账号绑定重试时链接失效的问题。请返回应用点击「重新授权」（Windows 为「重新打开浏览器」），不要刷新旧网页。Android、iOS 和 macOS 新增首次启动语言选择，可跟随系统，不支持的系统语言默认使用英文。",
   "windows": {
     "installer": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-Windows-Setup.exe",
-    "installer_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-Windows-Setup.exe",
+    "installer_cn": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-Windows-Setup.exe",
     "portable": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-Windows-Portable.zip",
-    "portable_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-Windows-Portable.zip"
+    "portable_cn": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-Windows-Portable.zip"
   },
   "android": {
     "versionCode": 64,
     "apk": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-Android.apk",
-    "apk_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-Android.apk"
+    "apk_cn": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-Android.apk"
   },
   "macos": {
     "arm64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-macOS-arm64.dmg",
-    "arm64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-macOS-arm64.dmg",
+    "arm64_dmg_cn": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-macOS-arm64.dmg",
     "x86_64_dmg": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-macOS-x86_64.dmg",
-    "x86_64_dmg_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-macOS-x86_64.dmg"
+    "x86_64_dmg_cn": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-macOS-x86_64.dmg"
   },
   "ios": {
     "ipa": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-iOS-iPhone-iPad.ipa",
-    "ipa_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-iOS-iPhone-iPad.ipa"
+    "ipa_cn": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-iOS-iPhone-iPad.ipa"
   },
   "harmonyos": {
     "hap": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-HarmonyOS-NEXT-unsigned.hap",
-    "hap_cn": "https://ghfast.top/https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-HarmonyOS-NEXT-unsigned.hap"
+    "hap_cn": "https://github.com/heing8848/osmium-next/releases/download/next-3.0.1/Osmium-next-3.0.1-HarmonyOS-NEXT-unsigned.hap"
   }
 }
